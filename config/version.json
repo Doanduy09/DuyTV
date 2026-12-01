@@ -1,7 +1,7 @@
 {
-  "versionCode": 116,
+  "versionCode": 117,
   "versionName": "2.6.9",
-  "sha256": "16C363D17E3E9AAD3B826EB23344CF14787752558F9C9B66898E4A4507707DB5",
+  "sha256": "",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/latest/download/DuyTV-Full-Latest.apk",
-  "releaseNotes": "v2.6.9 (Build #116): Hệ thống Auto-Pilot tự động phát hiện, vá nguồn phim và cập nhật kênh truyền hình sống mới 100%."
+  "releaseNotes": "v2.6.9 (Build #117): Hệ thống Auto-Pilot tự động phát hiện, vá nguồn phim và cập nhật kênh truyền hình sống mới 100%."
 }
