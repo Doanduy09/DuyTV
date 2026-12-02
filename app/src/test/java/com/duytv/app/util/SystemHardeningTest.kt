@@ -2,6 +2,7 @@ package com.duytv.app.util
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -137,5 +138,64 @@ class SystemHardeningTest {
         if (fallback != null) {
             assertTrue(fallback.contains("#EXTM3U"))
         }
+    }
+
+    @Test
+    fun `RemoteConfigManager parses v2_7_1 sources json with string or numeric version`() {
+        val json = """
+            {
+              "version": "2.7.1",
+              "sources": {
+                "kkphim": { "name": "KKPhim", "api_base": "https://phimapi.com", "enabled": true },
+                "vsmov": { "name": "VSMov", "api_base": "https://vsmov.com/api", "enabled": true },
+                "cobephim": { "name": "CoBePhim", "api_base": "https://cobephim.art", "api_backend": "https://api.cobephim.art", "enabled": true },
+                "torrent4k": { "mirrors": ["https://yts.lt", "https://yts.gg", "https://yts.bz"], "enabled": true },
+                "iptv": { "url": "https://a3iptv.goitoi.co/?type=m3u", "enabled": false }
+              }
+            }
+        """.trimIndent()
+        val parsed = com.duytv.app.data.RemoteConfigManager.parseRemoteConfigJson(json)
+        assertNotNull(parsed)
+        assertEquals("2.7.1", parsed!!.version)
+        assertEquals("https://vsmov.com/api", parsed.sources?.vsmov?.apiBase)
+        assertEquals("https://api.cobephim.art", parsed.sources?.cobephim?.apiBackend)
+        assertEquals(3, parsed.sources?.torrent4k?.mirrors?.size)
+        assertEquals(false, parsed.sources?.iptv?.enabled)
+    }
+
+    @Test
+    fun `MovieRepository extracts window __PLAYER_DATA__ candidates filtering streamc and prioritizing direct m3u8`() {
+        val repo = com.duytv.app.data.MovieRepository()
+        val html = """
+            <html><script>
+            window.__PLAYER_DATA__ = {
+              "episode": { "name": "Tap 1", "playUrl": "https://vip.streamc.xyz/v/abc/master.m3u8" },
+              "episodes": [
+                { "id": 100, "name": "Tap 1", "playUrl": "https://streamvsmov.com/video/uuid-alt" },
+                { "id": 101, "name": "Tap 1", "playUrl": "https://v8.streamvsmov.com/stream/uuid123/master.m3u8?expires=999&signature=sig" },
+                { "id": 102, "name": "Tap 1", "playUrl": "https://cdn.example.com/vod/ep1/master.m3u8" }
+              ]
+            };
+            </script></html>
+        """.trimIndent()
+        val candidates = repo.extractCoBeCandidatesFromHtml(html, 101L)
+        assertTrue(candidates.size >= 3)
+        assertEquals("https://cdn.example.com/vod/ep1/master.m3u8", candidates[0])
+        assertTrue(candidates[1].contains("v8.streamvsmov.com"))
+        assertFalse(candidates.any { it.contains("streamc.") })
+    }
+
+    @Test
+    fun `MovieRepository extracts signed master m3u8 from streamvsmov embed HTML and validates vsmov token`() {
+        val repo = com.duytv.app.data.MovieRepository()
+        val embedHtml = """
+            <script>
+            const config = { file: "https://v2.streamvsmov.com/stream/8065352b-d200-4a8e/master.m3u8?expires=1796280000&signature=abcdef123456" };
+            </script>
+        """.trimIndent()
+        val m3u8 = repo.extractM3u8FromStreamVsMovHtml(embedHtml)
+        assertNotNull(m3u8)
+        assertTrue(m3u8!!.contains("signature=abcdef123456"))
+        assertTrue(com.duytv.app.data.MovieRepository.isPlayableVodStreamOrToken("vsmov_vid_https://streamvsmov.com/video/8065352b"))
     }
 }

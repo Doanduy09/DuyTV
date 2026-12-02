@@ -324,7 +324,7 @@ async function run() {
     const yts = config.sources.torrent4k;
     if (yts) {
         process.stdout.write(`Đang kiểm tra các mirror 4K Cinema... `);
-        const candidates = ['https://yts.gg', 'https://yts.lt', 'https://yts.bz', 'https://yts.torrentbay.st', 'https://yts.rs', 'https://yts.mx'];
+        const candidates = ['https://yts.lt', 'https://yts.gg', 'https://yts.bz'];
         const working = [];
         for (const mirror of candidates) {
             const res = await checkUrl(`${mirror}/api/v2/list_movies.json?limit=1`);
@@ -364,6 +364,7 @@ async function run() {
         if (fs.existsSync(dotConfigPath)) {
             const enabledUrls = [
                 config.sources.kkphim?.enabled ? config.sources.kkphim?.api_base : null,
+                config.sources.vsmov?.enabled ? config.sources.vsmov?.api_base : null,
                 config.sources.ophim?.enabled ? config.sources.ophim?.api_base : null,
                 config.sources.nguonc?.enabled ? config.sources.nguonc?.api_base : null,
                 config.sources.cobephim?.enabled ? config.sources.cobephim?.api_base : null

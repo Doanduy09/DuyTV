@@ -1,7 +1,7 @@
 {
-  "versionCode": 118,
-  "versionName": "2.6.9",
+  "versionCode": 119,
+  "versionName": "2.7.1",
   "sha256": "554D63A63740B5105FD5B3A9EAD2C905F44124951A51A5E31FD0C7D92CDB3A76",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/latest/download/DuyTV-Full-Latest.apk",
-  "releaseNotes": "v2.6.9 (Build #118): Hệ thống Auto-Pilot tự động phát hiện, vá nguồn phim và cập nhật kênh truyền hình sống mới 100%."
+  "releaseNotes": "v2.7.1 (Build #119): Bổ sung kho phim mới VSMov (21.900+ phim), giải mã PNG-TS stream, vá CoBePhim player parser & dọn kênh TV/thể thao sạch 100%."
 }

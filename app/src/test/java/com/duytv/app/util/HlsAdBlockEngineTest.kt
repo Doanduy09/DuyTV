@@ -1,5 +1,6 @@
 package com.duytv.app.util
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,5 +104,33 @@ class HlsAdBlockEngineTest {
         assertTrue(cleaned.contains("part_0w88bk8ok9.ts"))
         assertFalse(cleaned.contains("m88.bet"))
         assertFalse(cleaned.contains("ok9.vip"))
+    }
+
+    @Test
+    fun `findPngEmbeddedTsOffset detects MPEG-TS payload appended after PNG header`() {
+        val tsStartOffset = 495
+        val payload = ByteArray(tsStartOffset + 188 * 3 + 16)
+        // PNG magic signature
+        val pngMagic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        System.arraycopy(pngMagic, 0, payload, 0, pngMagic.size)
+        // Simulate IEND marker inside PNG header region
+        payload[tsStartOffset - 12] = 'I'.code.toByte()
+        payload[tsStartOffset - 11] = 'E'.code.toByte()
+        payload[tsStartOffset - 10] = 'N'.code.toByte()
+        payload[tsStartOffset - 9] = 'D'.code.toByte()
+        // 3 consecutive MPEG-TS sync bytes (0x47) separated by 188 bytes
+        payload[tsStartOffset] = 0x47
+        payload[tsStartOffset + 188] = 0x47
+        payload[tsStartOffset + 376] = 0x47
+
+        assertEquals(tsStartOffset, HlsAdBlockEngine.findPngEmbeddedTsOffset(payload))
+    }
+
+    @Test
+    fun `findPngEmbeddedTsOffset returns -1 for standard non-TS PNG image`() {
+        val normalPng = ByteArray(1024)
+        val pngMagic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        System.arraycopy(pngMagic, 0, normalPng, 0, pngMagic.size)
+        assertEquals(-1, HlsAdBlockEngine.findPngEmbeddedTsOffset(normalPng))
     }
 }

@@ -5,26 +5,41 @@ import com.google.gson.annotations.SerializedName
 data class SourceConfig(
     @SerializedName("name") val name: String = "",
     @SerializedName("api_base") val apiBase: String = "",
+    @SerializedName("api_backend") val apiBackend: String? = null,
     @SerializedName("image_cdn") val imageCdn: String? = null,
+    @SerializedName("mirrors") val mirrors: List<String>? = null,
+    @SerializedName("url") val url: String? = null,
     @SerializedName("enabled") val enabled: Boolean = true
 )
 
 data class SourcesContainer(
     @SerializedName("kkphim") val kkphim: SourceConfig = SourceConfig(name = "KKPhim", apiBase = "https://phimapi.com", imageCdn = "https://phimimg.com"),
-    @SerializedName("ophim") val ophim: SourceConfig = SourceConfig(name = "OPhim", apiBase = "https://ophim.cc"),
+    @SerializedName("vsmov") val vsmov: SourceConfig = SourceConfig(name = "VSMov", apiBase = "https://vsmov.com/api", enabled = true),
+    @SerializedName("ophim") val ophim: SourceConfig = SourceConfig(name = "OPhim", apiBase = "https://ophim.cc", enabled = false),
     @SerializedName("nguonc") val nguonc: SourceConfig = SourceConfig(name = "NguonC", apiBase = "https://phim.nguonc.com/api/film"),
-    @SerializedName("cobephim") val cobephim: SourceConfig = SourceConfig(name = "CoBePhim", apiBase = "https://cobephim.tv")
+    @SerializedName("cobephim") val cobephim: SourceConfig = SourceConfig(
+        name = "CoBePhim",
+        apiBase = "https://cobephim.art",
+        apiBackend = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz"
+    ),
+    @SerializedName("torrent4k") val torrent4k: SourceConfig = SourceConfig(
+        name = "YTS 4K Ultra HD Cinema",
+        mirrors = listOf("https://yts.lt", "https://yts.gg", "https://yts.bz"),
+        enabled = true
+    ),
+    @SerializedName("iptv") val iptv: SourceConfig? = null
 )
 
 data class RemoteConfig(
-    @SerializedName("version") val version: Int = 1,
+    @SerializedName("version") val version: String = "1",
     @SerializedName("sources") val sources: SourcesContainer = SourcesContainer(),
     @SerializedName("primary_domain") val primaryDomain: String = "https://phimapi.com",
     @SerializedName("backup_domains") val backupDomains: List<String> = listOf(
         "https://phimapi.com/v1/api",
         "https://phimimg.com"
     ),
-    @SerializedName("image_cdn") val imageCdn: String = "https://phimimg.com"
+    @SerializedName("image_cdn") val imageCdn: String = "https://phimimg.com",
+    @SerializedName("tv_channels_clean_url") val tvChannelsCleanUrl: String? = null
 )
 
 data class MovieListResponse(

@@ -11,6 +11,7 @@ import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.Inet4Address
 import java.util.concurrent.TimeUnit
@@ -106,9 +107,14 @@ object HlsAdBlockEngine {
         override fun lookup(hostname: String): List<java.net.InetAddress> {
             val now = System.currentTimeMillis()
             dnsCache[hostname]?.takeIf { it.expiresAtMs > now }?.let { return it.addresses }
+            var sawSinkhole = false
             try {
-                val sysAddrs = Dns.SYSTEM.lookup(hostname)
-                    .filterNot { isSinkholeOrInvalidExternalIp(hostname, it) }
+                val rawAddrs = Dns.SYSTEM.lookup(hostname)
+                val sysAddrs = rawAddrs.filterNot {
+                    val blocked = isSinkholeOrInvalidExternalIp(hostname, it)
+                    if (blocked) sawSinkhole = true
+                    blocked
+                }
                 if (sysAddrs.isNotEmpty()) {
                     val sorted = sysAddrs.sortedWith(compareBy { addr ->
                         when {
@@ -133,6 +139,9 @@ object HlsAdBlockEngine {
             if (dohAddrs.isNotEmpty()) {
                 dnsCache[hostname] = DnsCacheEntry(dohAddrs, now + DNS_CACHE_TTL_MS)
                 return dohAddrs
+            }
+            if (sawSinkhole) {
+                throw java.net.UnknownHostException("Sinkholed domain unreachable via DoH: $hostname")
             }
             return Dns.SYSTEM.lookup(hostname)
         }
@@ -439,8 +448,38 @@ object HlsAdBlockEngine {
         return out.toString()
     }
 
+    internal fun findPngEmbeddedTsOffset(header: ByteArray, len: Int = header.size): Int {
+        if (len < 385) return -1
+        // Only strip buffers starting with genuine PNG magic (89 50 4E 47 0D 0A 1A 0A)
+        if (header[0] != 0x89.toByte() || header[1] != 0x50.toByte() ||
+            header[2] != 0x4E.toByte() || header[3] != 0x47.toByte()
+        ) {
+            return -1
+        }
+        val maxStart = len - 377
+        var i = 8
+        while (i <= maxStart) {
+            if (header[i] == 0x47.toByte() &&
+                header[i + 188] == 0x47.toByte() &&
+                header[i + 376] == 0x47.toByte()
+            ) {
+                return i
+            }
+            i++
+        }
+        return -1
+    }
+
     private val adBlockInterceptor = Interceptor { chain ->
-        val req = chain.request()
+        val origReq = chain.request()
+        val origUrl = origReq.url.toString()
+        val pathNoQuery = origUrl.substringBefore('?').lowercase()
+        val isPngSegmentCandidate = pathNoQuery.endsWith(".png") || origUrl.contains("streamvsmov")
+        val req = if (isPngSegmentCandidate && origReq.header("Range") != null) {
+            origReq.newBuilder().removeHeader("Range").build()
+        } else {
+            origReq
+        }
         val res = chain.proceed(req)
         val urlStr = req.url.toString()
         val contentTypeStr = res.header("Content-Type")?.lowercase() ?: ""
@@ -448,6 +487,31 @@ object HlsAdBlockEngine {
         val isM3u8 = urlStr.contains(".m3u8") ||
             contentTypeStr.contains("mpegurl") ||
             contentTypeStr.contains("x-mpegurl")
+
+        if (!isM3u8 && res.code == 200 && (isPngSegmentCandidate || contentTypeStr.contains("image/png"))) {
+            val body = res.body ?: return@Interceptor res
+            val source = body.source()
+            val peek = source.peek()
+            peek.request(8192L)
+            val peekLen = peek.buffer.size.toInt().coerceAtMost(8192)
+            if (peekLen >= 385) {
+                val headBytes = peek.readByteArray(peekLen.toLong())
+                val syncOffset = findPngEmbeddedTsOffset(headBytes, peekLen)
+                if (syncOffset > 0) {
+                    source.skip(syncOffset.toLong())
+                    val origLen = body.contentLength()
+                    val newLen = if (origLen > syncOffset) origLen - syncOffset else -1L
+                    val tsBody = source.asResponseBody("video/mp2t".toMediaTypeOrNull(), newLen)
+                    val bld = res.newBuilder()
+                        .header("Content-Type", "video/mp2t")
+                        .body(tsBody)
+                    if (newLen >= 0L) bld.header("Content-Length", newLen.toString())
+                    else bld.removeHeader("Content-Length")
+                    return@Interceptor bld.build()
+                }
+            }
+            return@Interceptor res
+        }
 
         if (isEnabled && res.isSuccessful && isM3u8) {
             val body = res.body ?: return@Interceptor res

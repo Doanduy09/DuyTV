@@ -27,15 +27,12 @@ object RemoteConfigManager {
     const val KHOGA_LIVE_API_PRIMARY = "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     const val KHOGA_LIVE_API_MIRROR = "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     const val KHOGA_ALL_LIVE_API = "https://khoga1.live/api/matches/?status=live&page_size=40"
-    const val THAPCAM_LIVE_URL = "https://thapcamtv.live"
     const val DUYTV_CLEAN_TV_M3U = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"
-    const val COBAN66_SPORTS_M3U = ""
     const val COOCAA_SPORTS_M3U = "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u"
     const val DEFAULT_TV_M3U = "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
     const val GIANGNAM_IPTV_M3U = "https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u"
     const val IPTV_ORG_VN_M3U = "https://iptv-org.github.io/iptv/countries/vn.m3u"
     const val IPTV_ORG_SPORTS_M3U = "https://iptv-org.github.io/iptv/categories/sports.m3u"
-    const val A3_IPTV_M3U = ""
     private const val KEY_CUSTOM_SPORTS_LIST = "custom_sports_sources_v1"
 
     @Volatile
@@ -45,7 +42,18 @@ object RemoteConfigManager {
     private var remoteIptvUrl: String? = null
 
     fun getA3IptvUrl(): String {
-        return remoteIptvUrl?.trim().orEmpty()
+        val fromDotConfig = remoteIptvUrl?.trim().orEmpty()
+        if (fromDotConfig.isNotBlank()) return fromDotConfig
+        val iptvCfg = currentConfig.sources.iptv
+        return if (iptvCfg != null && iptvCfg.enabled) iptvCfg.url?.trim().orEmpty() else ""
+    }
+
+    internal fun parseRemoteConfigJson(json: String): RemoteConfig? {
+        return try {
+            gson.fromJson(json, RemoteConfig::class.java)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun fetchRemoteConfig(): RemoteConfig = withContext(Dispatchers.IO) {
@@ -59,7 +67,7 @@ object RemoteConfigManager {
             httpClient.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
                     response.body?.string()?.let { json ->
-                        val parsed = gson.fromJson(json, RemoteConfig::class.java)
+                        val parsed = parseRemoteConfigJson(json)
                         if (parsed != null) {
                             currentConfig = parsed
                         }
@@ -87,6 +95,14 @@ object RemoteConfigManager {
                         val lower = clean.lowercase()
 
                         when {
+                            lower.contains("vsmov") -> {
+                                val vsmovApi = if (lower.endsWith("/api")) clean else "$clean/api"
+                                currentConfig = currentConfig.copy(
+                                    sources = currentConfig.sources.copy(
+                                        vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
+                                    )
+                                )
+                            }
                             lower.contains("ophim") -> {
                                 currentConfig = currentConfig.copy(
                                     sources = currentConfig.sources.copy(
@@ -149,7 +165,25 @@ object RemoteConfigManager {
     }
 
     fun getNguonCBaseUrl(): String = currentConfig.sources.nguonc.apiBase.ifBlank { "https://phim.nguonc.com/api/film" }
-    fun getCoBePhimBaseUrl(): String = currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.tv" }
+    fun getCoBePhimBaseUrl(): String = currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.art" }
+    fun getCoBePhimBackendUrl(): String =
+        currentConfig.sources.cobephim.apiBackend?.takeIf { it.isNotBlank() }?.trimEnd('/')
+            ?: "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz"
+    fun getVsmovBaseUrl(): String =
+        currentConfig.sources.vsmov.apiBase.ifBlank { "https://vsmov.com/api" }.trimEnd('/')
+    fun getYtsMirrors(): List<String> =
+        currentConfig.sources.torrent4k.mirrors?.filter { it.startsWith("http") }?.takeIf { it.isNotEmpty() }
+            ?: listOf("https://yts.lt", "https://yts.gg", "https://yts.bz")
+    fun isSourceEnabled(key: String): Boolean = when (key) {
+        "kkphim" -> currentConfig.sources.kkphim.enabled
+        "vsmov" -> currentConfig.sources.vsmov.enabled
+        "ophim" -> currentConfig.sources.ophim.enabled
+        "nguonc" -> currentConfig.sources.nguonc.enabled
+        "cobephim" -> currentConfig.sources.cobephim.enabled
+        "torrent4k" -> currentConfig.sources.torrent4k.enabled
+        "iptv" -> currentConfig.sources.iptv?.enabled ?: true
+        else -> true
+    }
 
     fun getSavedCustomSources(context: android.content.Context): Map<String, String> {
         val prefs = context.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE)
@@ -269,12 +303,10 @@ object RemoteConfigManager {
         val baseList = listOf(
             "⚽ Kho Gà & Xôi Chè Live API (Chính - Đa Luồng)" to KHOGA_LIVE_API_PRIMARY,
             "⚽ Kho Gà Mirror API (Dự Phòng #1)" to KHOGA_LIVE_API_MIRROR,
-            "🔥 Thập Cẩm TV / AntLive (Dự Phòng #2 - Đa Server)" to THAPCAM_LIVE_URL,
-            "🏆 CoBan66 Thể Thao & VTVcab (Dự Phòng #3)" to COBAN66_SPORTS_M3U,
-            "⚡ CooCaa Bóng Đá Việt & ON Sports (Dự Phòng #4)" to COOCAA_SPORTS_M3U,
-            "📺 GiangNam All-In-One IPTV (424 Kênh & Thể Thao)" to GIANGNAM_IPTV_M3U,
+            "⚡ CooCaa Bóng Đá Việt & ON Sports (Dự Phòng #2)" to COOCAA_SPORTS_M3U,
+            "📺 GiangNam All-In-One IPTV (Kênh & Thể Thao)" to GIANGNAM_IPTV_M3U,
             "📺 All-In-One IPTV (Truyền Hình & Thể Thao)" to DEFAULT_TV_M3U,
-            "📋 Kho Gà M3U Paste (Dự Phòng #5)" to DEFAULT_SPORTS_M3U
+            "📋 Kho Gà M3U Paste (Dự Phòng #3)" to DEFAULT_SPORTS_M3U
         ).filter { it.second.isNotBlank() }.toMutableList()
         val customs = getCustomSportsSources(context)
         customs.forEachIndexed { idx, raw ->
