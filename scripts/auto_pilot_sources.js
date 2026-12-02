@@ -24,7 +24,9 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
         if (!url || typeof url !== 'string' || !url.startsWith('http')) {
             return resolve({ ok: false, error: 'INVALID_URL' });
         }
-        if (url.includes('.coin') || url.includes('vnns.net') || url.includes('freem3u.xyz')) {
+        const lowerUrl = url.toLowerCase();
+        if (lowerUrl.includes('.coin') || lowerUrl.includes('vnns.net') || lowerUrl.includes('freem3u.xyz') ||
+            lowerUrl.includes('error.mp4') || lowerUrl.includes('vmttv.dpdns.org')) {
             return resolve({ ok: false, error: 'BLACK_LISTED_DOMAIN' });
         }
         if (maxRedirects < 0) {
@@ -40,6 +42,7 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
 
         const start = Date.now();
         let body = '';
+        let firstBytes = null;
         let resolved = false;
         let hardTimer = null;
 
@@ -54,7 +57,8 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
         const req = client.get(url, {
             headers: {
                 'User-Agent': 'TiviMate/4.7.0 (Linux; Android 11)',
-                'Accept': '*/*'
+                'Accept': '*/*',
+                'Accept-Encoding': 'identity'
             },
             timeout: timeoutMs
         }, (res) => {
@@ -74,21 +78,22 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
                 }
             }
 
-            const ok = res.statusCode >= 200 && res.statusCode < 400;
+            const ok = res.statusCode === 200;
             const ct = (res.headers['content-type'] || '').toLowerCase();
-            const isVideoStreamCt = ct.includes('mpegurl') || ct.includes('video/') || ct.includes('mp2t') || ct.includes('octet-stream');
+            const isTsStreamCt = ct.includes('mp2t');
+            const isHtml = ct.includes('text/html');
 
-            if (!ok) {
-                return finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, error: `HTTP ${res.statusCode}` });
+            if (!ok || isHtml) {
+                return finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, error: isHtml ? 'HTML_NOT_STREAM' : `HTTP ${res.statusCode}` });
             }
 
-            res.setEncoding('utf8');
             res.on('data', chunk => {
                 if (resolved) return;
-                if (body.length < 2048) body += chunk;
-                const looksLikeM3u = body.includes('#EXTM3U') || body.includes('#EXTINF') || body.includes('.ts') || body.includes('.m3u8');
-                // Thoát sớm ngay khi nhận đủ header M3U hoặc chunk video trực tiếp (tránh treo vô hạn với luồng MPEG-TS live)
-                if (looksLikeM3u || (isVideoStreamCt && body.length >= 128)) {
+                if (!firstBytes) firstBytes = chunk;
+                if (body.length < 4096) body += chunk.toString('utf8');
+                const hasValidM3uTag = body.includes('#EXTM3U') || body.includes('#EXTINF');
+                const isTsSync = isTsStreamCt && firstBytes && firstBytes.length >= 189 && firstBytes[0] === 0x47 && firstBytes[188] === 0x47;
+                if (hasValidM3uTag || isTsSync) {
                     finish({
                         ok: true,
                         status: res.statusCode,
@@ -100,13 +105,13 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
             });
 
             res.on('end', () => {
-                const isM3u = isVideoStreamCt || body.includes('#EXTM3U') || body.includes('#EXTINF') || body.includes('.ts') || body.includes('.m3u8');
+                const isM3u = body.includes('#EXTM3U') || body.includes('#EXTINF');
                 finish({
-                    ok,
+                    ok: ok && isM3u,
                     status: res.statusCode,
                     latency: Date.now() - start,
                     isM3u,
-                    error: ok ? null : `HTTP ${res.statusCode}`
+                    error: (ok && isM3u) ? null : 'NOT_VALID_M3U'
                 });
             });
         });
@@ -174,7 +179,7 @@ function probeJsonApi(url, type, timeoutMs = 6000) {
                 if (ok && !isPoisonedOrGambling(body)) {
                     try {
                         const json = JSON.parse(body);
-                        if (type === 'kkphim' || type === 'ophim') {
+                        if (type === 'kkphim' || type === 'ophim' || type === 'vsmov') {
                             validSchema = (json.status === true || json.status === 'success' || json.status === 'ok') &&
                                           (Array.isArray(json.items) || Array.isArray(json.data?.items) || Boolean(json.movie));
                         } else if (type === 'nguonc') {
@@ -388,9 +393,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/8QdY2kH.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv1/index.m3u8",
-            "https://live.vtvdigital.vn/vtv1/index.m3u8",
-            "https://truyenhinhso.vn/live/vtv1.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
+            "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8"
         ]
     },
     {
@@ -398,8 +402,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/uGz8x2M.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv2/index.m3u8",
-            "https://live.vtvdigital.vn/vtv2/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
+            "https://dethich.pw/vtv2/index.m3u8"
         ]
     },
     {
@@ -407,8 +411,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/3N4w1bY.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv3/index.m3u8",
-            "https://live.vtvdigital.vn/vtv3/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
+            "https://dethich.pw/vtv3/index.m3u8"
         ]
     },
     {
@@ -416,8 +420,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/4N3yLzG.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv4/index.m3u8",
-            "https://live.vtvdigital.vn/vtv4/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
+            "https://dethich.pw/vtv4/index.m3u8"
         ]
     },
     {
@@ -425,8 +429,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/5O4wMzH.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv5/index.m3u8",
-            "https://live.vtvdigital.vn/vtv5/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8",
+            "https://dethich.pw/vtv5/index.m3u8"
         ]
     },
     {
@@ -434,8 +438,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/7P5wNzI.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv7/index.m3u8",
-            "https://live.vtvdigital.vn/vtv7/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
+            "https://dethich.pw/vtv7/index.m3u8"
         ]
     },
     {
@@ -443,8 +447,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/8Q6wOzJ.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv8/index.m3u8",
-            "https://live.vtvdigital.vn/vtv8/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
+            "https://dethich.pw/vtv8/index.m3u8"
         ]
     },
     {
@@ -452,8 +456,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/9R7wPzK.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/vtv9/index.m3u8",
-            "https://live.vtvdigital.vn/vtv9/index.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
+            "https://dethich.pw/vtv9/index.m3u8"
         ]
     },
     {
@@ -493,8 +497,7 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/8T4q4pY.png",
         group: "HTV TP.HCM",
         streams: [
-            "https://dethich.pw/htv7/index.m3u8",
-            "https://live.vtvdigital.vn/htv7/index.m3u8"
+            "https://dethich.pw/htv7/index.m3u8"
         ]
     },
     {
@@ -502,26 +505,24 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/8M2qNpE.png",
         group: "HTV TP.HCM",
         streams: [
-            "https://dethich.pw/htv9/index.m3u8",
-            "https://live.vtvdigital.vn/htv9/index.m3u8"
+            "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
+            "https://dethich.pw/htv9/index.m3u8"
         ]
     },
     {
         name: "ANTV HD",
-        logo: "https://i.imgur.com/Y4j5mQO.png",
+        logo: "https://i.imgur.com/39xKjU9.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/antv/index.m3u8",
-            "https://live.vtvdigital.vn/antv/index.m3u8"
+            "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8"
         ]
     },
     {
-        name: "QPVN HD (Quốc Phòng)",
-        logo: "https://i.imgur.com/tHqW5jN.png",
+        name: "QPVN HD",
+        logo: "https://i.imgur.com/qWWpYRR.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://dethich.pw/qpvn/index.m3u8",
-            "https://live.vtvdigital.vn/qpvn/index.m3u8"
+            "https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8"
         ]
     },
     {
@@ -529,7 +530,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/U8cW2xJ.png",
         group: "Đài Tỉnh Thành",
         streams: [
-            "https://dethich.pw/thdt1/index.m3u8"
+            "https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8",
+            "https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8"
         ]
     },
     {
@@ -537,7 +539,8 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/H1tN9qP.png",
         group: "Đài Tỉnh Thành",
         streams: [
-            "https://dethich.pw/hanoitv1/index.m3u8"
+            "https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8",
+            "https://luuchieu.truyenhinhso.vn/media/live/D8F673B9DBBAECC4D440A0B4/index.m3u8"
         ]
     },
     {
@@ -545,7 +548,7 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/D1nW8xK.png",
         group: "Đài Tỉnh Thành",
         streams: [
-            "https://dethich.pw/danang1/index.m3u8"
+            "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8"
         ]
     },
     {
@@ -553,23 +556,22 @@ const MASTER_CHANNELS = [
         logo: "https://i.imgur.com/CTnW7xL.png",
         group: "Đài Tỉnh Thành",
         streams: [
-            "https://dethich.pw/cantho/index.m3u8"
+            "https://live.canthotv.vn/live/tv/chunklist.m3u8",
+            "https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8"
         ]
     }
 ];
 
 async function runAutoPilot() {
-    console.log('--- BÆ¯á»šC 0: Tá»° Äá»˜NG KIá»‚M Äá»ŠNH 5 NGUá»’N TRá»°C TIáº¾P BÃ“NG ÄÃ ---');
+    console.log('--- BƯỚC 0: TỰ ĐỘNG KIỂM ĐỊNH 3 NGUỒN TRỰC TIẾP BÓNG ĐÁ ---');
     const footballEndpoints = [
-        { name: 'Kho GÃ  & XÃ´i ChÃ¨ Live API #1', url: 'https://khoga1.live/api/matches/?has_commentator=true&page_size=10&ordering=smart' },
-        { name: 'Kho GÃ  Live Mirror API #2', url: 'https://khoga.live/api/matches/?has_commentator=true&page_size=10&ordering=smart' },
-        { name: 'Tháº­p Cáº©m TV / AntLive', url: 'https://thapcamtv.live' },
-        { name: 'CoBan66 Thá»ƒ Thao & VTVcab', url: 'https://dl.dropboxusercontent.com/s/o5vygit34v9ryly71gam4/coban66.m3u?rlkey=auyoon54hfubajt16nc7u7dbn&st=70gyvtcu&dl=0' },
-        { name: 'CooCaa BÃ³ng ÄÃ¡ Viá»‡t & ON Sports', url: 'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u' }
+        { name: 'Kho Gà & Xôi Chè Live API #1', url: 'https://khoga1.live/api/matches/?has_commentator=true&page_size=10&ordering=smart' },
+        { name: 'Kho Gà Live Mirror API #2', url: 'https://khoga.live/api/matches/?has_commentator=true&page_size=10&ordering=smart' },
+        { name: 'CooCaa Bóng Đá Việt & ON Sports', url: 'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u' }
     ];
     for (const fb of footballEndpoints) {
-        const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.7' }, 3, 7000);
-        console.log(`âš½ [${fb.name}]: ${res.ok ? 'âœ… ONLINE (HTTP ' + res.status + ')' : 'âš ï¸ OFFLINE'}`);
+        const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.7.1' }, 3, 7000);
+        console.log(`⚽ [${fb.name}]: ${res.ok ? '✅ ONLINE (HTTP ' + res.status + ')' : '⚠️ OFFLINE'}`);
     }
     let hasSourcesChanges = false;
     let hasTvChanges = false;
@@ -622,6 +624,23 @@ async function runAutoPilot() {
                     actionLogs.push(`Tự động Disable [${kk.name}] (Sập toàn bộ mirror)`);
                 }
             }
+        }
+    }
+
+    // 1b. VSMov
+    const vsmov = sourcesConfig.sources.vsmov;
+    if (vsmov) {
+        process.stdout.write(`🎬 Kiểm tra [${vsmov.name}] (${vsmov.api_base})... `);
+        const vsCheck = await probeJsonApiWithRetry(`${vsmov.api_base}/danh-sach/phim-moi-cap-nhat?page=1`, 'vsmov');
+        if (vsCheck.ok && vsCheck.validSchema) {
+            console.log(`✅ HOẠT ĐỘNG (${vsCheck.latency}ms)`);
+            if (vsmov.enabled === false) {
+                vsmov.enabled = true;
+                hasSourcesChanges = true;
+                actionLogs.push(`Tái kích hoạt [${vsmov.name}]`);
+            }
+        } else {
+            console.log(`⚠️ Tạm gián đoạn (${vsCheck.error || 'UNKNOWN'})`);
         }
     }
 
@@ -686,7 +705,7 @@ async function runAutoPilot() {
                 const landingRes = await probeJsonApi('https://cobelink.xyz', 'raw', 5000);
                 if (landingRes.ok && landingRes.body) {
                     const matches = landingRes.body.match(/https?:\/\/[a-zA-Z0-9.-]*cobe[a-zA-Z0-9.-]*/g) || [];
-                    const candidates = [...new Set([...matches, 'https://cobephim.tv', 'https://cobephim.club', 'https://cobephim.ws', 'https://cobephim.ink'])];
+                    const candidates = [...new Set([...matches, 'https://cobephim.art', 'https://cobephim.club', 'https://cobephim.tv'])];
                     for (const cand of candidates) {
                         const cleanCand = cand.replace(/\/$/, '');
                         if (cleanCand === cobe.api_base) continue;
@@ -763,7 +782,7 @@ async function runAutoPilot() {
     const yts = sourcesConfig.sources.torrent4k;
     if (yts) {
         const pool = Array.isArray(yts.mirrors) ? [...yts.mirrors] : [];
-        const extraMirrors = ['https://yts.gg', 'https://yts.lt', 'https://yts.bz', 'https://yts.torrentbay.st', 'https://yts.rs', 'https://yts.mx'];
+        const extraMirrors = ['https://yts.lt', 'https://yts.gg', 'https://yts.bz'];
         const allCandidates = [...new Set([...pool, ...extraMirrors])];
 
         const workingMirrors = [];
@@ -871,24 +890,12 @@ async function runAutoPilot() {
             hasTvChanges = true;
             actionLogs.push(`Cập nhật playlist truyền hình sạch (config/tv_channels_clean.m3u: ${validatedChannels.length} kênh sống)`);
         }
-
-        // Luôn đồng bộ vào assets dự phòng của Android TV
-        const assetM3uPath = path.join(rootDir, 'app', 'src', 'main', 'assets', 'tv_channels_clean.m3u');
-        const assetDir = path.dirname(assetM3uPath);
-        if (!fs.existsSync(assetDir)) {
-            fs.mkdirSync(assetDir, { recursive: true });
-        }
-        const currentAssetM3u = fs.existsSync(assetM3uPath) ? fs.readFileSync(assetM3uPath, 'utf8') : '';
-        if (currentAssetM3u.trim() !== m3uContent.trim()) {
-            fs.writeFileSync(assetM3uPath, m3uContent, 'utf8');
-            hasTvChanges = true;
-        }
     } else {
         console.log('⚠️ BẢO VỆ CHỐNG XÓA TRẮNG: Số kênh sống < 3 (nghi lỗi mạng Runner) ➔ Giữ nguyên playlist M3U cũ!');
     }
 
     // ==============================================================
-    // PHẦN 3: LƯU CẤU HÌNH & TỰ ĐỘNG CHUẨN BỊ TÁI BUILD APK (IF CHANGED)
+    // PHẦN 3: LƯU CẤU HÌNH ĐỘNG (KHÔNG ĐÈ version.json / sha256 OTA)
     // ==============================================================
     console.log('\n--- BƯỚC 3: TỔNG HỢP & XỬ LÝ TỰ ĐỘNG HÓA ---');
     if (hasSourcesChanges || hasTvChanges) {
@@ -903,6 +910,7 @@ async function runAutoPilot() {
         // 2. Cập nhật .config
         const activeMovieUrls = [
             sourcesConfig.sources.kkphim?.enabled ? sourcesConfig.sources.kkphim.api_base : null,
+            sourcesConfig.sources.vsmov?.enabled ? sourcesConfig.sources.vsmov.api_base : null,
             sourcesConfig.sources.ophim?.enabled ? sourcesConfig.sources.ophim.api_base : null,
             sourcesConfig.sources.nguonc?.enabled ? sourcesConfig.sources.nguonc.api_base : null,
             sourcesConfig.sources.cobephim?.enabled ? sourcesConfig.sources.cobephim.api_base : null
@@ -915,32 +923,10 @@ async function runAutoPilot() {
         ];
         fs.writeFileSync(dotConfigPath, dotConfigLines.join('\n') + '\n', 'utf8');
 
-        // 3. Tự động nâng Version Code & Version Name trong config/version.json và app/build.gradle.kts
-        let versionInfo = { versionCode: 84, versionName: "2.6.8" };
-        if (fs.existsSync(versionJsonPath)) {
-            try { versionInfo = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8')); } catch {}
-        }
-        const nextVersionCode = (versionInfo.versionCode || 84) + 1;
-        const nextVersionName = "2.6.9";
-
-        versionInfo.versionCode = nextVersionCode;
-        versionInfo.versionName = nextVersionName;
-        versionInfo.sha256 = "";
-        versionInfo.releaseNotes = `v${nextVersionName} (Build #${nextVersionCode}): Hệ thống Auto-Pilot tự động phát hiện, vá nguồn phim và cập nhật kênh truyền hình sống mới 100%.`;
-        fs.writeFileSync(versionJsonPath, JSON.stringify(versionInfo, null, 2), 'utf8');
-
-        // Cập nhật app/build.gradle.kts
-        if (fs.existsSync(gradlePath)) {
-            let gradleContent = fs.readFileSync(gradlePath, 'utf8');
-            gradleContent = gradleContent.replace(/versionCode\s*=\s*\d+/, `versionCode = ${nextVersionCode}`);
-            gradleContent = gradleContent.replace(/versionName\s*=\s*"[^"]+"/, `versionName = "${nextVersionName}"`);
-            fs.writeFileSync(gradlePath, gradleContent, 'utf8');
-        }
-
-        // Tạo cờ đánh dấu cho GitHub Actions
+        // Tạo cờ đánh dấu cho GitHub Actions (chỉ cập nhật config/*.m3u, giữ nguyên version.json/sha256 hiện hành)
         const flagPath = path.join(rootDir, 'auto_pilot_triggered.flag');
         fs.writeFileSync(flagPath, actionLogs.join('\n'), 'utf8');
-        console.log(`\n🎉 HOÀN TẤT: Đã tự động nâng lên v${nextVersionName} (Build #${nextVersionCode}) và sẵn sàng tự động build APK!`);
+        console.log(`\n🎉 HOÀN TẤT: Đã đồng bộ cấu hình & kênh TV sạch (app tải trực tiếp từ GitHub Raw, không cần đụng version.json).`);
     } else {
         console.log('✅ Toàn bộ nguồn phim và kênh truyền hình đang ở trạng thái HOÀN HẢO. Không cần thay đổi.');
     }
@@ -956,6 +942,7 @@ async function runAutoPilot() {
                 '| Nguồn | Trạng Thái | API Endpoint | Ghi Chú |',
                 '| :--- | :---: | :--- | :--- |',
                 `| **KKPhim** | ${sourcesConfig.sources.kkphim?.enabled ? '🟢 Hoạt động' : '🔴 Vô hiệu'} | \`${sourcesConfig.sources.kkphim?.api_base || 'N/A'}\` | Khớp 100% |`,
+                `| **VSMov** | ${sourcesConfig.sources.vsmov?.enabled ? '🟢 Hoạt động' : '🔴 Vô hiệu'} | \`${sourcesConfig.sources.vsmov?.api_base || 'N/A'}\` | Kho phim mới 21.9k+ |`,
                 `| **NguonC** | ${sourcesConfig.sources.nguonc?.enabled ? '🟢 Hoạt động' : '🔴 Vô hiệu'} | \`${sourcesConfig.sources.nguonc?.api_base || 'N/A'}\` | Khớp 100% |`,
                 `| **CoBePhim** | ${sourcesConfig.sources.cobephim?.enabled ? '🟢 Hoạt động' : '🔴 Vô hiệu'} | \`${sourcesConfig.sources.cobephim?.api_base || 'N/A'}\` | Tự động cào cobelink.xyz |`,
                 `| **OPhim** | ${sourcesConfig.sources.ophim?.enabled ? '🟢 Hoạt động' : '🟡 Tự ngắt (Parked)'} | \`${sourcesConfig.sources.ophim?.api_base || 'N/A'}\` | Tự bảo vệ an ninh |`,

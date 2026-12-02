@@ -49,7 +49,13 @@ lines.forEach((url, idx) => {
     const lower = cleanUrl.toLowerCase();
 
     // Nhận diện nguồn quen thuộc
-    if (lower.includes('ophim') || lower.includes('rapphim')) {
+    if (lower.includes('vsmov')) {
+        sourcesConfig.sources.vsmov = {
+            name: "VSMov",
+            api_base: lower.endsWith('/api') ? cleanUrl : cleanUrl + '/api',
+            enabled: true
+        };
+    } else if (lower.includes('ophim') || lower.includes('rapphim')) {
         const existingMirrors = sourcesConfig.sources.ophim?.mirrors || [];
         sourcesConfig.sources.ophim = {
             name: "OPhim",

@@ -47,7 +47,6 @@ class MovieRepository {
         val sportsUrl = RemoteConfigManager.DEFAULT_SPORTS_M3U
         val tvUrl = RemoteConfigManager.DEFAULT_TV_M3U
         val a3IptvUrl = RemoteConfigManager.getA3IptvUrl()
-        val cobanUrl = RemoteConfigManager.COBAN66_SPORTS_M3U
         val coocaaUrl = RemoteConfigManager.COOCAA_SPORTS_M3U
         val iptvOrgVnUrl = RemoteConfigManager.IPTV_ORG_VN_M3U
         val iptvOrgSportsUrl = RemoteConfigManager.IPTV_ORG_SPORTS_M3U
@@ -73,13 +72,11 @@ class MovieRepository {
         }
 
         val khogaApiDef = async { fetchLimit.withPermit { fetchKhoGaLiveApiMatches(now) } }
-        val thapcamDef = async { fetchLimit.withPermit { fetchThapCamLiveMatches(now) } }
         val giangnamDef = async { fetchPlaylistText(giangnamUrl, "TiviMate/4.7.0") }
         val duytvCleanTvDef = async { fetchPlaylistText(duytvCleanTvUrl, "TiviMate/4.7.0") }
         val a3IptvDef = async { fetchPlaylistText(a3IptvUrl, "TiviMate/4.7.0") }
         val sportsDef = async { fetchPlaylistText(sportsUrl, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/1.0", noCache = true) }
         val tvDef = async { fetchPlaylistText(tvUrl, "TiviMate/4.7.0") }
-        val cobanDef = async { fetchPlaylistText(cobanUrl, "TiviMate/4.7.0") }
         val coocaaDef = async { fetchPlaylistText(coocaaUrl, "TiviMate/4.7.0") }
         val iptvOrgVnDef = async { fetchPlaylistText(iptvOrgVnUrl, "TiviMate/4.7.0") }
         val iptvOrgSportsDef = async { fetchPlaylistText(iptvOrgSportsUrl, "TiviMate/4.7.0") }
@@ -140,11 +137,9 @@ class MovieRepository {
         }
 
         val khogaApiMatches = khogaApiDef.await()
-        val thapcamMatches = thapcamDef.await()
         val sportsBody = sportsDef.await()
         val tvBody = tvDef.await()
         val a3IptvBody = a3IptvDef.await()
-        val cobanBody = cobanDef.await()
         val coocaaBody = coocaaDef.await()
         val iptvOrgVnBody = iptvOrgVnDef.await()
         val iptvOrgSportsBody = iptvOrgSportsDef.await()
@@ -155,7 +150,6 @@ class MovieRepository {
         val parsedSports = if (!sportsBody.isNullOrBlank()) parseM3uData(sportsBody, "Bóng Đá") else TvSportsData()
         val parsedTv = if (!tvBody.isNullOrBlank()) parseM3uData(tvBody, "Truyền Hình") else TvSportsData()
         val parsedA3 = if (!a3IptvBody.isNullOrBlank()) parseM3uData(a3IptvBody, "Truyền Hình VIP") else TvSportsData()
-        val parsedCoban = if (!cobanBody.isNullOrBlank()) parseM3uData(cobanBody, "Thể Thao") else TvSportsData()
         val parsedCoocaa = if (!coocaaBody.isNullOrBlank()) parseM3uData(coocaaBody, "Thể Thao") else TvSportsData()
         val parsedIptvOrgVn = if (!iptvOrgVnBody.isNullOrBlank()) parseM3uData(iptvOrgVnBody, "Truyền Hình") else TvSportsData()
         val parsedIptvOrgSports = if (!iptvOrgSportsBody.isNullOrBlank()) parseM3uData(iptvOrgSportsBody, "Thể Thao") else TvSportsData()
@@ -175,13 +169,13 @@ class MovieRepository {
         // 1. Gộp tất cả kênh truyền hình (DuyTV Clean M3U + Chính thống + GiangNam + A3 IPTV VIP + M3U Tự thêm + M3U Truyền hình + IPTV-Org VN/Sports + M3U Thể thao)
         val officialChannels = getVerifiedOfficialChannels()
         val customChannels = customResults.flatMap { it.channels }
-        val rawAllChannels = parsedDuytvCleanTv.channels + officialChannels + parsedGiangnam.channels + parsedA3.channels + customChannels + parsedTv.channels + parsedIptvOrgVn.channels + parsedSports.channels + parsedCoban.channels + parsedCoocaa.channels + parsedIptvOrgSports.channels
+        val rawAllChannels = parsedDuytvCleanTv.channels + officialChannels + parsedGiangnam.channels + parsedA3.channels + customChannels + parsedTv.channels + parsedIptvOrgVn.channels + parsedSports.channels + parsedCoocaa.channels + parsedIptvOrgSports.channels
         val mergedChannels = mergeAndDeduplicateChannels(rawAllChannels)
 
-        // 2. Gộp các trận bóng từ tất cả nguồn (Nguồn tự thêm + Kho Gà Live API + Thập Cẩm TV + GiangNam + Kho Gà M3U + IPTV) & lọc bỏ trận đã kết thúc (FINISHED)
+        // 2. Gộp các trận bóng từ tất cả nguồn (Nguồn tự thêm + Kho Gà Live API + GiangNam + Kho Gà M3U + CooCaa + IPTV) & lọc bỏ trận đã kết thúc (FINISHED)
         val customMatches = customResults.flatMap { it.matches }
         val rawMatches = mergeAndDeduplicateMatches(
-            customMatches + khogaApiMatches + thapcamMatches + parsedGiangnam.matches + parsedSports.matches + parsedCoban.matches + parsedCoocaa.matches + parsedTv.matches + parsedA3.matches
+            customMatches + khogaApiMatches + parsedGiangnam.matches + parsedSports.matches + parsedCoocaa.matches + parsedTv.matches + parsedA3.matches
         )
         val activeMatches = rawMatches.filter { m ->
             m.streams.isNotEmpty() && MatchStateHelper.calculateMatchState(m.kickoffTime, now).status != MatchStatus.FINISHED
@@ -434,15 +428,16 @@ class MovieRepository {
         fun isPlayableVodStreamOrToken(candidate: String?): Boolean {
             if (candidate.isNullOrBlank()) return false
             val u = candidate.trim()
-            if (u.startsWith("cobe_ep_") || u.startsWith("magnet:?")) return true
+            if (u.startsWith("cobe_ep_") || u.startsWith("vsmov_vid_") || u.startsWith("magnet:?")) return true
             if (u.contains("embed.php", ignoreCase = true) || u.contains("/embed/", ignoreCase = true)) return false
+            if (u.contains("/video/", ignoreCase = true) && u.contains("streamvsmov", ignoreCase = true)) return false
             return u.startsWith("http", ignoreCase = true)
         }
 
         private fun extractEpisodeCandidates(ep: EpisodeItemDto): List<String> {
             val list = mutableListOf<String>()
             if (isPlayableVodStreamOrToken(ep.linkM3u8)) list.add(ep.linkM3u8!!.trim())
-            if (ep.slug.startsWith("cobe_ep_")) list.add(ep.slug.trim())
+            if (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_")) list.add(ep.slug.trim())
             for (b in ep.backupStreams) {
                 if (isPlayableVodStreamOrToken(b)) list.add(b.trim())
             }
@@ -489,7 +484,7 @@ class MovieRepository {
 
                 val bestDirectM3u8 = ownCandidates.firstOrNull { it.startsWith("http", ignoreCase = true) }
                     ?: firstEp.linkM3u8?.takeIf { isPlayableVodStreamOrToken(it) }
-                val bestTokenSlug = ownCandidates.firstOrNull { it.startsWith("cobe_ep_") }
+                val bestTokenSlug = ownCandidates.firstOrNull { it.startsWith("cobe_ep_") || it.startsWith("vsmov_vid_") }
                     ?: firstEp.slug
 
                 firstEp.copy(
@@ -534,13 +529,6 @@ class MovieRepository {
                 streamUrl = "https://dethich.pw/thvl4/index.m3u8",
                 groupTitle = "THVL Vĩnh Long"
             ),
-            TvChannel(
-                id = "thvl5_hd",
-                name = "THVL5 HD",
-                logoUrl = "https://i.imgur.com/hSdSUqx.png",
-                streamUrl = "https://dethich.pw/thvl4/index.m3u8",
-                groupTitle = "THVL Vĩnh Long"
-            ),
 
             // 🔴 TRUYỀN HÌNH QUỐC GIA VIỆT NAM (VTV 1 - 9, ANTV, QPVN) - ƯU TIÊN FULL HD CHÍNH HÃNG VTV DIGITAL
             TvChannel(
@@ -550,8 +538,7 @@ class MovieRepository {
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf(
-                    "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8",
-                    "https://dethich.pw/vtv1/index.m3u8"
+                    "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8"
                 )
             ),
             TvChannel(
@@ -1040,149 +1027,36 @@ class MovieRepository {
         collected
     }
 
-    /**
-     * Lấy trực tiếp các trận đấu và 4 Server CDN dự phòng (Tencent CDN & Alibaba CDN HLS/FLV) từ Thập Cẩm TV / AntLive
-     */
-    private suspend fun fetchThapCamLiveMatches(nowMillis: Long): List<FootballMatchGroup> = withContext(Dispatchers.IO) {
-        val results = mutableListOf<FootballMatchGroup>()
-        try {
-            var res = SafeHttpResponse(false, null)
-            for (tcUrl in listOf(RemoteConfigManager.THAPCAM_LIVE_URL, "https://thapcamtv.live", "https://vebotv.live", "https://90phuttv.live")) {
-                try {
-                    val req = Request.Builder()
-                        .url(tcUrl)
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36")
-                        .header("Cache-Control", "no-cache")
-                        .build()
-                    val r = executeSafe(req)
-                    if (r.isSuccessful && !r.body?.string().isNullOrBlank()) {
-                        res = r
-                        break
-                    }
-                } catch (_: Exception) {}
-            }
-            if (!res.isSuccessful) return@withContext emptyList()
-            val html = res.body?.string() ?: return@withContext emptyList()
-
-            val tzVN = java.util.TimeZone.getTimeZone("GMT+7")
-            val todayStr = java.text.SimpleDateFormat("dd/MM", java.util.Locale.US).apply { timeZone = tzVN }.format(java.util.Date(nowMillis))
-            val tomorrowStr = java.text.SimpleDateFormat("dd/MM", java.util.Locale.US).apply { timeZone = tzVN }.format(java.util.Date(nowMillis + 24 * 3600 * 1000L))
-
-            val cardBlocks = html.split("class=\"match-card ").drop(1)
-            data class CandidateMatch(
-                val href: String,
-                val home: String,
-                val away: String,
-                val timeHHmm: String,
-                val league: String,
-                val logo: String?,
-                val awayLogo: String?
-            )
-            val candidates = mutableListOf<CandidateMatch>()
-
-            for (block in cardBlocks) {
-                val isLiveCard = block.take(80).contains("match-card--live")
-                val href = Regex("href=\"(https://thapcamtv[^\"]+/truc-tiep/[^\"]+)\"").find(block)?.groupValues?.getOrNull(1) ?: continue
-                val league = Regex("match-card__league[^>]*>\\s*([^<]+)").find(block)?.groupValues?.getOrNull(1)?.trim() ?: "Trực Tiếp Thể Thao"
-                val timeMatch = Regex("match-card__time[^>]*>\\s*(\\d{1,2}:\\d{2})\\s+(\\d{1,2}/\\d{1,2})").find(block)
-                val timeHHmm = timeMatch?.groupValues?.getOrNull(1)?.trim()?.padStart(5, '0') ?: continue
-                val datePart = timeMatch.groupValues.getOrNull(2)?.trim() ?: ""
-
-                // Chỉ lấy trận hôm nay hoặc rạng sáng mai hoặc đang LIVE
-                if (!isLiveCard && datePart != todayStr && datePart != tomorrowStr) continue
-
-                val state = MatchStateHelper.calculateMatchState(timeHHmm, nowMillis)
-                if (!isLiveCard && state.status == MatchStatus.FINISHED) continue
-
-                val teamsMatch = Regex("team--home[\\s\\S]*?team__name[^>]*>\\s*([^<]+)[\\s\\S]*?team--away[\\s\\S]*?team__name[^>]*>\\s*([^<]+)").find(block)
-                val home = teamsMatch?.groupValues?.getOrNull(1)?.trim() ?: continue
-                val away = teamsMatch.groupValues.getOrNull(2)?.trim() ?: continue
-                val logos = Regex("team__logo[^>]*src=\"([^\"]+)\"").findAll(block).map { it.groupValues[1] }.toList()
-                val logo = logos.getOrNull(0)
-                val awayLogo = logos.getOrNull(1)
-
-                candidates.add(CandidateMatch(href, home, away, timeHHmm, league, logo, awayLogo))
-                if (candidates.size >= 10) break
-            }
-
-            val resolvedDefs = candidates.map { cand ->
-                async {
-                    try {
-                        val mReq = Request.Builder()
-                            .url(cand.href)
-                            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36")
-                            .header("Referer", "${RemoteConfigManager.THAPCAM_LIVE_URL}/")
-                            .build()
-                        val mRes = executeSafe(mReq)
-                        if (!mRes.isSuccessful) return@async null
-                        val mHtml = mRes.body?.string() ?: return@async null
-
-                        val streams = mutableListOf<MatchStreamItem>()
-                        val hlsUrls = Regex("data-stream-url=\"(https://[^\"]+\\.m3u8[^\"]*)\"").findAll(mHtml)
-                            .map { it.groupValues[1].trim() }.distinct().toList()
-                        val flvUrls = Regex("data-stream-url-flv=\"(https://[^\"]+\\.flv[^\"]*)\"").findAll(mHtml)
-                            .map { it.groupValues[1].trim() }.distinct().toList()
-
-                        hlsUrls.forEachIndexed { idx, u ->
-                            val cdnName = if (u.contains("livetl002")) "Tencent CDN" else if (u.contains("livetl004")) "Alibaba CDN" else "CDN #${idx + 1}"
-                            streams.add(
-                                MatchStreamItem(
-                                    title = "${cand.home} vs ${cand.away} (Thập Cẩm $cdnName)",
-                                    commentator = "🔥 Thập Cẩm TV • $cdnName (HLS)",
-                                    streamUrl = u
-                                )
-                            )
-                        }
-                        flvUrls.forEachIndexed { idx, u ->
-                            val cdnName = if (u.contains("livetl002")) "Tencent FLV" else if (u.contains("livetl004")) "Alibaba FLV" else "FLV #${idx + 1}"
-                            streams.add(
-                                MatchStreamItem(
-                                    title = "${cand.home} vs ${cand.away} (Thập Cẩm $cdnName)",
-                                    commentator = "🛡️ Thập Cẩm TV • $cdnName (Dự Phòng)",
-                                    streamUrl = u
-                                )
-                            )
-                        }
-
-                        if (streams.isNotEmpty()) {
-                            FootballMatchGroup(
-                                id = "thapcam_${cand.home}_${cand.away}_${cand.timeHHmm}",
-                                homeTeam = cand.home,
-                                awayTeam = cand.away,
-                                kickoffTime = cand.timeHHmm,
-                                tournament = cand.league,
-                                logo = cand.logo,
-                                awayLogo = cand.awayLogo,
-                                streams = streams.distinctBy { it.streamUrl }
-                            )
-                        } else null
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-            }
-            results.addAll(resolvedDefs.mapNotNull { it.await() })
-        } catch (_: Exception) {}
-        results
-    }
-
     suspend fun getNewUpdatedMovies(page: Int = 1): List<MovieItemDto> = withContext(Dispatchers.IO) {
         val base = RemoteConfigManager.getBaseUrl()
-        val v3Def = async { executeListRequest("$base/danh-sach/phim-moi-cap-nhat-v3?page=$page", defaultBadge = "🔥 MỚI") }
-        val ncDef = async { fetchNguonCNewMovies(page) }
-        val v1Def = async { executeListRequest("$base/danh-sach/phim-moi-cap-nhat?page=$page", defaultBadge = "MỚI") }
-        val cobeDef = async { getCoBeCategoryMovies("co-trang", page) }
+        val v3Def = if (RemoteConfigManager.isSourceEnabled("kkphim")) {
+            async { executeListRequest("$base/danh-sach/phim-moi-cap-nhat-v3?page=$page", defaultBadge = "🔥 MỚI") }
+        } else null
+        val vsDef = if (RemoteConfigManager.isSourceEnabled("vsmov")) {
+            async { getVsmovList("danh-sach/phim-moi-cap-nhat", page, "✨ VSMOV") }
+        } else null
+        val ncDef = if (RemoteConfigManager.isSourceEnabled("nguonc")) {
+            async { fetchNguonCNewMovies(page) }
+        } else null
+        val v1Def = if (RemoteConfigManager.isSourceEnabled("kkphim")) {
+            async { executeListRequest("$base/danh-sach/phim-moi-cap-nhat?page=$page", defaultBadge = "MỚI") }
+        } else null
+        val cobeDef = if (RemoteConfigManager.isSourceEnabled("cobephim")) {
+            async { getCoBeCategoryMovies("co-trang", page) }
+        } else null
 
-        val v3List = try { v3Def.await() } catch (_: Exception) { emptyList() }
-        val ncList = try { ncDef.await() } catch (_: Exception) { emptyList() }
-        val v1List = try { v1Def.await() } catch (_: Exception) { emptyList() }
-        val cobeList = try { cobeDef.await() } catch (_: Exception) { emptyList() }
+        val v3List = try { v3Def?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val vsList = try { vsDef?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val ncList = try { ncDef?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val v1List = try { v1Def?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val cobeList = try { cobeDef?.await().orEmpty() } catch (_: Exception) { emptyList() }
 
-        // Đan xen thông minh (Interleave) giữa KKPhim v3 và NguonC để luôn hiện phim mới nhất trong ngày từ cả 2 kho lớn nhất
+        // Đan xen thông minh (Interleave) giữa KKPhim v3, VSMov và NguonC để luôn hiện phim mới nhất trong ngày
         val interleaved = mutableListOf<MovieItemDto>()
-        val maxLen = maxOf(v3List.size, ncList.size, v1List.size)
+        val maxLen = maxOf(v3List.size, vsList.size, ncList.size, v1List.size)
         for (i in 0 until maxLen) {
             if (i < v3List.size) interleaved.add(v3List[i])
+            if (i < vsList.size) interleaved.add(vsList[i])
             if (i < ncList.size) interleaved.add(ncList[i])
             if (i < v1List.size) interleaved.add(v1List[i])
         }
@@ -1245,10 +1119,11 @@ class MovieRepository {
             return@withContext getTop4KTorrents(page)
         }
         if (type.contains("co-trang")) {
-            val cobeList = getCoBeCategoryMovies("co-trang", page)
+            val cobeDef = if (RemoteConfigManager.isSourceEnabled("cobephim")) async { getCoBeCategoryMovies("co-trang", page) } else null
+            val vsDef = if (RemoteConfigManager.isSourceEnabled("vsmov")) async { getVsmovList("the-loai/co-trang", page, "🏯 CỔ TRANG") } else null
             val base = RemoteConfigManager.getBaseUrl()
-            val kkList = executeListRequest("$base/v1/api/the-loai/co-trang?page=$page", defaultBadge = "🏯 CỔ TRANG")
-            return@withContext (cobeList + kkList).distinctBy { it.slug }
+            val kkDef = if (RemoteConfigManager.isSourceEnabled("kkphim")) async { executeListRequest("$base/v1/api/the-loai/co-trang?page=$page", defaultBadge = "🏯 CỔ TRANG") } else null
+            return@withContext (cobeDef?.await().orEmpty() + vsDef?.await().orEmpty() + kkDef?.await().orEmpty()).distinctBy { it.slug }
         }
 
         val base = RemoteConfigManager.getBaseUrl()
@@ -1267,13 +1142,20 @@ class MovieRepository {
             "phim-le" -> "🎬 LẺ"
             else -> null
         }
-        executeListRequest(url, defaultBadge = badge)
+        val kkDef = if (RemoteConfigManager.isSourceEnabled("kkphim")) async { executeListRequest(url, defaultBadge = badge) } else null
+        val vsPath = if (type.startsWith("the-loai/")) type else when (type) {
+            "phim-bo", "phim-le", "hoat-hinh", "tv-shows", "phim-thuyet-minh", "phim-chieu-rap" -> "danh-sach/$type"
+            else -> "danh-sach/$type"
+        }
+        val vsDef = if (RemoteConfigManager.isSourceEnabled("vsmov")) async { getVsmovList(vsPath, page, badge) } else null
+        (kkDef?.await().orEmpty() + vsDef?.await().orEmpty()).distinctBy { it.slug }
     }
 
-    private val ytsMirrors = listOf("https://yts.gg", "https://yts.lt", "https://yts.bz", "https://yts.torrentbay.st")
+    private fun currentYtsMirrors(): List<String> = RemoteConfigManager.getYtsMirrors()
 
     suspend fun getTop4KTorrents(page: Int = 1): List<MovieItemDto> = withContext(Dispatchers.IO) {
-        val mirrors = ytsMirrors
+        if (!RemoteConfigManager.isSourceEnabled("torrent4k")) return@withContext emptyList()
+        val mirrors = currentYtsMirrors()
         for (mirror in mirrors) {
             try {
                 val url = "$mirror/api/v2/list_movies.json?quality=2160p&limit=24&page=$page&sort_by=date_added"
@@ -1358,37 +1240,53 @@ class MovieRepository {
         }
 
         val isCobePrimary = slug.startsWith("cobe_")
-        val cleanSlug = slug.removePrefix("cobe_")
+        val isVsmovPrimary = slug.startsWith("vsmov_")
+        val cleanSlug = slug.removePrefix("cobe_").removePrefix("vsmov_")
 
-        val kkDeferred = async {
+        val kkDeferred = if (RemoteConfigManager.isSourceEnabled("kkphim")) async {
             kotlinx.coroutines.withTimeoutOrNull(4500L) { fetchKkPhimMovieDetail(cleanSlug) }
-        }
-        val cobeDeferred = async {
+        } else null
+        val vsDeferred = if (RemoteConfigManager.isSourceEnabled("vsmov")) async {
+            kotlinx.coroutines.withTimeoutOrNull(4500L) { getVsmovMovieDetail(cleanSlug) }
+        } else null
+        val cobeDeferred = if (RemoteConfigManager.isSourceEnabled("cobephim")) async {
             kotlinx.coroutines.withTimeoutOrNull(4500L) { getCoBeMovieDetail(cleanSlug) }
-        }
-        val nguoncDeferred = async {
+        } else null
+        val nguoncDeferred = if (RemoteConfigManager.isSourceEnabled("nguonc")) async {
             kotlinx.coroutines.withTimeoutOrNull(3500L) { getNguonCMovieDetail(cleanSlug) }
-        }
+        } else null
 
-        val kkDetail = try { kkDeferred.await() } catch (_: Exception) { null }
-        val cobeDetail = try { cobeDeferred.await() } catch (_: Exception) { null }
-        val nguoncDetail = try { nguoncDeferred.await() } catch (_: Exception) { null }
+        val kkDetail = try { kkDeferred?.await() } catch (_: Exception) { null }
+        val vsDetail = try { vsDeferred?.await() } catch (_: Exception) { null }
+        val cobeDetail = try { cobeDeferred?.await() } catch (_: Exception) { null }
+        val nguoncDetail = try { nguoncDeferred?.await() } catch (_: Exception) { null }
 
-        val primaryDetail = if (isCobePrimary) {
-            cobeDetail ?: kkDetail ?: nguoncDetail
-        } else {
-            kkDetail ?: cobeDetail ?: nguoncDetail
+        val primaryDetail = when {
+            isCobePrimary -> cobeDetail ?: kkDetail ?: vsDetail ?: nguoncDetail
+            isVsmovPrimary -> vsDetail ?: kkDetail ?: cobeDetail ?: nguoncDetail
+            else -> kkDetail ?: vsDetail ?: cobeDetail ?: nguoncDetail
         } ?: return@withContext null
 
         val rawCombinedGroups = mutableListOf<ServerGroupDto>()
-        if (isCobePrimary) {
-            rawCombinedGroups.addAll(cobeDetail?.episodes.orEmpty())
-            rawCombinedGroups.addAll(kkDetail?.episodes.orEmpty())
-            rawCombinedGroups.addAll(nguoncDetail?.episodes.orEmpty())
-        } else {
-            rawCombinedGroups.addAll(kkDetail?.episodes.orEmpty())
-            rawCombinedGroups.addAll(cobeDetail?.episodes.orEmpty())
-            rawCombinedGroups.addAll(nguoncDetail?.episodes.orEmpty())
+        when {
+            isCobePrimary -> {
+                rawCombinedGroups.addAll(cobeDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(kkDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(vsDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(nguoncDetail?.episodes.orEmpty())
+            }
+            isVsmovPrimary -> {
+                rawCombinedGroups.addAll(vsDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(kkDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(cobeDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(nguoncDetail?.episodes.orEmpty())
+            }
+            else -> {
+                rawCombinedGroups.addAll(kkDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(vsDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(cobeDetail?.episodes.orEmpty())
+                rawCombinedGroups.addAll(nguoncDetail?.episodes.orEmpty())
+            }
         }
 
         val crossPopulatedGroups = rawCombinedGroups.mapNotNull { grp ->
@@ -1526,7 +1424,7 @@ class MovieRepository {
         val imdbCode = parts.getOrNull(2) ?: ""
 
         var json: String? = null
-        for (mirror in ytsMirrors) {
+        for (mirror in currentYtsMirrors()) {
             try {
                 val detailUrl = "$mirror/api/v2/movie_details.json?movie_id=$movieId&with_images=true"
                 val req = Request.Builder()
@@ -1679,13 +1577,15 @@ class MovieRepository {
         null
     }
 
+    private fun getCoBeReferer(): String = "${RemoteConfigManager.getCoBePhimBaseUrl().trimEnd('/')}/"
+
     suspend fun getCoBeCategoryMovies(catSlug: String, page: Int = 1): List<MovieItemDto> = withContext(Dispatchers.IO) {
         try {
-            val url = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1/movies/by-category/$catSlug?page=$page&limit=24"
+            val url = "${RemoteConfigManager.getCoBePhimBackendUrl()}/api/v1/movies/by-category/$catSlug?page=$page&limit=24"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/1.0")
-                .header("Referer", "https://cobephim.tv/")
+                .header("Referer", getCoBeReferer())
                 .build()
             val res = executeSafe(req)
             if (res.isSuccessful) {
@@ -1724,11 +1624,12 @@ class MovieRepository {
 
     private suspend fun getCoBeMovieDetail(slug: String): MovieDetailResponse? = withContext(Dispatchers.IO) {
         try {
-            val url = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1/movies/get-episodes/$slug"
+            val backend = RemoteConfigManager.getCoBePhimBackendUrl()
+            val url = "$backend/api/v1/movies/get-episodes/$slug"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/1.0")
-                .header("Referer", "https://cobephim.tv/")
+                .header("Referer", getCoBeReferer())
                 .build()
             val res = executeSafe(req)
             if (res.isSuccessful) {
@@ -1760,7 +1661,7 @@ class MovieRepository {
                         val epSlug = epObj.get("slug").asString
                         val srvRaw = if (epObj.has("server") && !epObj.get("server").isJsonNull) epObj.get("server").asString.trim() else ""
                         val srvNorm = removeVietnameseAccents(srvRaw).lowercase()
-                        val embedUrl = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/embed/$epId"
+                        val embedUrl = "$backend/embed/$epId"
                         val dto = EpisodeItemDto(
                             name = epName,
                             slug = "cobe_ep_${epId}_$epSlug",
@@ -1853,6 +1754,186 @@ class MovieRepository {
         null
     }
 
+    internal fun extractBalancedJsonObject(text: String, startFromIndex: Int): String? {
+        val openIdx = text.indexOf('{', startFromIndex)
+        if (openIdx < 0) return null
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in openIdx until text.length) {
+            val c = text[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == '{') depth++
+                else if (c == '}') {
+                    depth--
+                    if (depth == 0) return text.substring(openIdx, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun extractCoBeCandidatesFromHtml(html: String, epId: Long? = null): List<String> {
+        val out = mutableListOf<String>()
+        val markerIdx = html.indexOf("window.__PLAYER_DATA__")
+        if (markerIdx >= 0) {
+            val jsonStr = extractBalancedJsonObject(html, markerIdx)
+            if (jsonStr != null) {
+                try {
+                    val root = JsonParser.parseString(jsonStr).asJsonObject
+                    val candidates = mutableListOf<String>()
+                    fun addIfUsable(rawUrl: String?, preferFirst: Boolean = false) {
+                        val u = rawUrl?.trim().orEmpty()
+                        if (!u.startsWith("http", ignoreCase = true)) return
+                        if (u.contains("streamc.", ignoreCase = true) || u.contains("embed.php", ignoreCase = true)) return
+                        if (preferFirst) candidates.add(0, u) else candidates.add(u)
+                    }
+                    if (root.has("episode") && root.get("episode").isJsonObject) {
+                        val epObj = root.getAsJsonObject("episode")
+                        if (epObj.has("playUrl") && !epObj.get("playUrl").isJsonNull) {
+                            addIfUsable(epObj.get("playUrl").asString, preferFirst = false)
+                        }
+                    }
+                    if (root.has("episodes") && root.get("episodes").isJsonArray) {
+                        val epName = if (root.has("episode") && root.get("episode").isJsonObject) {
+                            root.getAsJsonObject("episode").let { if (it.has("name") && !it.get("name").isJsonNull) it.get("name").asString else null }
+                        } else null
+                        for (el in root.getAsJsonArray("episodes")) {
+                            if (!el.isJsonObject) continue
+                            val o = el.asJsonObject
+                            val idMatch = epId != null && o.has("id") && !o.get("id").isJsonNull && o.get("id").asLong == epId
+                            val nameMatch = epName != null && o.has("name") && !o.get("name").isJsonNull && o.get("name").asString == epName
+                            if (!idMatch && !nameMatch) continue
+                            val url = if (o.has("playUrl") && !o.get("playUrl").isJsonNull) o.get("playUrl").asString else continue
+                            val isDirectM3u8 = url.contains(".m3u8", ignoreCase = true) && !url.contains("streamvsmov", ignoreCase = true)
+                            addIfUsable(url, preferFirst = isDirectM3u8)
+                        }
+                    }
+                    // Prioritize direct .m3u8 (non-streamc), then streamvsmov streams/videos
+                    out.addAll(candidates.filter { it.contains(".m3u8", ignoreCase = true) && !it.contains("streamvsmov", ignoreCase = true) })
+                    out.addAll(candidates.filter { it.contains(".m3u8", ignoreCase = true) && it.contains("streamvsmov", ignoreCase = true) })
+                    out.addAll(candidates.filter { it.contains("/video/", ignoreCase = true) })
+                } catch (_: Exception) {}
+            }
+        }
+        val legacy = Regex("\"encrypted_url\"\\s*:\\s*\"([^\"]+)\"").find(html)
+        if (legacy != null) {
+            val decrypted = hexXorDecrypt(legacy.groupValues[1], "mySecretKey2024").trim()
+            if (isPlayableVodStreamOrToken(decrypted) && decrypted.startsWith("http", ignoreCase = true)) {
+                out.add(decrypted)
+            }
+        }
+        return out.distinct()
+    }
+
+    internal fun extractM3u8FromStreamVsMovHtml(html: String): String? {
+        val m = Regex("""https?://[^"'\s<>\\]+/(?:master|index)\.m3u8(?:\?[^"'\s<>\\]+)?""", RegexOption.IGNORE_CASE).find(html)
+        return m?.value?.replace("\\/", "/")
+    }
+
+    suspend fun resolveStreamVsMovUrl(videoUrl: String): String? = withContext(Dispatchers.IO) {
+        val clean = videoUrl.trim()
+        if (!clean.startsWith("http", ignoreCase = true)) return@withContext null
+        if (clean.contains(".m3u8", ignoreCase = true)) return@withContext clean
+        try {
+            val req = Request.Builder()
+                .url(clean)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.7")
+                .header("Referer", "${RemoteConfigManager.getVsmovBaseUrl().removeSuffix("/api")}/")
+                .build()
+            val res = executeSafe(req)
+            if (res.isSuccessful) {
+                val html = res.body?.string() ?: return@withContext null
+                extractM3u8FromStreamVsMovHtml(html)?.let { return@withContext it }
+            }
+        } catch (_: Exception) {}
+        null
+    }
+
+    suspend fun getVsmovList(path: String, page: Int = 1, defaultBadge: String? = "✨ VSMOV"): List<MovieItemDto> = withContext(Dispatchers.IO) {
+        val base = RemoteConfigManager.getVsmovBaseUrl()
+        val sep = if (path.contains("?")) "&" else "?"
+        val rawList = tryExecuteList("$base/$path${sep}page=$page&limit=24", defaultBadge)
+        rawList.map {
+            val prefixedSlug = if (it.slug.startsWith("vsmov_")) it.slug else "vsmov_${it.slug}"
+            it.copy(id = prefixedSlug, slug = prefixedSlug, source = "VSMov", badge = defaultBadge ?: it.badge)
+        }
+    }
+
+    suspend fun searchVsmov(keyword: String): List<MovieItemDto> = withContext(Dispatchers.IO) {
+        if (!RemoteConfigManager.isSourceEnabled("vsmov")) return@withContext emptyList()
+        val encoded = URLEncoder.encode(keyword, "UTF-8")
+        getVsmovList("tim-kiem?keyword=$encoded&limit=20", 1, "✨ VSMOV")
+    }
+
+    private suspend fun getVsmovMovieDetail(cleanSlug: String): MovieDetailResponse? = withContext(Dispatchers.IO) {
+        try {
+            val base = RemoteConfigManager.getVsmovBaseUrl()
+            val req = Request.Builder()
+                .url("$base/phim/$cleanSlug")
+                .header("User-Agent", "Mozilla/5.0 DuyTV/2.7")
+                .build()
+            val res = executeSafe(req)
+            if (res.isSuccessful) {
+                val bodyStr = res.body?.string() ?: return@withContext null
+                val rawDetail = gson.fromJson(bodyStr, MovieDetailResponse::class.java)
+                if (rawDetail?.status == true && rawDetail.movie != null) {
+                    val groups = rawDetail.episodes.orEmpty().mapNotNull { grp ->
+                        val cleanSrv = grp.serverName.replace(Regex("\\s+"), " ").trim().ifBlank { "Server VSMov" }
+                        val rawEps = grp.serverData.map { ep ->
+                            val emb = ep.linkEmbed?.trim().orEmpty()
+                            val tok = if (emb.startsWith("http", ignoreCase = true) && emb.contains("/video/", ignoreCase = true)) {
+                                "vsmov_vid_$emb"
+                            } else null
+                            val backups = buildList {
+                                ep.linkM3u8?.takeIf { it.startsWith("http") }?.let { add(it) }
+                                if (tok != null) add(tok)
+                            }
+                            ep.copy(
+                                slug = tok ?: ep.slug,
+                                backupStreams = backups
+                            )
+                        }
+                        val merged = mergeAndGroupEpisodes(rawEps, emptyList(), cleanSrv).toMutableList()
+                        if (merged.isEmpty()) return@mapNotNull null
+                        val firstEp = merged.first()
+                        if (firstEp.linkM3u8.isNullOrBlank()) {
+                            val firstTok = firstEp.backupStreams.firstOrNull { it.startsWith("vsmov_vid_") }
+                                ?: firstEp.slug.takeIf { it.startsWith("vsmov_vid_") }
+                            val resolved = firstTok?.let { resolveAnyVodCandidate(it) }
+                            if (!resolved.isNullOrBlank()) {
+                                merged[0] = firstEp.copy(
+                                    linkM3u8 = resolved,
+                                    backupStreams = (listOf(resolved) + firstEp.backupStreams).distinct()
+                                )
+                            }
+                        }
+                        grp.copy(serverName = "✨ $cleanSrv (VSMov)", serverData = merged)
+                    }
+                    if (groups.isNotEmpty()) {
+                        return@withContext rawDetail.copy(
+                            movie = rawDetail.movie.copy(slug = "vsmov_$cleanSlug"),
+                            episodes = groups
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        null
+    }
+
     fun hexXorDecrypt(hex: String, key: String = "mySecretKey2024"): String {
         val sb = StringBuilder()
         var i = 0
@@ -1867,21 +1948,21 @@ class MovieRepository {
 
     suspend fun resolveCoBeEpisode(epId: Long): String? = withContext(Dispatchers.IO) {
         try {
-            val url = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/embed/$epId"
+            val url = "${RemoteConfigManager.getCoBePhimBackendUrl()}/embed/$epId"
             val req = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/1.0")
-                .header("Referer", "https://cobephim.tv/")
+                .header("Referer", getCoBeReferer())
                 .build()
             val res = executeSafe(req)
             if (res.isSuccessful) {
                 val html = res.body?.string() ?: return@withContext null
-                val match = Regex("\"encrypted_url\"\\s*:\\s*\"([^\"]+)\"").find(html)
-                if (match != null) {
-                    val encrypted = match.groupValues[1]
-                    val decrypted = hexXorDecrypt(encrypted, "mySecretKey2024").trim()
-                    if (isPlayableVodStreamOrToken(decrypted) && decrypted.startsWith("http", ignoreCase = true)) {
-                        return@withContext decrypted
+                for (cand in extractCoBeCandidatesFromHtml(html, epId)) {
+                    if (cand.contains("/video/", ignoreCase = true) && cand.contains("streamvsmov", ignoreCase = true)) {
+                        val resolved = resolveStreamVsMovUrl(cand)
+                        if (!resolved.isNullOrBlank()) return@withContext resolved
+                    } else if (isPlayableVodStreamOrToken(cand)) {
+                        return@withContext cand
                     }
                 }
             }
@@ -1895,6 +1976,9 @@ class MovieRepository {
         if (clean.startsWith("cobe_ep_")) {
             val epId = clean.split("_").getOrNull(2)?.toLongOrNull() ?: return@withContext null
             return@withContext resolveCoBeEpisode(epId)
+        }
+        if (clean.startsWith("vsmov_vid_")) {
+            return@withContext resolveStreamVsMovUrl(clean.removePrefix("vsmov_vid_"))
         }
         if (isPlayableVodStreamOrToken(clean)) return@withContext clean
         null
@@ -1969,11 +2053,11 @@ class MovieRepository {
         for (q in queries) {
             try {
                 val encoded = URLEncoder.encode(q, "UTF-8")
-                val url = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz/api/v1/movies/search?keyword=$encoded&page=1&limit=32"
+                val url = "${RemoteConfigManager.getCoBePhimBackendUrl()}/api/v1/movies/search?keyword=$encoded&page=1&limit=32"
                 val req = Request.Builder()
                     .url(url)
                     .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/1.0")
-                    .header("Referer", "https://cobephim.tv/")
+                    .header("Referer", getCoBeReferer())
                     .build()
                 val res = executeSafe(req)
                 if (res.isSuccessful) {
@@ -2019,15 +2103,17 @@ class MovieRepository {
     suspend fun searchAllSources(keyword: String): List<MovieItemDto> = withContext(Dispatchers.IO) {
         val aliases = getSmartKeywordAliases(keyword)
 
-        val cobeDeferred = async { searchCoBePhim(keyword, aliases) }
-        val kkphimDeferred = async { searchMoviesWithAliases(keyword, aliases) }
-        val nguoncDeferred = async { searchNguonC(keyword) }
-        val ytsDeferred = async { searchYtsTorrents(keyword) }
+        val cobeDeferred = if (RemoteConfigManager.isSourceEnabled("cobephim")) async { searchCoBePhim(keyword, aliases) } else null
+        val vsmovDeferred = if (RemoteConfigManager.isSourceEnabled("vsmov")) async { searchVsmov(keyword) } else null
+        val kkphimDeferred = if (RemoteConfigManager.isSourceEnabled("kkphim")) async { searchMoviesWithAliases(keyword, aliases) } else null
+        val nguoncDeferred = if (RemoteConfigManager.isSourceEnabled("nguonc")) async { searchNguonC(keyword) } else null
+        val ytsDeferred = if (RemoteConfigManager.isSourceEnabled("torrent4k")) async { searchYtsTorrents(keyword) } else null
 
-        val cobeList = try { cobeDeferred.await() } catch (_: Exception) { emptyList() }
-        val kkList = try { kkphimDeferred.await() } catch (_: Exception) { emptyList() }
-        val ncList = try { nguoncDeferred.await() } catch (_: Exception) { emptyList() }
-        val ytsList = try { ytsDeferred.await() } catch (_: Exception) { emptyList() }
+        val cobeList = try { cobeDeferred?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val vsList = try { vsmovDeferred?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val kkList = try { kkphimDeferred?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val ncList = try { nguoncDeferred?.await().orEmpty() } catch (_: Exception) { emptyList() }
+        val ytsList = try { ytsDeferred?.await().orEmpty() } catch (_: Exception) { emptyList() }
 
         val combined = mutableListOf<MovieItemDto>()
         val seenSlugs = mutableSetOf<String>()
@@ -2040,11 +2126,15 @@ class MovieRepository {
         for (item in kkList) {
             if (seenSlugs.add(item.slug)) combined.add(item)
         }
-        // 3. NguonC
+        // 3. VSMov (Thuyết Minh & Lồng Tiếng mới cập nhật)
+        for (item in vsList) {
+            if (seenSlugs.add(item.slug)) combined.add(item)
+        }
+        // 4. NguonC
         for (item in ncList) {
             if (seenSlugs.add(item.slug)) combined.add(item)
         }
-        // 4. Torrent 4K
+        // 5. Torrent 4K
         for (item in ytsList) {
             if (seenSlugs.add(item.slug)) combined.add(item)
         }
@@ -2120,7 +2210,8 @@ class MovieRepository {
     }
 
     suspend fun searchYtsTorrents(keyword: String): List<MovieItemDto> = withContext(Dispatchers.IO) {
-        val mirrors = ytsMirrors
+        if (!RemoteConfigManager.isSourceEnabled("torrent4k")) return@withContext emptyList()
+        val mirrors = currentYtsMirrors()
         val encoded = URLEncoder.encode(keyword, "UTF-8")
         for (mirror in mirrors) {
             try {
@@ -2363,8 +2454,11 @@ class MovieRepository {
         val directResult = tryExecuteList(url, defaultBadge)
         if (directResult.isNotEmpty()) return directResult
 
-        // Failover: nếu nguồn chính gặp sự cố, tự động dùng mirror dự phòng https://phimapi.com
-        val fallbackBases = listOf("https://phimapi.com", "https://ophim.cc")
+        // Failover: nếu nguồn chính gặp sự cố, tự động dùng mirror dự phòng (chỉ dùng nguồn đang bật)
+        val fallbackBases = buildList {
+            add("https://phimapi.com")
+            if (RemoteConfigManager.isSourceEnabled("ophim")) add(RemoteConfigManager.getOphimBaseUrl())
+        }.distinct()
         for (backupBase in fallbackBases) {
             try {
                 val uri = java.net.URI(url)

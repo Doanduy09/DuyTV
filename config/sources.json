@@ -1,13 +1,18 @@
 {
   "app_name": "DuyTV Full Edition",
-  "version": "1.6.0",
+  "version": "2.7.1",
   "last_updated": "2026-12-02",
-  "huong_dan_nhanh": "Khi một nguồn bị đổi domain hoặc sập, anh chỉ cần sửa lại link ở dòng 'api_base' tương ứng, sau đó bấm 'Commit changes' trên GitHub là app sẽ tự động build lại ngay lập tức!",
+  "huong_dan_nhanh": "Khi một nguồn bị đổi domain hoặc sập, anh chỉ cần sửa lại link ở dòng 'api_base' tương ứng, sau đó bấm 'Commit changes' trên GitHub là app sẽ tự động đồng bộ ngay!",
   "sources": {
     "kkphim": {
       "name": "KKPhim",
       "api_base": "https://phimapi.com",
       "image_cdn": "https://phimimg.com",
+      "enabled": true
+    },
+    "vsmov": {
+      "name": "VSMov",
+      "api_base": "https://vsmov.com/api",
       "enabled": true
     },
     "ophim": {
@@ -26,7 +31,7 @@
     },
     "cobephim": {
       "name": "CoBePhim",
-      "api_base": "https://cobephim.club",
+      "api_base": "https://cobephim.art",
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
       "enabled": true
     },
@@ -34,16 +39,15 @@
       "name": "YTS 4K Ultra HD Cinema",
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
-        "https://yts.gg",
         "https://yts.lt",
-        "https://yts.bz",
-        "https://yts.torrentbay.st"
+        "https://yts.gg",
+        "https://yts.bz"
       ],
       "enabled": true
     },
     "iptv": {
       "name": "A3 IPTV VIP",
-      "url": "http://a3iptv.goitoi.co/playlist.m3u?r2h-token=9Pzpebvhp40NGRbSMuid",
+      "url": "https://a3iptv.goitoi.co/playlist.m3u?r2h-token=9Pzpebvhp40NGRbSMuid",
       "enabled": true
     }
   },
