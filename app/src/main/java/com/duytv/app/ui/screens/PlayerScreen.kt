@@ -1,6 +1,7 @@
 package com.duytv.app.ui.screens
 
 import android.app.Activity
+import kotlinx.coroutines.isActive
 import android.net.Uri
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -206,12 +207,15 @@ private fun PlayerScreenContent(
     var selectedQualityMode by remember { mutableStateOf("AUTO") }
     var videoResolution by remember { mutableStateOf("1080p FHD") }
     var aspectBadgeText by remember { mutableStateOf<String?>(null) }
-    val resolvedInitialPositionMs = remember(slug, initialPositionMs, isLive) {
+    val resolvedInitialPositionMs = remember(slug, episodeName, initialPositionMs, isLive) {
         if (initialPositionMs > 0L) {
             initialPositionMs
         } else if (!isLive) {
             val saved = WatchHistoryManager.getHistoryForMovie(context, slug)
-            if (saved != null && saved.positionMs > 5000L && (saved.durationMs <= 0L || saved.positionMs < saved.durationMs - 30000L)) {
+            val normSavedEp = saved?.episodeName?.trim()?.lowercase().orEmpty()
+            val normReqEp = episodeName.trim().lowercase()
+            val sameEpisode = normSavedEp.isEmpty() || normReqEp.isEmpty() || normSavedEp == normReqEp
+            if (saved != null && sameEpisode && saved.positionMs > 5000L && (saved.durationMs <= 0L || saved.positionMs < saved.durationMs - 30000L)) {
                 saved.positionMs
             } else 0L
         } else 0L
@@ -239,12 +243,14 @@ private fun PlayerScreenContent(
     var availableEpisodes by remember(episodes) {
         mutableStateOf(MovieRepository.mergeAndGroupEpisodes(episodes))
     }
-    val currentEpisodeIndex = remember(availableEpisodes, currentEpisodeName, currentStreamUrl) {
-        val normCurrent = MovieRepository.normalizeEpisodeKey(currentEpisodeName)
-        availableEpisodes.indexOfFirst {
-            MovieRepository.normalizeEpisodeKey(it.name) == normCurrent ||
-                (!it.linkM3u8.isNullOrBlank() && it.linkM3u8 == currentStreamUrl) ||
-                it.backupStreams.contains(currentStreamUrl)
+    val currentEpisodeIndex by remember {
+        derivedStateOf {
+            val normCurrent = MovieRepository.normalizeEpisodeKey(currentEpisodeName)
+            availableEpisodes.indexOfFirst {
+                MovieRepository.normalizeEpisodeKey(it.name) == normCurrent ||
+                    (!it.linkM3u8.isNullOrBlank() && it.linkM3u8 == currentStreamUrl) ||
+                    it.backupStreams.contains(currentStreamUrl)
+            }
         }
     }
 
@@ -300,17 +306,20 @@ private fun PlayerScreenContent(
     }
     var currentChannelIndex by remember { mutableIntStateOf(initialChIndex) }
     var currentBackupIndex by remember { mutableIntStateOf(0) }
+    var activeVodBackupUrls by remember(backupUrls) { mutableStateOf(backupUrls) }
     var errorRetryJob by remember { mutableStateOf<Job?>(null) }
+    var failoverSwitchJob by remember { mutableStateOf<Job?>(null) }
+    var episodeSwitchJob by remember { mutableStateOf<Job?>(null) }
 
     fun getActiveLiveUrls(): List<String> {
         if (!isLive) {
             val ep = availableEpisodes.getOrNull(currentEpisodeIndex)
             val rawVod = buildList {
                 ep?.linkM3u8?.let { add(it) }
-                if (ep != null && ep.slug.startsWith("cobe_ep_")) add(ep.slug)
+                if (ep != null && (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_"))) add(ep.slug)
                 ep?.backupStreams?.let { addAll(it) }
                 add(currentStreamUrl)
-                addAll(backupUrls)
+                addAll(activeVodBackupUrls)
             }.filter { MovieRepository.isPlayableVodStreamOrToken(it) }.distinct()
             return com.duytv.app.data.DeadLinkManager.rankHealthyStreams(currentTitle, rawVod).ifEmpty { listOf(currentStreamUrl) }
         }
@@ -701,6 +710,7 @@ private fun PlayerScreenContent(
         val player = exoPlayer ?: return
         decoderRetryCount = 0
         if (isLive) {
+            failoverSwitchJob?.cancel()
             currentStreamUrl = url
             try {
                 if (!player.applicationLooper.thread.isAlive) {
@@ -718,19 +728,24 @@ private fun PlayerScreenContent(
                 android.util.Log.e("PlayerScreen", "Lỗi loadLiveStreamUrl: ${e.message}", e)
             }
         } else {
+            if (episodeSwitchJob?.isActive == true) return
             val savedPos = maxOf(0L, player.currentPosition, currentPosMs)
-            scope.launch {
+            failoverSwitchJob?.cancel()
+            failoverSwitchJob = scope.launch {
                 val allVodCands = getActiveLiveUrls()
                 var resolvedUrl: String? = null
                 val startIdx = allVodCands.indexOf(url).takeIf { it >= 0 } ?: currentBackupIndex
                 for (offset in allVodCands.indices) {
+                    if (!isActive) return@launch
                     val idx = (startIdx + offset) % allVodCands.size
                     val cand = allVodCands[idx]
-                    val res = if (cand.startsWith("cobe_ep_") && repository != null) {
+                    val isDeferredToken = cand.startsWith("cobe_ep_") || cand.startsWith("vsmov_vid_")
+                    val res = if (isDeferredToken && repository != null) {
                         repository.resolveAnyVodCandidate(cand)
-                    } else if (MovieRepository.isPlayableVodStreamOrToken(cand)) {
+                    } else if (!isDeferredToken && MovieRepository.isPlayableVodStreamOrToken(cand)) {
                         cand
                     } else null
+                    if (!isActive) return@launch
                     if (!res.isNullOrBlank() && res != currentStreamUrl) {
                         resolvedUrl = res
                         currentBackupIndex = idx
@@ -739,6 +754,7 @@ private fun PlayerScreenContent(
                         resolvedUrl = res
                     }
                 }
+                if (!isActive) return@launch
                 val targetUrl = resolvedUrl ?: return@launch
                 currentStreamUrl = targetUrl
                 try {
@@ -813,14 +829,24 @@ private fun PlayerScreenContent(
                         preWarmedEpisodeUrl = nextEp.linkM3u8 ?: nextEp.linkEmbed ?: "ready"
                         aspectBadgeText = "⏭️ Sắp chuyển sang: ${nextEp.name}"
                         scope.launch {
-                            var warmUrl = nextEp.linkM3u8 ?: ""
-                            if (warmUrl.isBlank() && nextEp.slug.startsWith("cobe_ep_") && repository != null) {
-                                val epId = nextEp.slug.split("_").getOrNull(2)?.toLongOrNull()
-                                if (epId != null) {
-                                    warmUrl = try { repository.resolveCoBeEpisode(epId) ?: "" } catch (_: Exception) { "" }
+                            var warmUrl = nextEp.linkM3u8?.trim() ?: ""
+                            val warmNeedsResolve = warmUrl.isBlank() || warmUrl.startsWith("cobe_ep_") || warmUrl.startsWith("vsmov_vid_")
+                            if (warmNeedsResolve && repository != null) {
+                                val warmCands = buildList {
+                                    if (warmUrl.isNotBlank()) add(warmUrl)
+                                    if (nextEp.slug.startsWith("cobe_ep_") || nextEp.slug.startsWith("vsmov_vid_")) add(nextEp.slug)
+                                    addAll(nextEp.backupStreams)
+                                }.filter { it.isNotBlank() }.distinct()
+                                warmUrl = ""
+                                for (cand in warmCands) {
+                                    val resolved = try { repository.resolveAnyVodCandidate(cand) } catch (_: Exception) { null }
+                                    if (!resolved.isNullOrBlank() && resolved.startsWith("http")) {
+                                        warmUrl = resolved
+                                        break
+                                    }
                                 }
                             }
-                            if (warmUrl.isNotBlank()) {
+                            if (warmUrl.startsWith("http")) {
                                 preWarmedEpisodeUrl = warmUrl
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     com.duytv.app.util.HlsAdBlockEngine.preWarmStreamManifest(warmUrl)
@@ -853,22 +879,29 @@ private fun PlayerScreenContent(
         val ep = availableEpisodes[targetIndex]
         val player = exoPlayer ?: return
 
-        scope.launch {
+        errorRetryJob?.cancel()
+        failoverSwitchJob?.cancel()
+        episodeSwitchJob?.cancel()
+        episodeSwitchJob = scope.launch {
             val rawCandidates = buildList {
                 ep.linkM3u8?.let { add(it) }
-                if (ep.slug.startsWith("cobe_ep_")) add(ep.slug)
+                if (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_")) add(ep.slug)
                 addAll(ep.backupStreams)
             }.filter { it.isNotBlank() }.distinct()
             var nextUrl = ""
             for (cand in rawCandidates) {
+                if (!isActive) return@launch
                 val resolved = if (repository != null) repository.resolveAnyVodCandidate(cand) else cand
+                if (!isActive) return@launch
                 if (!resolved.isNullOrBlank()) {
                     nextUrl = resolved
                     break
                 }
             }
-            if (nextUrl.isBlank()) return@launch
+            if (!isActive || nextUrl.isBlank()) return@launch
 
+            activeVodBackupUrls = ep.backupStreams
+            preWarmedEpisodeUrl = null
             currentEpisodeName = ep.name
             currentStreamUrl = nextUrl
             currentBackupIndex = 0
@@ -1121,6 +1154,8 @@ private fun PlayerScreenContent(
         exoPlayer.addListener(listener)
 
         onDispose {
+            episodeSwitchJob?.cancel()
+            failoverSwitchJob?.cancel()
             stallTimerJob?.cancel()
             errorRetryJob?.cancel()
             MainActivity.notifyPlaybackState(false)

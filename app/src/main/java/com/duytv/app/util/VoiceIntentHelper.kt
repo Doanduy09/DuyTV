@@ -132,19 +132,50 @@ object VoiceIntentHelper {
         val results = repository.searchMovies(query)
         val first = results.firstOrNull() ?: return null
         val detail = repository.getMovieDetail(first.slug)
-        val epList = detail?.episodes?.firstOrNull()?.serverData.orEmpty()
-        val ep1 = epList.firstOrNull()
-        return if (ep1 != null && !ep1.linkM3u8.isNullOrBlank()) {
+        val serverGroups = detail?.episodes.orEmpty()
+        var winningEpList: List<com.duytv.app.data.EpisodeItemDto> = emptyList()
+        var winningEp: com.duytv.app.data.EpisodeItemDto? = null
+        var resolvedStreamUrl: String? = null
+        val targetNormName = serverGroups.firstOrNull()?.serverData?.firstOrNull()?.name?.trim()?.lowercase()
+        // Vòng 1: ưu tiên tìm đúng tập đầu tiên (targetNormName) trên mọi server; Vòng 2: fallback tập đầu có thể phát
+        for (exactOnly in listOf(true, false)) {
+            if (!resolvedStreamUrl.isNullOrBlank()) break
+            for (group in serverGroups) {
+                val groupEps = group.serverData.orEmpty()
+                if (groupEps.isEmpty()) continue
+                val candidateEp = if (exactOnly && !targetNormName.isNullOrEmpty()) {
+                    groupEps.firstOrNull { it.name.trim().lowercase() == targetNormName } ?: continue
+                } else {
+                    groupEps.first()
+                }
+                val rawCandidates = buildList {
+                    candidateEp.linkM3u8?.let { add(it) }
+                    if (candidateEp.slug.startsWith("cobe_ep_") || candidateEp.slug.startsWith("vsmov_vid_")) add(candidateEp.slug)
+                    addAll(candidateEp.backupStreams)
+                }.filter { it.isNotBlank() }.distinct()
+                for (cand in rawCandidates) {
+                    val res = repository.resolveAnyVodCandidate(cand)
+                    if (!res.isNullOrBlank() && !res.startsWith("cobe_ep_") && !res.startsWith("vsmov_vid_")) {
+                        resolvedStreamUrl = res
+                        winningEp = candidateEp
+                        winningEpList = groupEps
+                        break
+                    }
+                }
+                if (!resolvedStreamUrl.isNullOrBlank()) break
+            }
+        }
+        return if (winningEp != null && !resolvedStreamUrl.isNullOrBlank()) {
             first.name to AppScreen.Player(
                 slug = first.slug,
                 movieTitle = first.name,
-                episodeName = ep1.name,
-                streamUrl = ep1.linkM3u8,
+                episodeName = winningEp.name,
+                streamUrl = resolvedStreamUrl,
                 posterUrl = first.posterUrl ?: first.thumbUrl,
                 subtitleUrl = null,
                 initialPositionMs = 0L,
-                backupUrls = ep1.backupStreams,
-                episodes = epList
+                backupUrls = winningEp.backupStreams,
+                episodes = winningEpList
             )
         } else {
             first.name to AppScreen.Detail(first.slug)

@@ -423,7 +423,7 @@ fun MovieDetailScreen(
                                         scope.launch {
                                             val rawCandidates = buildList {
                                                 matchedEp?.linkM3u8?.let { add(it) }
-                                                if (matchedEp != null && matchedEp.slug.startsWith("cobe_ep_")) add(matchedEp.slug)
+                                                if (matchedEp != null && (matchedEp.slug.startsWith("cobe_ep_") || matchedEp.slug.startsWith("vsmov_vid_"))) add(matchedEp.slug)
                                                 matchedEp?.backupStreams?.let { addAll(it) }
                                                 add(savedHistory.streamUrl)
                                             }.filter { it.isNotBlank() }.distinct()
@@ -558,7 +558,7 @@ fun MovieDetailScreen(
                                         scope.launch {
                                             val rawCandidates = buildList {
                                                 ep.linkM3u8?.let { add(it) }
-                                                if (ep.slug.startsWith("cobe_ep_")) add(ep.slug)
+                                                if (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_")) add(ep.slug)
                                                 addAll(ep.backupStreams)
                                             }.filter { it.isNotBlank() }.distinct()
                                             var streamUrl = ""

@@ -271,8 +271,8 @@ fun HomeScreen(
             }
             try {
                 val latestVer = AppUpdateManager.checkForUpdate()
-                AppUpdateManager.recordCheckSuccess(context)
                 if (latestVer != null) {
+                    AppUpdateManager.recordCheckSuccess(context)
                     remoteUpdateInfo = latestVer
                     val hasNewer = latestVer.versionCode > currentVersionCode
                     if (hasNewer) {

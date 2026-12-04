@@ -1,7 +1,7 @@
 {
-  "versionCode": 119,
-  "versionName": "2.7.1",
-  "sha256": "0A2E366D782794BAA447D12C805A079E05A06DBCCFB4856127C484840FBFD88A",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/latest/download/DuyTV-Full-Latest.apk",
-  "releaseNotes": "v2.7.1 (Build #119): Bổ sung kho phim mới VSMov (21.900+ phim), giải mã PNG-TS stream, vá CoBePhim player parser & dọn kênh TV/thể thao sạch 100%."
+  "versionCode": 120,
+  "versionName": "2.7.2",
+  "sha256": "554D63A63740B5105FD5B3A9EAD2C905F44124951A51A5E31FD0C7D92CDB3A76",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.7.2-build-120/DuyTV-Full-Latest.apk",
+  "releaseNotes": "v2.7.2 (Build #120): Vá triệt để 12 lỗi P1/P2 (HLS ad-block chuẩn RFC 8216 bảo toàn AES-128/Live/credits, chặn race failover đổi tập, lịch bóng đá >12h, bảo vệ LAN upload/FD, OTA version-pinned, đọc tv_channels_clean_url từ remote config & voice autoplay đa server)."
 }

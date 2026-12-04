@@ -133,4 +133,92 @@ class HlsAdBlockEngineTest {
         System.arraycopy(pngMagic, 0, normalPng, 0, pngMagic.size)
         assertEquals(-1, HlsAdBlockEngine.findPngEmbeddedTsOffset(normalPng))
     }
+
+    @Test
+    fun `test preserves encrypted AES-128 and live playlists untouched`() {
+        val encrypted = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/key.bin"
+            #EXTINF:4.0,
+            https://cdn.example.com/ads/seg_1.ts
+            #EXTINF:4.0,
+            https://cdn.example.com/movie/seg_2.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        assertEquals(encrypted, HlsAdBlockEngine.sanitizeM3u8Manifest(encrypted, "https://cdn.example.com/index.m3u8"))
+
+        val live = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-MEDIA-SEQUENCE:100
+            #EXTINF:4.0,
+            https://cdn.example.com/ads/live_1.ts
+            #EXTINF:4.0,
+            https://cdn.example.com/live/seg_101.ts
+        """.trimIndent()
+        assertEquals(live, HlsAdBlockEngine.sanitizeM3u8Manifest(live, "https://cdn.example.com/live.m3u8"))
+    }
+
+    @Test
+    fun `test preserves legitimate VOD chapters credits and leading discontinuity`() {
+        val mainSegments = (1..70).joinToString("\n") { i ->
+            "#EXTINF:5.0,\nhttps://cdn.phim.com/v1/stream/seg_$i.ts"
+        }
+        val m3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            $mainSegments
+            #EXT-X-DISCONTINUITY
+            #EXTINF:6.0,
+            https://ads.promo-cdn.net/spot/ad_1.ts
+            #EXT-X-DISCONTINUITY
+            #EXTINF:10.0,
+            https://cdn.phim.com/v1/stream/credits_1.ts
+            #EXTINF:10.0,
+            https://cdn.phim.com/v1/stream/credits_2.ts
+            #EXTINF:10.0,
+            https://cdn.phim.com/v1/stream/credits_3.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val cleaned = HlsAdBlockEngine.sanitizeM3u8Manifest(m3u8, "https://cdn.phim.com/v1/stream/index.m3u8")
+        assertFalse(cleaned.contains("ad_1.ts"))
+        assertTrue(cleaned.contains("credits_1.ts"))
+        assertTrue(cleaned.contains("credits_3.ts"))
+        assertTrue(cleaned.contains("#EXT-X-DISCONTINUITY"))
+    }
+
+    @Test
+    fun `test isValidStreamSample rejects empty HTML and JSON error pages`() {
+        assertFalse(HlsAdBlockEngine.isValidStreamSample("https://cdn.test/live.m3u8", ByteArray(0)))
+        assertFalse(HlsAdBlockEngine.isValidStreamSample("https://cdn.test/live.m3u8", "<html><body>Error 200</body></html>".toByteArray()))
+        assertTrue(HlsAdBlockEngine.isValidStreamSample("https://cdn.test/live.m3u8", "#EXTM3U\n#EXT-X-VERSION:3\n".toByteArray()))
+        assertFalse(HlsAdBlockEngine.isValidStreamSample("https://cdn.test/stream.flv", "<!DOCTYPE html><html>blocked</html>".toByteArray()))
+        assertFalse(HlsAdBlockEngine.isValidStreamSample("https://cdn.test/stream.flv", "{\"error\":\"forbidden\"}".toByteArray()))
+        assertTrue(HlsAdBlockEngine.isValidStreamSample("https://cdn.test/stream.flv", byteArrayOf(0x46, 0x4C, 0x56, 0x01, 0x05)))
+    }
+
+    @Test
+    fun `test strips EXT-X-BYTERANGE attached to removed ad segment`() {
+        val m3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:4
+            #EXTINF:4.0,
+            #EXT-X-BYTERANGE:1000@0
+            https://cdn.example.com/movie/seg_1.ts
+            #EXTINF:6.0,
+            #EXT-X-BYTERANGE:500@1000
+            https://ads.8xbet.promo/spot/ad.ts
+            #EXTINF:4.0,
+            #EXT-X-BYTERANGE:1000@1500
+            https://cdn.example.com/movie/seg_2.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val cleaned = HlsAdBlockEngine.sanitizeM3u8Manifest(m3u8, "https://cdn.example.com/movie/index.m3u8")
+        assertTrue(cleaned.contains("seg_1.ts"))
+        assertTrue(cleaned.contains("seg_2.ts"))
+        assertFalse(cleaned.contains("ad.ts"))
+        assertFalse(cleaned.contains("500@1000"))
+        assertTrue(cleaned.contains("1000@1500"))
+    }
 }
