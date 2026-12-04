@@ -260,6 +260,7 @@ object HlsAdBlockEngine {
         val out = mutableListOf<String>()
         var removedCount = 0
         var pendingExtInf: String? = null
+        val pendingSegTags = mutableListOf<String>()
         var inCueOutBlock = false
 
         for (rawLine in lines) {
@@ -268,6 +269,8 @@ object HlsAdBlockEngine {
 
             if (line.startsWith("#EXT-X-CUE-OUT")) {
                 inCueOutBlock = true
+                pendingExtInf = null
+                pendingSegTags.clear()
                 removedCount++
                 continue
             }
@@ -285,18 +288,26 @@ object HlsAdBlockEngine {
 
             if (line.startsWith("#EXTINF:")) {
                 pendingExtInf = line
+                pendingSegTags.add(line)
+            } else if (pendingExtInf != null && (line.startsWith("#EXT-X-BYTERANGE:") || line.startsWith("#EXT-X-PROGRAM-DATE-TIME:"))) {
+                pendingSegTags.add(line)
             } else if (!line.startsWith("#")) {
                 val extInf = pendingExtInf
                 pendingExtInf = null
                 if (isAdOrBookmakerUrl(line) || (extInf != null && isAdOrBookmakerUrl(extInf))) {
+                    pendingSegTags.clear()
                     removedCount++
                 } else {
-                    if (extInf != null) out.add(extInf)
+                    if (pendingSegTags.isNotEmpty()) {
+                        out.addAll(pendingSegTags)
+                        pendingSegTags.clear()
+                    }
                     out.add(line)
                 }
             } else {
-                if (pendingExtInf != null) {
-                    out.add(pendingExtInf!!)
+                if (pendingSegTags.isNotEmpty()) {
+                    out.addAll(pendingSegTags)
+                    pendingSegTags.clear()
                     pendingExtInf = null
                 }
                 out.add(line)
@@ -315,6 +326,13 @@ object HlsAdBlockEngine {
         }
         if (!isEnabled) return rawM3u8
 
+        // RFC 8216 §§5.2 & 6.3.4: Không cắt segment trên luồng Live/Event hoặc playlist có #EXT-X-KEY
+        // vì việc lệch Media Sequence sẽ làm hỏng IV giải mã AES-128 hoặc lệch vị trí phát trực tiếp.
+        val isVod = rawM3u8.contains("#EXT-X-ENDLIST") || rawM3u8.contains("PLAYLIST-TYPE:VOD")
+        if (!isVod || rawM3u8.contains("#EXT-X-KEY", ignoreCase = true)) {
+            return rawM3u8
+        }
+
         val (inlineCleanedM3u8, inlineRemoved) = stripInlineAdSegments(rawM3u8)
         if (inlineRemoved > 0) {
             val totalNow = totalAdsBlocked.addAndGet(inlineRemoved)
@@ -325,7 +343,6 @@ object HlsAdBlockEngine {
             return inlineCleanedM3u8
         }
 
-        val isVod = inlineCleanedM3u8.contains("#EXT-X-ENDLIST") || inlineCleanedM3u8.contains("PLAYLIST-TYPE:VOD")
         val allLines = inlineCleanedM3u8.replace("\r\n", "\n").split('\n')
 
         val headerLines = mutableListOf<String>()
@@ -405,15 +422,8 @@ object HlsAdBlockEngine {
         for (sec in sections) {
             if (sec.segmentCount == 0) continue
 
-            val secMainPrefix = sec.segmentPrefixes.firstOrNull() ?: ""
-            val isDifferentPrefix = dominantRatio >= 0.60 && secMainPrefix != dominantPrefix
-            val isShortAdIsland = isVod && totalSegments > 60 && sec.segmentCount in 1..25 && sec.totalDurationSec in 2.0..95.0
-            val isLiveShortForeignAd = !isVod && isDifferentPrefix && sec.segmentCount in 1..15 && sec.totalDurationSec <= 60.0
-
-            val isAdSection = sec.hasAdKeyword ||
-                (isDifferentPrefix && sec.totalDurationSec < 180.0) ||
-                (sec.hasLeadingDiscontinuity && isShortAdIsland) ||
-                isLiveShortForeignAd
+            // Chỉ loại bỏ phần chứa từ khóa/tên miền quảng cáo rõ ràng — không xóa chương/credits hợp lệ theo thời lượng hay prefix
+            val isAdSection = sec.hasAdKeyword
 
             if (isAdSection) {
                 removedSectionsCount++
@@ -433,15 +443,12 @@ object HlsAdBlockEngine {
         val out = StringBuilder()
         headerLines.forEach { out.append(it).append('\n') }
 
-        var prevPrefix: String? = null
         keptSections.forEachIndexed { idx, sec ->
-            val currPrefix = sec.segmentPrefixes.firstOrNull() ?: ""
-            // Chỉ giữ lại #EXT-X-DISCONTINUITY nếu thực sự có sự đổi khác về cấu trúc nguồn giữa 2 phần phim
-            if (idx > 0 && sec.hasLeadingDiscontinuity && prevPrefix != null && prevPrefix != currPrefix) {
+            // Giữ nguyên #EXT-X-DISCONTINUITY dẫn đầu mỗi phần hợp lệ để ExoPlayer xử lý đúng mốc thời gian PTS/DTS (RFC 8216 §4.3.2.3)
+            if (idx > 0 && sec.hasLeadingDiscontinuity) {
                 out.append("#EXT-X-DISCONTINUITY\n")
             }
             sec.lines.forEach { out.append(it).append('\n') }
-            prevPrefix = currPrefix
         }
 
         footerLines.forEach { out.append(it).append('\n') }
@@ -524,8 +531,13 @@ object HlsAdBlockEngine {
             }
             val rawText = body.string()
             val cleanedText = sanitizeM3u8Manifest(rawText, urlStr)
-            val newBody = cleanedText.toResponseBody(body.contentType() ?: "application/vnd.apple.mpegurl".toMediaTypeOrNull())
-            res.newBuilder().body(newBody).build()
+            val cleanedBytes = cleanedText.toByteArray(Charsets.UTF_8)
+            val newBody = cleanedBytes.toResponseBody(body.contentType() ?: "application/vnd.apple.mpegurl".toMediaTypeOrNull())
+            res.newBuilder()
+                .removeHeader("Content-Encoding")
+                .header("Content-Length", cleanedBytes.size.toString())
+                .body(newBody)
+                .build()
         } else {
             res
         }
@@ -576,46 +588,102 @@ object HlsAdBlockEngine {
         } catch (_: Exception) {}
     }
 
+    internal fun isValidStreamSample(candidateUrl: String, sample: ByteArray): Boolean {
+        if (sample.isEmpty()) return false
+        val headText = String(sample, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        val lower = headText.lowercase()
+        val isHls = candidateUrl.contains(".m3u8", ignoreCase = true)
+        if (isHls) {
+            return headText.contains("#EXTM3U")
+        }
+        if (lower.startsWith("<!doctype") || lower.startsWith("<html") || lower.startsWith("<head") || lower.startsWith("<body")) {
+            return false
+        }
+        if (headText.startsWith("{") && (lower.contains("\"error\"") || lower.contains("\"statuscode\"") || lower.contains("\"message\""))) {
+            return false
+        }
+        return true
+    }
+
     suspend fun raceFastestHealthyStream(candidates: List<String>, timeoutMs: Long = 1100L): String? =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val valid = candidates.filter { it.startsWith("http") }.distinct().take(3)
-            if (valid.size <= 1) return@withContext valid.firstOrNull()
+            if (valid.isEmpty()) return@withContext null
+            val activeCalls = java.util.concurrent.CopyOnWriteArrayList<okhttp3.Call>()
+            val finished = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
                 kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
-                    val jobs = valid.map { candidateUrl ->
-                        async {
-                            val startNs = System.nanoTime()
-                            try {
-                                val reqB = okhttp3.Request.Builder()
-                                    .url(candidateUrl)
-                                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Google TV) AppleWebKit/537.36 DuyTV/1.0")
-                                when {
-                                    candidateUrl.contains("cdnfastter") || candidateUrl.contains("khoga") -> {
-                                        reqB.header("Referer", "https://khoga1.live/")
-                                        reqB.header("Origin", "https://khoga1.live")
+                    kotlinx.coroutines.coroutineScope {
+                        val winner = kotlinx.coroutines.CompletableDeferred<String?>()
+                        val remaining = AtomicInteger(valid.size)
+                        val jobs = valid.map { candidateUrl ->
+                            async {
+                                var call: okhttp3.Call? = null
+                                try {
+                                    if (finished.get()) return@async
+                                    val reqB = okhttp3.Request.Builder()
+                                        .url(candidateUrl)
+                                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Google TV) AppleWebKit/537.36 DuyTV/1.0")
+                                    when {
+                                        candidateUrl.contains("cdnfastter") || candidateUrl.contains("khoga") -> {
+                                            reqB.header("Referer", "https://khoga1.live/")
+                                            reqB.header("Origin", "https://khoga1.live")
+                                        }
+                                        candidateUrl.contains("livetl") || candidateUrl.contains("thapcam") -> {
+                                            reqB.header("Referer", "https://thapcamtvt1.com/")
+                                            reqB.header("Origin", "https://thapcamtvt1.com")
+                                        }
                                     }
-                                    candidateUrl.contains("livetl") || candidateUrl.contains("thapcam") -> {
-                                        reqB.header("Referer", "https://thapcamtvt1.com/")
-                                        reqB.header("Origin", "https://thapcamtvt1.com")
+                                    val createdCall = sharedStreamOkHttpClient.newCall(reqB.build())
+                                    call = createdCall
+                                    activeCalls.add(createdCall)
+                                    if (finished.get()) {
+                                        createdCall.cancel()
+                                        return@async
+                                    }
+                                    createdCall.execute().use { res ->
+                                        if (res.isSuccessful) {
+                                            val src = res.body?.source()
+                                            if (src != null) {
+                                                src.request(512)
+                                                val peek = src.buffer.clone()
+                                                val sample = peek.readByteArray(minOf(512L, peek.size))
+                                                if (isValidStreamSample(candidateUrl, sample)) {
+                                                    if (winner.complete(candidateUrl)) {
+                                                        finished.set(true)
+                                                        activeCalls.forEach { other ->
+                                                            if (other !== createdCall) {
+                                                                try { other.cancel() } catch (_: Exception) {}
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                } finally {
+                                    call?.let { activeCalls.remove(it) }
+                                    if (remaining.decrementAndGet() == 0) {
+                                        winner.complete(null)
                                     }
                                 }
-                                sharedStreamOkHttpClient.newCall(reqB.build()).execute().use { res ->
-                                    if (res.isSuccessful) {
-                                        res.body?.source()?.request(512)
-                                        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                                        Pair(candidateUrl, elapsedMs)
-                                    } else null
-                                }
-                            } catch (_: Exception) {
-                                null
                             }
                         }
+                        try {
+                            winner.await()
+                        } finally {
+                            finished.set(true)
+                            activeCalls.forEach { try { it.cancel() } catch (_: Exception) {} }
+                            jobs.forEach { it.cancel() }
+                        }
                     }
-                    val results = jobs.mapNotNull { it.await() }
-                    results.minByOrNull { it.second }?.first
                 }
             } catch (_: Exception) {
                 null
+            } finally {
+                finished.set(true)
+                activeCalls.forEach { try { it.cancel() } catch (_: Exception) {} }
             }
         }
 }

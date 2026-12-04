@@ -5,6 +5,7 @@ import android.media.AudioManager
 import android.util.Log
 import com.duytv.app.BuildConfig
 import com.duytv.app.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +15,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -83,6 +83,20 @@ object LanMediaServer {
         return contentLength.toInt()
     }
 
+    internal fun isSafeCastMediaUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val trimmed = url.trim()
+        val lower = trimmed.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+        return try {
+            val parsed = java.net.URI(trimmed)
+            val scheme = parsed.scheme?.lowercase()
+            (scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun start(context: Context) {
         if (serverJob != null && serverJob?.isActive == true) return
         val appCtx = context.applicationContext
@@ -90,16 +104,34 @@ object LanMediaServer {
         serverJob = scope.launch {
             while (isActive) {
                 try {
-                    serverSocket = ServerSocket(PORT).apply {
+                    serverSocket = ServerSocket().apply {
                         reuseAddress = true
+                        bind(java.net.InetSocketAddress(PORT))
                     }
                     Log.i(TAG, "DuyTV LAN Media Server đang lắng nghe tại cổng HTTP $PORT")
                     while (isActive && serverSocket?.isClosed == false) {
                         val client = serverSocket?.accept() ?: break
-                        launch {
-                            connectionSemaphore.withPermit {
-                                handleClient(appCtx, client)
+                        if (!connectionSemaphore.tryAcquire()) {
+                            try { client.close() } catch (_: Exception) {}
+                            continue
+                        }
+                        var childJob: Job? = null
+                        try {
+                            childJob = launch {
+                                try {
+                                    handleClient(appCtx, client)
+                                } finally {
+                                    try { client.close() } catch (_: Exception) {}
+                                }
                             }
+                            childJob.invokeOnCompletion {
+                                try { client.close() } catch (_: Exception) {}
+                                connectionSemaphore.release()
+                            }
+                        } catch (t: Throwable) {
+                            try { client.close() } catch (_: Exception) {}
+                            if (childJob == null) connectionSemaphore.release()
+                            if (t is CancellationException) throw t
                         }
                     }
                 } catch (e: Exception) {
@@ -285,13 +317,13 @@ object LanMediaServer {
                             sendPayloadTooLarge(output)
                         } else {
                             val json = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
-                            val url = json.optString("url")
+                            val url = json.optString("url").trim()
                             val title = json.optString("title", "Video từ điện thoại")
-                            if (url.isNotBlank()) {
+                            if (isSafeCastMediaUrl(url)) {
                                 MainActivity.openCastVideo(url, title)
                                 sendJsonResponse(output, 200, JSONObject().put("status", "ok"))
                             } else {
-                                sendJsonResponse(output, 400, JSONObject().put("error", "Missing url"))
+                                sendJsonResponse(output, 400, JSONObject().put("error", "Invalid or unsupported media URL (http/https only)"))
                             }
                         }
                     }
@@ -361,7 +393,7 @@ object LanMediaServer {
     private fun cleanupOldTempFiles(cacheDir: File, prefix: String, keepName: String) {
         try {
             cacheDir.listFiles()?.forEach { f ->
-                if (f.name.startsWith(prefix) && f.name != keepName) {
+                if (f.name.startsWith(prefix) && f.name != keepName && !f.name.endsWith(".part")) {
                     f.delete()
                 }
             }
@@ -424,18 +456,20 @@ object LanMediaServer {
             sendPayloadTooLarge(output)
             return
         }
+        val uniqueSuffix = java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+        val fileName = "cast_video_${System.currentTimeMillis()}_$uniqueSuffix.mp4"
+        val tempFile = File(context.cacheDir, "$fileName.part")
+        val videoFile = File(context.cacheDir, fileName)
         try {
             val query = rawPath.substringAfter("?", "")
             val params = if (query.isNotEmpty()) parseQueryParams(query) else emptyMap()
             val title = params["title"]?.takeIf { it.isNotBlank() } ?: "Video từ điện thoại"
-            val fileName = "cast_video_${System.currentTimeMillis()}.mp4"
-            val videoFile = File(context.cacheDir, fileName)
 
-            // Stream 64KB chunk trực tiếp xuống đĩa -> 0 spike RAM trên Tivi 1.5GB
-            FileOutputStream(videoFile).use { fos ->
+            // Stream 64KB chunk vào file tạm -> chỉ publish khi nhận đủ 100% Content-Length
+            var remaining = contentLength
+            FileOutputStream(tempFile).use { fos ->
                 val buf = ByteArray(64 * 1024)
-                var remaining = contentLength
-                while (remaining > 0) {
+                while (remaining > 0L) {
                     val toRead = minOf(buf.size.toLong(), remaining).toInt()
                     val r = input.read(buf, 0, toRead)
                     if (r == -1) break
@@ -444,12 +478,23 @@ object LanMediaServer {
                 }
                 fos.flush()
             }
+            if (remaining != 0L) {
+                try { tempFile.delete() } catch (_: Exception) {}
+                sendJsonResponse(output, 400, JSONObject().put("error", "Incomplete video upload"))
+                return
+            }
+            if (!tempFile.renameTo(videoFile)) {
+                try { tempFile.delete() } catch (_: Exception) {}
+                sendJsonResponse(output, 500, JSONObject().put("error", "Failed to finalize video file"))
+                return
+            }
             cleanupOldTempFiles(context.cacheDir, "cast_video_", fileName)
 
             val localUrl = "http://127.0.0.1:$PORT/local_media/$fileName"
             MainActivity.openCastVideo(localUrl, title)
             sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("url", localUrl))
         } catch (e: Exception) {
+            try { tempFile.delete() } catch (_: Exception) {}
             sendJsonResponse(output, 500, JSONObject().put("error", e.message ?: "Video upload error"))
         }
     }
@@ -463,7 +508,7 @@ object LanMediaServer {
     ) {
         val rawName = rawPath.removePrefix("/local_media/").substringBefore("?")
         // Chống Path Traversal tuyệt đối: chỉ cho phép ký tự an toàn của tên file cast_video_*
-        if (!rawName.matches(Regex("^cast_video_\\d+\\.mp4$"))) {
+        if (!rawName.matches(Regex("^cast_video_\\d+(?:_[0-9a-f]{8})?\\.mp4$"))) {
             sendHttpResponse(output, 403, "text/plain", "Forbidden".toByteArray())
             return
         }
@@ -632,10 +677,15 @@ object LanMediaServer {
     private fun handleUpnpAvTransportControl(soapAction: String, body: String, output: OutputStream) {
         when {
             soapAction.contains("SetAVTransportURI") || body.contains("SetAVTransportURI") -> {
-                val uri = extractXmlTag(body, "CurrentURI")
+                val uri = extractXmlTag(body, "CurrentURI").trim()
                 val meta = extractXmlTag(body, "CurrentURIMetaData")
                 Log.i(TAG, "DLNA SetAVTransportURI: uri=$uri")
-                if (uri.isNotBlank()) {
+                if (uri.isNotBlank() && !isSafeCastMediaUrl(uri)) {
+                    Log.w(TAG, "DLNA SetAVTransportURI rejected unsafe scheme: $uri")
+                    sendHttpResponse(output, 400, "text/plain; charset=utf-8", "Unsupported URI scheme".toByteArray(Charsets.UTF_8))
+                    return
+                }
+                if (isSafeCastMediaUrl(uri)) {
                     val lowerUri = uri.substringBefore("?").lowercase()
                     val isImage = lowerUri.endsWith(".jpg") || lowerUri.endsWith(".jpeg") ||
                             lowerUri.endsWith(".png") || lowerUri.endsWith(".webp") ||

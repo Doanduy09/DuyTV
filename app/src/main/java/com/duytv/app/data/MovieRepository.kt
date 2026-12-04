@@ -51,7 +51,7 @@ class MovieRepository {
         val iptvOrgVnUrl = RemoteConfigManager.IPTV_ORG_VN_M3U
         val iptvOrgSportsUrl = RemoteConfigManager.IPTV_ORG_SPORTS_M3U
         val giangnamUrl = RemoteConfigManager.GIANGNAM_IPTV_M3U
-        val duytvCleanTvUrl = RemoteConfigManager.DUYTV_CLEAN_TV_M3U
+        val duytvCleanTvUrl = RemoteConfigManager.getCleanTvM3uUrl()
         val customEntries = RemoteConfigManager.getCustomSportsSources()
 
         val fetchLimit = Semaphore(4)

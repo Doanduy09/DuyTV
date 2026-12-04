@@ -26,16 +26,22 @@ data class LauncherMatchItem(
     val logoUrl: String?,
     val streamUrl: String,
     val backupUrls: List<String> = emptyList(),
-    val commentator: String = "BLV Tiếng Việt"
+    val commentator: String = "BLV Tiếng Việt",
+    val kickoffEpochMs: Long? = null
 ) {
-    fun getElapsedMinutes(): Int {
+    fun getElapsedMinutes(nowMillis: Long = System.currentTimeMillis()): Int {
+        if (kickoffEpochMs != null && kickoffEpochMs > 0L) {
+            return ((nowMillis - kickoffEpochMs) / 60_000L).toInt()
+        }
         return try {
             val parts = kickoffTime.split(":")
             if (parts.size != 2) return 0
             val matchHour = parts[0].trim().toInt()
             val matchMin = parts[1].trim().toInt()
 
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("GMT+7"))
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("GMT+7")).apply {
+                timeInMillis = nowMillis
+            }
             val curHour = cal.get(Calendar.HOUR_OF_DAY)
             val curMin = cal.get(Calendar.MINUTE)
 
@@ -43,16 +49,17 @@ data class LauncherMatchItem(
             val curTotalMins = curHour * 60 + curMin
 
             var diff = curTotalMins - matchTotalMins
-            if (diff < -720) diff += 1440
-            if (diff > 720) diff -= 1440
+            // Cửa sổ [-18h..+6h] để trận đấu còn 13-18 tiếng nữa vẫn là UPCOMING (không bị gập thành FINISHED)
+            if (diff < -1080) diff += 1440
+            if (diff > 360) diff -= 1440
             diff
         } catch (_: Exception) {
             0
         }
     }
 
-    fun getStatus(): MatchLiveStatus {
-        val diff = getElapsedMinutes()
+    fun getStatus(nowMillis: Long = System.currentTimeMillis()): MatchLiveStatus {
+        val diff = getElapsedMinutes(nowMillis)
         return when {
             // Trận đấu bóng đá kéo dài tối đa ~115 phút (90p + 15p nghỉ giữa hiệp + 10p bù giờ).
             // Quá 115 phút kể từ giờ bóng lăn -> Đã kết thúc (FINISHED) -> Xóa khỏi danh sách!
@@ -62,9 +69,9 @@ data class LauncherMatchItem(
         }
     }
 
-    fun getSortWeight(): Int {
-        val status = getStatus()
-        val diff = getElapsedMinutes()
+    fun getSortWeight(nowMillis: Long = System.currentTimeMillis()): Int {
+        val status = getStatus(nowMillis)
+        val diff = getElapsedMinutes(nowMillis)
         return when (status) {
             // Trận đang LIVE: ưu tiên trận mới bắt đầu gần nhất lên đầu tiên (diff nhỏ hơn đứng trước)
             MatchLiveStatus.LIVE -> diff + 100
@@ -77,6 +84,10 @@ data class LauncherMatchItem(
 
 object SportsRepository {
     private const val CACHE_FILE = "duytv_launcher_sports_cache.json"
+    /** SharedPreferences file for optional local launcher overrides (never hardcode private tokens). */
+    const val LAUNCHER_PREFS_NAME = "duytv_launcher_prefs"
+    /** Optional user-configured HTTPS M3U playlist URL stored only on-device in SharedPreferences. */
+    const val KEY_EXTRA_SPORTS_M3U_URL = "extra_sports_m3u_url"
     private val KHOGA_API_URLS = listOf(
         "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart",
         "https://khoga1.live/api/matches/?status=live&page_size=40",
@@ -85,7 +96,6 @@ object SportsRepository {
     private const val THAPCAM_URL = "https://thapcamtvt1.com"
     private val SPORTS_SOURCES = listOf(
         "https://paste.c-net.org/PostersMistrust",
-        "https://dl.dropboxusercontent.com/s/o5vygit34v9ryly71gam4/coban66.m3u?rlkey=auyoon54hfubajt16nc7u7dbn&st=70gyvtcu&dl=0",
         "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u",
         "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
     )
@@ -122,7 +132,10 @@ object SportsRepository {
                         logoUrl = obj.optString("logoUrl").takeIf { it.isNotBlank() },
                         streamUrl = obj.optString("streamUrl"),
                         backupUrls = backups,
-                        commentator = obj.optString("commentator", "BLV Tiếng Việt")
+                        commentator = obj.optString("commentator", "BLV Tiếng Việt"),
+                        kickoffEpochMs = if (obj.has("kickoffEpochMs") && !obj.isNull("kickoffEpochMs")) {
+                            obj.optLong("kickoffEpochMs", 0L).takeIf { it > 0L }
+                        } else null
                     )
                 )
             }
@@ -145,6 +158,9 @@ object SportsRepository {
                     put("logoUrl", m.logoUrl ?: "")
                     put("streamUrl", m.streamUrl)
                     put("commentator", m.commentator)
+                    if (m.kickoffEpochMs != null && m.kickoffEpochMs > 0L) {
+                        put("kickoffEpochMs", m.kickoffEpochMs)
+                    }
                     val bArr = JSONArray()
                     m.backupUrls.forEach { bArr.put(it) }
                     put("backupUrls", bArr)
@@ -166,8 +182,17 @@ object SportsRepository {
         // 2. Ưu tiên số 2: Thập Cẩm TV / AntLive Real-time (4 Server Tencent & Alibaba CDN)
         rawMatches.addAll(fetchThapCamMatches(nowMillis))
 
-        // 3. Nguồn dự phòng M3U (Kho Gà Paste, CoBan66, CooCaa, All-In-One IPTV)
-        for (sourceUrl in SPORTS_SOURCES) {
+        // 3. Nguồn dự phòng M3U (Kho Gà Paste, CooCaa, All-In-One IPTV + optional local SharedPreferences key extra_sports_m3u_url)
+        val extraSource = try {
+            context.getSharedPreferences(LAUNCHER_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_EXTRA_SPORTS_M3U_URL, "")?.trim().orEmpty()
+        } catch (_: Exception) { "" }
+        val sourcesToFetch = if (extraSource.startsWith("http://") || extraSource.startsWith("https://")) {
+            SPORTS_SOURCES + extraSource
+        } else {
+            SPORTS_SOURCES
+        }
+        for (sourceUrl in sourcesToFetch) {
             try {
                 val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5000
@@ -202,7 +227,8 @@ object SportsRepository {
                     .distinct()
                 primary.copy(
                     streamUrl = allStreams.firstOrNull() ?: primary.streamUrl,
-                    backupUrls = if (allStreams.size > 1) allStreams.drop(1) else emptyList()
+                    backupUrls = if (allStreams.size > 1) allStreams.drop(1) else emptyList(),
+                    kickoffEpochMs = list.firstNotNullOfOrNull { it.kickoffEpochMs }
                 )
             }
 
@@ -260,11 +286,13 @@ object SportsRepository {
                             if (statusStr != "live" && (diffMs < -115 * 60 * 1000L || diffMs > 18 * 3600 * 1000L)) continue
                             if (statusStr == "live" && diffMs < -180 * 60 * 1000L) continue
                         }
-                        val kickoffHHmm = if (startEpoch > 0L) {
-                            val safeEpoch = if (statusStr == "live" && (nowMillis - startEpoch) > 100 * 60 * 1000L) {
+                        val safeEpochOrNull: Long? = if (startEpoch > 0L) {
+                            if (statusStr == "live" && (nowMillis - startEpoch) > 100 * 60 * 1000L) {
                                 nowMillis - 85 * 60 * 1000L
                             } else startEpoch
-                            hhmmFormat.format(java.util.Date(safeEpoch))
+                        } else null
+                        val kickoffHHmm = if (safeEpochOrNull != null) {
+                            hhmmFormat.format(java.util.Date(safeEpochOrNull))
                         } else {
                             Regex("T(\\d{2}:\\d{2})").find(startTimeRaw)?.groupValues?.getOrNull(1) ?: "20:00"
                         }
@@ -300,7 +328,8 @@ object SportsRepository {
                                     logoUrl = logoUrl,
                                     streamUrl = distinctUrls.first(),
                                     backupUrls = distinctUrls.drop(1),
-                                    commentator = blvName
+                                    commentator = blvName,
+                                    kickoffEpochMs = safeEpochOrNull
                                 )
                             )
                         }
@@ -358,6 +387,7 @@ object SportsRepository {
                         val flvUrls = Regex("data-stream-url-flv=\"(https://[^\"]+\\.flv[^\"]*)\"").findAll(mHtml).map { it.groupValues[1].trim() }.toList()
                         val allUrls = (hlsUrls + flvUrls).distinct()
                         if (allUrls.isNotEmpty()) {
+                            val parsedEpoch = parseThapCamKickoffEpoch(timeHHmm, datePart, nowMillis, tzVN)
                             list.add(
                                 LauncherMatchItem(
                                     id = "thapcam_${home}_${away}_$timeHHmm".lowercase().replace(Regex("[^a-z0-9_]"), "_"),
@@ -368,7 +398,8 @@ object SportsRepository {
                                     logoUrl = logo,
                                     streamUrl = allUrls.first(),
                                     backupUrls = allUrls.drop(1),
-                                    commentator = "Thập Cẩm TV"
+                                    commentator = "Thập Cẩm TV",
+                                    kickoffEpochMs = parsedEpoch
                                 )
                             )
                             count++
@@ -379,6 +410,31 @@ object SportsRepository {
             }
         } catch (_: Exception) {}
         return list
+    }
+
+    private fun parseThapCamKickoffEpoch(timeHHmm: String, datePart: String, nowMillis: Long, tzVN: TimeZone): Long? {
+        return try {
+            val tParts = timeHHmm.split(":")
+            val dParts = datePart.split("/")
+            if (tParts.size != 2 || dParts.size != 2) return null
+            val cal = Calendar.getInstance(tzVN).apply {
+                timeInMillis = nowMillis
+                set(Calendar.MONTH, dParts[1].trim().toInt() - 1)
+                set(Calendar.DAY_OF_MONTH, dParts[0].trim().toInt())
+                set(Calendar.HOUR_OF_DAY, tParts[0].trim().toInt())
+                set(Calendar.MINUTE, tParts[1].trim().toInt())
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis < nowMillis - 180L * 24 * 3600 * 1000L) {
+                cal.add(Calendar.YEAR, 1)
+            } else if (cal.timeInMillis > nowMillis + 180L * 24 * 3600 * 1000L) {
+                cal.add(Calendar.YEAR, -1)
+            }
+            cal.timeInMillis
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseMatchesFromM3u(m3uContent: String): List<LauncherMatchItem> {

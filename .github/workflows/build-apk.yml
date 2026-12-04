@@ -131,6 +131,7 @@ jobs:
             const p = './config/version.json';
             const v = JSON.parse(fs.readFileSync(p, 'utf8'));
             v.sha256 = process.env.APK_SHA256;
+            v.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/v' + v.versionName + '-build-' + v.versionCode + '/DuyTV-Full-Latest.apk';
             fs.writeFileSync(p, JSON.stringify(v, null, 2) + '\n', 'utf8');
           "
           git config user.name "github-actions[bot]"
@@ -138,7 +139,7 @@ jobs:
           git add config/version.json
           git commit -m "chore(ota): đồng bộ SHA-256 thực tế của APK CI v${APP_VERSION} [skip ci]" || echo "SHA-256 đã khớp"
           git pull --rebase origin main || true
-          git push origin main || echo "Bỏ qua push SHA-256"
+          git push origin main
 
       - name: Tự động dọn dẹp các bản Release, Tag & APK cũ trên GitHub
         if: success()

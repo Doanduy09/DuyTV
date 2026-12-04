@@ -84,9 +84,6 @@ https://luuchieu.truyenhinhso.vn/media/live/D8F673B9DBBAECC4D440A0B4/index.m3u8
 #EXTINF:-1 tvg-id="đồng_tháp_1_hd" tvg-name="Đồng Tháp 1 HD" tvg-logo="https://i.imgur.com/U8cW2xJ.png" group-title="Đài Tỉnh Thành",Đồng Tháp 1 HD
 https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8
 
-#EXTINF:-1 tvg-id="đồng_tháp_1_hd_bk" tvg-name="Đồng Tháp 1 HD (Dự Phòng)" tvg-logo="https://i.imgur.com/U8cW2xJ.png" group-title="Đài Tỉnh Thành",Đồng Tháp 1 HD (Dự Phòng)
-https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8
-
 #EXTINF:-1 tvg-id="đà_nẵng_1_hd" tvg-name="Đà Nẵng 1 HD" tvg-logo="https://i.imgur.com/D1nW8xK.png" group-title="Đài Tỉnh Thành",Đà Nẵng 1 HD
 https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8
 

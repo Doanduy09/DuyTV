@@ -47,8 +47,8 @@
     },
     "iptv": {
       "name": "A3 IPTV VIP",
-      "url": "https://a3iptv.goitoi.co/playlist.m3u?r2h-token=9Pzpebvhp40NGRbSMuid",
-      "enabled": true
+      "url": "",
+      "enabled": false
     }
   },
   "tv_channels_clean_url": "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"

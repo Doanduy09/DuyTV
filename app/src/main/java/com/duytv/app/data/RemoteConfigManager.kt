@@ -171,6 +171,10 @@ object RemoteConfigManager {
             ?: "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz"
     fun getVsmovBaseUrl(): String =
         currentConfig.sources.vsmov.apiBase.ifBlank { "https://vsmov.com/api" }.trimEnd('/')
+    fun getCleanTvM3uUrl(): String =
+        currentConfig.tvChannelsCleanUrl?.trim()
+            ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            ?: DUYTV_CLEAN_TV_M3U
     fun getYtsMirrors(): List<String> =
         currentConfig.sources.torrent4k.mirrors?.filter { it.startsWith("http") }?.takeIf { it.isNotEmpty() }
             ?: listOf("https://yts.lt", "https://yts.gg", "https://yts.bz")

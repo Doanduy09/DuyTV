@@ -29,7 +29,7 @@ data class AppVersionInfo(
 
 object AppUpdateManager {
     private const val CLOUD_VERSION_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/version.json"
-    private const val FALLBACK_RAW_APK_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/release/DuyTV-latest.apk"
+    private const val LATEST_RELEASE_APK_URL = "https://github.com/Doanduy09/DuyTV/releases/latest/download/DuyTV-Full-Latest.apk"
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
     private val gson = Gson()
@@ -163,10 +163,12 @@ object AppUpdateManager {
             if (outFile.exists()) outFile.delete()
         } catch (_: Exception) {}
 
-        val candidateUrls = listOfNotNull(
-            versionInfo.apkUrlCloud.takeIf { it.startsWith("https://", ignoreCase = true) }?.let { "$it?t=${System.currentTimeMillis()}" },
-            "$FALLBACK_RAW_APK_URL?t=${System.currentTimeMillis()}"
+        val ts = System.currentTimeMillis()
+        val rawUrls = listOfNotNull(
+            versionInfo.apkUrlCloud.trim().takeIf { it.startsWith("https://", ignoreCase = true) },
+            LATEST_RELEASE_APK_URL
         ).distinct()
+        val candidateUrls = rawUrls.map { u -> if (u.contains("?")) "$u&t=$ts" else "$u?t=$ts" }
 
         var downloadedSuccess = false
         for (url in candidateUrls) {
