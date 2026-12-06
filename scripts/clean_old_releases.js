@@ -1,9 +1,23 @@
 #!/usr/bin/env node
 
+const fs = require('fs');
+const path = require('path');
 const { execSync } = require('child_process');
 
 const REPO = process.env.GITHUB_REPOSITORY || 'Doanduy09/DuyTV';
 const KEEP_COUNT = Math.max(1, parseInt(process.env.KEEP_RELEASES || process.argv[2] || '1', 10));
+
+function getActiveOtaTag() {
+    try {
+        const vPath = path.join(__dirname, '..', 'config', 'version.json');
+        if (!fs.existsSync(vPath)) return '';
+        const v = JSON.parse(fs.readFileSync(vPath, 'utf8'));
+        if (v && v.versionName && v.versionCode) {
+            return `v${v.versionName}-build-${v.versionCode}`;
+        }
+    } catch {}
+    return '';
+}
 
 function resolveToken() {
     if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN.trim();
@@ -47,9 +61,16 @@ async function run() {
     const releases = (await ghApi('/releases?per_page=100')) || [];
     releases.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
+    const activeOtaTag = getActiveOtaTag();
     const toKeep = releases.slice(0, KEEP_COUNT);
-    const toDelete = releases.slice(KEEP_COUNT);
+    if (activeOtaTag && !toKeep.some(r => r.tag_name === activeOtaTag)) {
+        const otaRel = releases.find(r => r.tag_name === activeOtaTag);
+        if (otaRel) toKeep.push(otaRel);
+    }
+    const keptIds = new Set(toKeep.map(r => r.id));
+    const toDelete = releases.filter(r => !keptIds.has(r.id));
     const keptTags = new Set(toKeep.map(r => r.tag_name).filter(Boolean));
+    if (activeOtaTag) keptTags.add(activeOtaTag);
 
     console.log(`📌 Giữ lại (${toKeep.length}):`);
     toKeep.forEach(r => console.log(`   ✅ ${r.tag_name} — ${r.name || ''}`));
@@ -112,11 +133,18 @@ async function run() {
         runs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
         const currentRunId = process.env.GITHUB_RUN_ID ? Number(process.env.GITHUB_RUN_ID) : null;
-        const activeRuns = runs.filter(r => r.status !== 'completed' || r.id === currentRunId);
-        const completedRuns = runs.filter(r => r.status === 'completed' && r.id !== currentRunId);
-
-        const keepCompletedCount = activeRuns.length > 0 ? 0 : KEEP_COUNT;
-        const runsToDelete = completedRuns.slice(keepCompletedCount);
+        const completedByWf = new Map();
+        for (const r of runs) {
+            if (r.status !== 'completed' || r.id === currentRunId) continue;
+            const wfKey = String(r.workflow_id || r.name || 'default');
+            if (!completedByWf.has(wfKey)) completedByWf.set(wfKey, []);
+            completedByWf.get(wfKey).push(r);
+        }
+        const runsToDelete = [];
+        for (const wfRuns of completedByWf.values()) {
+            wfRuns.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+            runsToDelete.push(...wfRuns.slice(KEEP_COUNT));
+        }
 
         if (runsToDelete.length > 0) {
             console.log(`\n⚡ Đang dọn sạch ${runsToDelete.length} bản build cũ trong GitHub Actions...`);

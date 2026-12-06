@@ -26,9 +26,12 @@ function isPoisonedOrParked(text) {
     return GAMBLING_AND_PARKING_KEYWORDS.some(kw => lower.includes(kw));
 }
 
-// 2. HTTP Request an toàn có Timeout và User-Agent chuẩn
-function checkUrl(url, timeoutMs = 7000, readBody = true) {
+// 2. HTTP Request an toàn có Timeout, Follow Redirect (301/302/307/308) và User-Agent chuẩn
+function checkUrl(url, timeoutMs = 7000, readBody = true, maxRedirects = 4) {
     return new Promise((resolve) => {
+        if (!url || typeof url !== 'string' || !url.startsWith('http') || maxRedirects < 0) {
+            return resolve({ ok: false, status: 0, latency: 0, body: '', error: maxRedirects < 0 ? 'TOO_MANY_REDIRECTS' : 'INVALID_URL' });
+        }
         let client;
         try {
             client = url.startsWith('https') ? https : http;
@@ -48,6 +51,18 @@ function checkUrl(url, timeoutMs = 7000, readBody = true) {
             },
             timeout: timeoutMs
         }, (res) => {
+            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                resolved = true;
+                req.destroy();
+                try {
+                    const nextUrl = res.headers.location.startsWith('http')
+                        ? res.headers.location
+                        : new URL(res.headers.location, url).href;
+                    return checkUrl(nextUrl, timeoutMs, readBody, maxRedirects - 1).then(resolve);
+                } catch {
+                    return resolve({ ok: false, status: res.statusCode, latency: Date.now() - start, body: '', error: 'BAD_REDIRECT' });
+                }
+            }
             if (readBody) {
                 res.setEncoding('utf8');
                 res.on('data', chunk => {
@@ -189,18 +204,24 @@ async function run() {
     const nguonc = config.sources.nguonc;
     if (nguonc) {
         process.stdout.write(`Đang kiểm tra [${nguonc.name}] (${nguonc.api_base})... `);
-        let res = await checkUrl(`https://phim.nguonc.com/api/films/phim-moi-cap-nhat?page=1`);
+        let nguoncOrigin = 'https://phim.nguonc.com';
+        try { nguoncOrigin = new URL(nguonc.api_base).origin; } catch {}
+        let res = await checkUrl(`${nguoncOrigin}/api/films/phim-moi-cap-nhat?page=1`);
         let valid = res.ok && isValidMovieApi(res.body, 'nguonc');
 
         if (!valid && res.status === 403) {
-            valid = true; // Cloudflare chặn datacenter nhưng app tại VN truy cập tốt
-            console.log(`🛡️ HOẠT ĐỘNG TẠI VN (Cloudflare chặn US Data Center: HTTP 403 - ${res.latency}ms)`);
-            results.push({ name: nguonc.name, url: nguonc.api_base, status: 'OK', latency: res.latency });
+            console.log(`🛡️ ĐANG BỊ CLOUDFLARE CHẶN DATACENTER (HTTP 403 - ${res.latency}ms, giữ nguyên cho mạng VN)`);
+            results.push({ name: nguonc.name, url: nguonc.api_base, status: 'CF_403_VN_ONLY', latency: res.latency, error: 'HTTP 403 (Datacenter IP)' });
         } else if (valid) {
+            if (!nguonc.enabled) {
+                nguonc.enabled = true;
+                hasChanges = true;
+                actionsLog.push(`NguonC -> Tự động phục hồi (enabled: true)`);
+            }
             console.log(`✅ HOẠT ĐỘNG TỐT (${res.latency}ms)`);
             results.push({ name: nguonc.name, url: nguonc.api_base, status: 'OK', latency: res.latency });
         } else if (nguonc.enabled) {
-            console.log(`❌ BỊ LỖI ➔ Tạm tắt NguonC để chống lag`);
+            console.log(`❌ BỊ LỖI (${res.error || 'UNKNOWN'}) ➔ Tạm tắt NguonC để chống lag`);
             nguonc.enabled = false;
             hasChanges = true;
             actionsLog.push(`NguonC -> Tự động loại bỏ (enabled: false)`);
@@ -324,7 +345,8 @@ async function run() {
     const yts = config.sources.torrent4k;
     if (yts) {
         process.stdout.write(`Đang kiểm tra các mirror 4K Cinema... `);
-        const candidates = ['https://yts.lt', 'https://yts.gg', 'https://yts.bz'];
+        const existingYts = Array.isArray(yts.mirrors) ? yts.mirrors : [];
+        const candidates = [...new Set([...existingYts, 'https://yts.lt', 'https://yts.gg', 'https://yts.bz', 'https://yts.mx'])];
         const working = [];
         for (const mirror of candidates) {
             const res = await checkUrl(`${mirror}/api/v2/list_movies.json?limit=1`);
@@ -380,10 +402,31 @@ async function run() {
             fs.writeFileSync(dotConfigPath, dotContent, 'utf8');
         }
 
-        // Tạo file cờ để GitHub Actions kích hoạt auto-commit & build APK mới
+        // Tạo file cờ để GitHub Actions kích hoạt auto-commit
         fs.writeFileSync(flagPath, actionsLog.join('\n'), 'utf8');
-        console.log(`\n📌 Đã xuất cờ kích hoạt tự động Build lại APK: ${flagPath}`);
+        console.log(`\n📌 Đã xuất cờ cập nhật cấu hình nguồn: ${flagPath}`);
     }
+
+    // Xuất báo cáo có cấu trúc để workflow health-check quyết định tạo/đóng Issue chính xác
+    const enabledMovieSources = ['kkphim', 'vsmov', 'nguonc', 'cobephim', 'ophim']
+        .filter(k => config.sources[k]?.enabled);
+    const hasOutage = enabledMovieSources.length < 2;
+    const reportMd = [
+        '### 📊 Báo Cáo Sức Khỏe Nguồn Phim DuyTV',
+        `- Thời gian: \`${new Date().toISOString()}\``,
+        `- Số nguồn phim đang hoạt động: **${enabledMovieSources.length}** (${enabledMovieSources.join(', ') || 'không có'})`,
+        '',
+        '| Nguồn | Trạng Thái | URL | Độ Trễ / Lỗi |',
+        '| :--- | :---: | :--- | :--- |',
+        ...results.map(r => `| ${r.name} | ${r.status} | \`${r.url}\` | ${r.error || (String(r.latency || 0) + 'ms')} |`)
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(__dirname, '..', 'health_report.md'), reportMd, 'utf8');
+    fs.writeFileSync(path.join(__dirname, '..', 'health_report.json'), JSON.stringify({
+        has_outage: hasOutage,
+        enabled_movie_sources: enabledMovieSources,
+        results,
+        actions: actionsLog
+    }, null, 2) + '\n', 'utf8');
 
     console.log('\n====================================================');
     console.log('✨ QUÁ TRÌNH KIỂM TRA & TỰ VÁ NGUỒN HOÀN TẤT THÀNH CÔNG 100%!');
