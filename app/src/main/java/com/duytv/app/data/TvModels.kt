@@ -90,6 +90,9 @@ object MatchStateHelper {
         val currentHour = Calendar.getInstance(tz).apply { timeInMillis = nowMillis }.get(Calendar.HOUR_OF_DAY)
         if (matchHour < 6 && currentHour >= 12) {
             matchMillis += 24 * 3600 * 1000L
+        } else if (currentHour < 6 && matchHour >= 21) {
+            // Trận đá đêm qua (21:00–23:59) đang bước sang hiệp 2 lúc rạng sáng (00:00–05:59)
+            matchMillis -= 24 * 3600 * 1000L
         }
 
         val diffMs = matchMillis - nowMillis

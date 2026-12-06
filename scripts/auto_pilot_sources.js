@@ -143,8 +143,11 @@ function isPoisonedOrGambling(text) {
     return GAMBLING_KEYWORDS.some(kw => lower.includes(kw));
 }
 
-function probeJsonApi(url, type, timeoutMs = 6000) {
+function probeJsonApi(url, type, timeoutMs = 6000, maxRedirects = 4) {
     return new Promise((resolve) => {
+        if (!url || typeof url !== 'string' || !url.startsWith('http') || maxRedirects < 0) {
+            return resolve({ ok: false, validSchema: false, status: 0, latency: 0, error: maxRedirects < 0 ? 'TOO_MANY_REDIRECTS' : 'INVALID_URL' });
+        }
         let client;
         try {
             client = url.startsWith('https') ? https : http;
@@ -164,6 +167,18 @@ function probeJsonApi(url, type, timeoutMs = 6000) {
             },
             timeout: timeoutMs
         }, (res) => {
+            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                resolved = true;
+                req.destroy();
+                try {
+                    const nextUrl = res.headers.location.startsWith('http')
+                        ? res.headers.location
+                        : new URL(res.headers.location, url).href;
+                    return probeJsonApi(nextUrl, type, timeoutMs, maxRedirects - 1).then(resolve);
+                } catch {
+                    return resolve({ ok: false, validSchema: false, status: res.statusCode, latency: Date.now() - start, error: 'BAD_REDIRECT' });
+                }
+            }
             res.setEncoding('utf8');
             res.on('data', chunk => {
                 if (body.length < 50000) body += chunk;
@@ -648,10 +663,12 @@ async function runAutoPilot() {
     const nguonc = sourcesConfig.sources.nguonc;
     if (nguonc) {
         process.stdout.write(`🎬 Kiểm tra [${nguonc.name}] (${nguonc.api_base})... `);
-        let check = await probeJsonApiWithRetry(`https://phim.nguonc.com/api/films/phim-moi-cap-nhat?page=1`, 'nguonc');
+        let nguoncOrigin = 'https://phim.nguonc.com';
+        try { nguoncOrigin = new URL(nguonc.api_base).origin; } catch {}
+        let check = await probeJsonApiWithRetry(`${nguoncOrigin}/api/films/phim-moi-cap-nhat?page=1`, 'nguonc');
         if (check.ok) {
-            console.log(`✅ HOẠT ĐỘNG (${check.latency}ms)`);
-            if (nguonc.enabled === false) {
+            console.log(check.status === 403 ? `🛡️ CF 403 DATACENTER (${check.latency}ms — giữ nguyên cho mạng VN)` : `✅ HOẠT ĐỘNG (${check.latency}ms)`);
+            if (nguonc.enabled === false && check.status !== 403) {
                 nguonc.enabled = true;
                 hasSourcesChanges = true;
                 actionLogs.push(`Tái kích hoạt [${nguonc.name}]`);
@@ -683,16 +700,17 @@ async function runAutoPilot() {
         }
     }
 
-    // 3. CoBePhim (Cào landing cobelink.xyz tự động)
+    // 3. CoBePhim (Cào landing cobelink.xyz tự động — dùng HTML probe thay vì HLS probeStream!)
     const cobe = sourcesConfig.sources.cobephim;
     if (cobe) {
         process.stdout.write(`🎬 Kiểm tra [${cobe.name}] (${cobe.api_base})... `);
         const backendUrl = (cobe.api_backend || 'https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz') + '/api/v1/movies/by-category/co-trang?page=1&limit=1';
         let backendCheck = await probeJsonApi(backendUrl, 'cobe_backend');
-        let frontendCheck = await probeStream(cobe.api_base, 2, 4000);
+        let frontendRes = await fetchText(cobe.api_base, {}, 3, 5000, 120000);
+        let frontendOk = frontendRes.ok && !isPoisonedOrGambling(frontendRes.body);
 
-        if (backendCheck.ok || frontendCheck.ok) {
-            console.log(`✅ HOẠT ĐỘNG (${backendCheck.latency || frontendCheck.latency}ms)`);
+        if (backendCheck.ok || frontendOk) {
+            console.log(`✅ HOẠT ĐỘNG (${backendCheck.latency || 200}ms)`);
             if (cobe.enabled === false) {
                 cobe.enabled = true;
                 hasSourcesChanges = true;
@@ -702,15 +720,15 @@ async function runAutoPilot() {
             console.log(`⚠️ LỖI ➔ Đang cào landing cobelink.xyz để lấy domain mới nhất...`);
             let foundDomain = null;
             try {
-                const landingRes = await probeJsonApi('https://cobelink.xyz', 'raw', 5000);
-                if (landingRes.ok && landingRes.body) {
+                const landingRes = await fetchText('https://cobelink.xyz', {}, 3, 5000, 120000);
+                if (landingRes.ok && landingRes.body && !isPoisonedOrGambling(landingRes.body)) {
                     const matches = landingRes.body.match(/https?:\/\/[a-zA-Z0-9.-]*cobe[a-zA-Z0-9.-]*/g) || [];
                     const candidates = [...new Set([...matches, 'https://cobephim.art', 'https://cobephim.club', 'https://cobephim.tv'])];
                     for (const cand of candidates) {
                         const cleanCand = cand.replace(/\/$/, '');
                         if (cleanCand === cobe.api_base) continue;
-                        const test = await probeStream(cleanCand, 2, 4000);
-                        if (test.ok) {
+                        const test = await fetchText(cleanCand, {}, 3, 5000, 120000);
+                        if (test.ok && !isPoisonedOrGambling(test.body)) {
                             foundDomain = cleanCand;
                             break;
                         }
@@ -807,6 +825,27 @@ async function runAutoPilot() {
     // PHẦN 2: TỰ ĐỘNG QUÉT, TÌM LUỒNG MỚI & KIỂM ĐỊNH KÊNH TV (IPTV AUTO-SCOUT)
     // ==============================================================
     console.log('\n--- BƯỚC 2: TỰ ĐỘNG QUÉT & TÌM KIẾM KÊNH TRUYỀN HÌNH MỚI ---');
+    // Nạp kênh tốt lần trước (Last-Known-Good) để không bao giờ xóa nhầm kênh đang chạy tốt tại VN khi runner Mỹ bị timeout!
+    const prevGoodByName = new Map();
+    if (fs.existsSync(cleanM3uPath)) {
+        const prevLines = fs.readFileSync(cleanM3uPath, 'utf8').split(/\r?\n/);
+        let curName = '';
+        for (const rawLine of prevLines) {
+            const ln = rawLine.trim();
+            if (ln.startsWith('#EXTINF:')) {
+                const mName = ln.match(/tvg-name="([^"]+)"/) || ln.match(/,([^,]+)$/);
+                curName = mName ? mName[1].trim() : '';
+            } else if (curName && ln.startsWith('http')) {
+                const isBk = curName.endsWith('(Dự Phòng)');
+                const baseName = curName.replace(/\s*\(Dự Phòng\)$/, '').trim();
+                if (!prevGoodByName.has(baseName)) prevGoodByName.set(baseName, { primary: '', backups: [] });
+                const rec = prevGoodByName.get(baseName);
+                if (!isBk && !rec.primary) rec.primary = ln;
+                else if (ln !== rec.primary && !rec.backups.includes(ln)) rec.backups.push(ln);
+                curName = '';
+            }
+        }
+    }
     const communityMap = await harvestCommunityIptvStreams(sourcesConfig.sources.iptv?.url);
     const validatedChannels = [];
     let healedFromCommunityCount = 0;
@@ -862,6 +901,16 @@ async function runAutoPilot() {
                 streamUrl: primary.url,
                 backupUrls: backups
             });
+        } else if (prevGoodByName.has(ch.name) && prevGoodByName.get(ch.name).primary) {
+            const prev = prevGoodByName.get(ch.name);
+            console.log(`🛡️ GIỮ LUỒNG TỐT LẦN TRƯỚC (Tránh runner Mỹ timeout xóa kênh VN)`);
+            validatedChannels.push({
+                name: ch.name,
+                logo: ch.logo,
+                group: ch.group,
+                streamUrl: prev.primary,
+                backupUrls: prev.backups.slice(0, 1)
+            });
         } else {
             console.log(`❌ SẬP (Không luồng nào phản hồi kể cả cộng đồng)`);
         }
@@ -871,7 +920,7 @@ async function runAutoPilot() {
         actionLogs.push(`Tự động tìm & vá ${healedFromCommunityCount} kênh TV bị chết bằng luồng M3U cộng đồng`);
     }
 
-    // Tạo file M3U chuẩn sạch tinh khiết (Anti-Wipe Guardrail: chỉ ghi khi có >= 3 kênh sống)
+    // Tạo file M3U chuẩn sạch tinh khiết (Anti-Wipe Guardrail: chỉ ghi khi có >= 12 kênh sống & đồng bộ assets)
     let m3uContent = '#EXTM3U name="DuyTV Official Clean Channels" tvg-shift=0\n\n';
     for (const vch of validatedChannels) {
         const tvgId = vch.name.replace(/\s+/g, '_').toLowerCase();
@@ -883,15 +932,19 @@ async function runAutoPilot() {
         }
     }
 
-    if (validatedChannels.length >= 3) {
+    const assetsM3uPath = path.join(rootDir, 'app', 'src', 'main', 'assets', 'tv_channels_clean.m3u');
+    if (validatedChannels.length >= 12) {
         const currentM3u = fs.existsSync(cleanM3uPath) ? fs.readFileSync(cleanM3uPath, 'utf8') : '';
         if (currentM3u.trim() !== m3uContent.trim()) {
             fs.writeFileSync(cleanM3uPath, m3uContent, 'utf8');
+            if (fs.existsSync(path.dirname(assetsM3uPath))) {
+                fs.writeFileSync(assetsM3uPath, m3uContent, 'utf8');
+            }
             hasTvChanges = true;
-            actionLogs.push(`Cập nhật playlist truyền hình sạch (config/tv_channels_clean.m3u: ${validatedChannels.length} kênh sống)`);
+            actionLogs.push(`Cập nhật playlist truyền hình sạch (config & assets tv_channels_clean.m3u: ${validatedChannels.length} kênh sống)`);
         }
     } else {
-        console.log('⚠️ BẢO VỆ CHỐNG XÓA TRẮNG: Số kênh sống < 3 (nghi lỗi mạng Runner) ➔ Giữ nguyên playlist M3U cũ!');
+        console.log(`⚠️ BẢO VỆ CHỐNG XÓA TRẮNG: Số kênh sống (${validatedChannels.length}) < 12 ➔ Giữ nguyên playlist M3U cũ!`);
     }
 
     // ==============================================================

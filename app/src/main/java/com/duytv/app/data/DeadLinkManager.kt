@@ -50,13 +50,30 @@ object DeadLinkManager {
         ioScope.launch {
             try {
                 // 1. Nạp danh sách link chết bền vững vào RAM
+                val now = System.currentTimeMillis()
+                val expiredKeys = mutableListOf<String>()
                 deadPrefs?.all?.forEach { (key, value) ->
                     if (key.startsWith(KEY_DEAD_UNTIL_PREFIX) && value is Long) {
                         val urlHash = key.removePrefix(KEY_DEAD_UNTIL_PREFIX)
-                        deadUntilTimestamp[urlHash] = value
+                        if (value > now) {
+                            // Hạ các bản ghi cũ Long.MAX_VALUE về TTL tối đa 7 ngày để tự phục hồi sau sự cố mạng
+                            val capped = if (value > now + 30L * 24 * 3600 * 1000L) now + 7L * 24 * 3600 * 1000L else value
+                            deadUntilTimestamp[urlHash] = capped
+                        } else {
+                            expiredKeys.add(urlHash)
+                        }
                     } else if (key.startsWith(KEY_FAIL_COUNT_PREFIX) && value is Int) {
                         val urlHash = key.removePrefix(KEY_FAIL_COUNT_PREFIX)
                         failureCounts[urlHash] = value
+                    }
+                }
+                if (expiredKeys.isNotEmpty()) {
+                    deadPrefs?.edit()?.apply {
+                        expiredKeys.forEach { u ->
+                            remove(KEY_DEAD_UNTIL_PREFIX + u)
+                            remove(KEY_FAIL_COUNT_PREFIX + u)
+                        }
+                        apply()
                     }
                 }
 
@@ -102,15 +119,16 @@ object DeadLinkManager {
         val currentCount = (failureCounts[key] ?: 0) + 1
         failureCounts[key] = currentCount
 
-        val isPermanent = isFatal || currentCount >= 2
-        val untilTimestamp = if (isPermanent) {
-            Long.MAX_VALUE // Đánh dấu vĩnh viễn không bao giờ mở lại
-        } else {
-            System.currentTimeMillis() + 24 * 3600 * 1000L // Cách ly 24 tiếng
+        val isLongBan = isFatal || currentCount >= 2
+        val ttlMs = when {
+            isFatal -> 30L * 24 * 3600 * 1000L      // Lỗi cứng 404/410: cách ly 30 ngày (không khóa vĩnh viễn)
+            currentCount >= 2 -> 7L * 24 * 3600 * 1000L // Lỗi lặp lại: cách ly 7 ngày
+            else -> 24L * 3600 * 1000L              // Lỗi lần đầu: cách ly 24 giờ
         }
+        val untilTimestamp = System.currentTimeMillis() + ttlMs
 
         deadUntilTimestamp[key] = untilTimestamp
-        Log.w(TAG, "🚫 ĐÁNH DẤU LINK CHẾT [Permanent=$isPermanent, count=$currentCount]: $cleanUrl")
+        Log.w(TAG, "🚫 ĐÁNH DẤU LINK CHẾT [LongBan=$isLongBan, ttlDays=${ttlMs / (24 * 3600 * 1000L)}, count=$currentCount]: $cleanUrl")
 
         // Lưu bền vững vào Disk SharedPreferences chạy ngầm (Non-blocking IO)
         ioScope.launch {

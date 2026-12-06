@@ -160,6 +160,12 @@ class VoiceOverlayActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(voiceState) {
+                    if (voiceState !is VoiceState.Idle) {
+                        hasEnteredActiveState = true
+                    } else if (hasEnteredActiveState) {
+                        finishWithoutAnim()
+                        return@LaunchedEffect
+                    }
                     if (voiceState is VoiceState.Error) {
                         kotlinx.coroutines.delay(2200L)
                         finishWithoutAnim()
