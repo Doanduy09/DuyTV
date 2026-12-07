@@ -1,7 +1,7 @@
 {
   "versionCode": 120,
   "versionName": "2.7.2",
-  "sha256": "1164152DF7CC5838AD2C499FB64F5273FB1298BFDB0175D894227D6942CF8034",
+  "sha256": "49F89734D1F597F2C8C987EC0E03F93BD077B9DA3C3F49B8AC21D4CDFC258F23",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.7.2-build-120/DuyTV-Full-Latest.apk",
   "releaseNotes": "v2.7.2 (Build #120): Vá triệt để 12 lỗi P1/P2 (HLS ad-block chuẩn RFC 8216 bảo toàn AES-128/Live/credits, chặn race failover đổi tập, lịch bóng đá >12h, bảo vệ LAN upload/FD, OTA version-pinned, đọc tv_channels_clean_url từ remote config & voice autoplay đa server)."
 }
