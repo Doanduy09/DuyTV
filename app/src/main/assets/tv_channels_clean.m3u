@@ -1,10 +1,10 @@
 #EXTM3U name="DuyTV Official Clean Channels" tvg-shift=0
 
 #EXTINF:-1 tvg-id="vtv1_hd" tvg-name="VTV1 HD" tvg-logo="https://i.imgur.com/8QdY2kH.png" group-title="VTV Quốc Gia",VTV1 HD
-https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8
+https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8
 
 #EXTINF:-1 tvg-id="vtv1_hd_bk" tvg-name="VTV1 HD (Dự Phòng)" tvg-logo="https://i.imgur.com/8QdY2kH.png" group-title="VTV Quốc Gia",VTV1 HD (Dự Phòng)
-https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv2_hd" tvg-name="VTV2 HD" tvg-logo="https://i.imgur.com/uGz8x2M.png" group-title="VTV Quốc Gia",VTV2 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8
@@ -43,10 +43,10 @@ https://dethich.pw/vtv8/index.m3u8
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv9_hd" tvg-name="VTV9 HD" tvg-logo="https://i.imgur.com/9R7wPzK.png" group-title="VTV Quốc Gia",VTV9 HD
-https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8
+https://dethich.pw/vtv9/index.m3u8
 
 #EXTINF:-1 tvg-id="vtv9_hd_bk" tvg-name="VTV9 HD (Dự Phòng)" tvg-logo="https://i.imgur.com/9R7wPzK.png" group-title="VTV Quốc Gia",VTV9 HD (Dự Phòng)
-https://dethich.pw/vtv9/index.m3u8
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8
 
 #EXTINF:-1 tvg-id="thvl1_hd" tvg-name="THVL1 HD" tvg-logo="https://i.imgur.com/q3fjpYc.png" group-title="THVL Vĩnh Long",THVL1 HD
 https://dethich.pw/thvl1/index.m3u8
