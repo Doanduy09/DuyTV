@@ -13,10 +13,10 @@ https://dethich.pw/vtv2/index.m3u8
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv3_hd" tvg-name="VTV3 HD" tvg-logo="https://i.imgur.com/3N4w1bY.png" group-title="VTV Quốc Gia",VTV3 HD
-https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8
+https://dethich.pw/vtv3/index.m3u8
 
 #EXTINF:-1 tvg-id="vtv3_hd_bk" tvg-name="VTV3 HD (Dự Phòng)" tvg-logo="https://i.imgur.com/3N4w1bY.png" group-title="VTV Quốc Gia",VTV3 HD (Dự Phòng)
-https://dethich.pw/vtv3/index.m3u8
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv4_hd" tvg-name="VTV4 HD" tvg-logo="https://i.imgur.com/4N3yLzG.png" group-title="VTV Quốc Gia",VTV4 HD
 https://dethich.pw/vtv4/index.m3u8
@@ -85,8 +85,8 @@ https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u
 http://live-hq.evgcdn.net/live/285b59a111d76974225a8e3004bfc31a509/playlist.m3u8
 
 #EXTINF:-1 tvg-id="cần_thơ_hd" tvg-name="Cần Thơ HD" tvg-logo="https://i.imgur.com/CTnW7xL.png" group-title="Đài Tỉnh Thành",Cần Thơ HD
-https://live.canthotv.vn/live/tv/chunklist.m3u8
+https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="cần_thơ_hd_bk" tvg-name="Cần Thơ HD (Dự Phòng)" tvg-logo="https://i.imgur.com/CTnW7xL.png" group-title="Đài Tỉnh Thành",Cần Thơ HD (Dự Phòng)
-https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8
+https://live.canthotv.vn/live/tv/chunklist.m3u8
 
