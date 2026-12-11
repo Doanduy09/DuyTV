@@ -19,12 +19,12 @@ data class SourcesContainer(
     @SerializedName("nguonc") val nguonc: SourceConfig = SourceConfig(name = "NguonC", apiBase = "https://phim.nguonc.com/api/film"),
     @SerializedName("cobephim") val cobephim: SourceConfig = SourceConfig(
         name = "CoBePhim",
-        apiBase = "https://cobephim.art",
+        apiBase = "https://cobephim.rest",
         apiBackend = "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz"
     ),
     @SerializedName("torrent4k") val torrent4k: SourceConfig = SourceConfig(
         name = "YTS 4K Ultra HD Cinema",
-        mirrors = listOf("https://yts.lt", "https://yts.gg", "https://yts.bz"),
+        mirrors = listOf("https://yts.gg", "https://yts.bz", "https://yts.lt", "https://movies-api.accel.li"),
         enabled = true
     ),
     @SerializedName("iptv") val iptv: SourceConfig? = null

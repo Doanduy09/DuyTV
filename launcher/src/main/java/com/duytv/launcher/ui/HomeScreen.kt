@@ -448,7 +448,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
         id = "angiang_sd_fpt",
         name = "An Giang TV",
         logoUrl = "https://i.imgur.com/vZYlGIW.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/ANGIANG-SD-720p/playlist.m3u8",
+        streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8",
         groupTitle = "Đài Tỉnh Thành"
     ),
     TvChannelItem(

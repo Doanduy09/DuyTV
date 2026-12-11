@@ -723,7 +723,7 @@ class MovieRepository {
                 id = "tayninh_tv_cdn",
                 name = "Tây Ninh TV (TTV11)",
                 logoUrl = "https://i.imgur.com/qWWpYRR.png",
-                streamUrl = "https://live.mediatech.vn/live/2851dc2c9af68834814a89e61db0faee561/playlist.m3u8",
+                streamUrl = "https://live-hq.evgcdn.net/live/2851dd3d9016ac74d84b0c4a7a659f76891/chunklist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
@@ -744,7 +744,7 @@ class MovieRepository {
                 id = "hue_tv_cdn",
                 name = "Huế TRT",
                 logoUrl = "https://i.imgur.com/vZYlGIW.png",
-                streamUrl = "https://live.huetv.com.vn/TRT-Online/playlist.m3u8",
+                streamUrl = "http://live.huetv.com.vn/TRT-Online/playlist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             )
         )
@@ -1840,7 +1840,13 @@ class MovieRepository {
 
     internal fun extractM3u8FromStreamVsMovHtml(html: String): String? {
         val m = Regex("""https?://[^"'\s<>\\]+/(?:master|index)\.m3u8(?:\?[^"'\s<>\\]+)?""", RegexOption.IGNORE_CASE).find(html)
-        return m?.value?.replace("\\/", "/")
+        if (m != null) return m.value.replace("\\/", "/")
+        val base = Regex("""(?:const|let|var)\s+baseUrl\s*=\s*["'](https?://[^"'\s]+)["']""").find(html)?.groupValues?.getOrNull(1)
+        val hash = Regex("""(?:const|let|var)\s+videoHash\s*=\s*["']([a-zA-Z0-9_-]{8,})["']""").find(html)?.groupValues?.getOrNull(1)
+        if (!base.isNullOrBlank() && !hash.isNullOrBlank()) {
+            return "${base.replace("\\/", "/").trimEnd('/')}/stream/$hash/master.m3u8"
+        }
+        return null
     }
 
     suspend fun resolveStreamVsMovUrl(videoUrl: String): String? = withContext(Dispatchers.IO) {
@@ -1855,10 +1861,16 @@ class MovieRepository {
                 .build()
             val res = executeSafe(req)
             if (res.isSuccessful) {
-                val html = res.body?.string() ?: return@withContext null
-                extractM3u8FromStreamVsMovHtml(html)?.let { return@withContext it }
+                val html = res.body?.string()
+                if (!html.isNullOrBlank()) {
+                    extractM3u8FromStreamVsMovHtml(html)?.let { return@withContext it }
+                }
             }
         } catch (_: Exception) {}
+        val fallback = Regex("""^(https?://[^/]*streamvsmov\.[^/]+)/video/([a-zA-Z0-9_-]{8,})""", RegexOption.IGNORE_CASE).find(clean)
+        if (fallback != null) {
+            return@withContext "${fallback.groupValues[1].trimEnd('/')}/stream/${fallback.groupValues[2]}/master.m3u8"
+        }
         null
     }
 

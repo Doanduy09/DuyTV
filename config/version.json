@@ -1,7 +1,7 @@
 {
-  "versionCode": 120,
-  "versionName": "2.7.2",
+  "versionCode": 121,
+  "versionName": "2.7.3",
   "sha256": "724F966084DF5D05D5EA62E4A94BCFFD6A2C265A7052488538FA9D0772C80468",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.7.2-build-120/DuyTV-Full-Latest.apk",
-  "releaseNotes": "v2.7.2 (Build #120): Vá triệt để 12 lỗi P1/P2 (HLS ad-block chuẩn RFC 8216 bảo toàn AES-128/Live/credits, chặn race failover đổi tập, lịch bóng đá >12h, bảo vệ LAN upload/FD, OTA version-pinned, đọc tv_channels_clean_url từ remote config & voice autoplay đa server)."
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.7.3-build-121/DuyTV-Full-Latest.apk",
+  "releaseNotes": "v2.7.3 (Build #121): Vá bộ bóc tách luồng VSMov JS động, cập nhật domain CoBePhim (cobephim.rest) & YTS 4K (movies-api.accel.li), thay luồng sống cho Tây Ninh/Huế/An Giang TV, gỡ nguồn paste/thapcam đã chết và chống xung đột bot CI."
 }
