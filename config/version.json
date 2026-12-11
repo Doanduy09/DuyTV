@@ -1,7 +1,7 @@
 {
   "versionCode": 121,
   "versionName": "2.7.3",
-  "sha256": "724F966084DF5D05D5EA62E4A94BCFFD6A2C265A7052488538FA9D0772C80468",
+  "sha256": "C883CA2D5371C177ED9A3B56B12A10C6FFC43CFACCE6E9F9DAE82462C7837C45",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.7.3-build-121/DuyTV-Full-Latest.apk",
   "releaseNotes": "v2.7.3 (Build #121): Vá bộ bóc tách luồng VSMov JS động, cập nhật domain CoBePhim (cobephim.rest) & YTS 4K (movies-api.accel.li), thay luồng sống cho Tây Ninh/Huế/An Giang TV, gỡ nguồn paste/thapcam đã chết và chống xung đột bot CI."
 }
