@@ -84,7 +84,7 @@ lines.forEach((url, idx) => {
             api_backend: existingBackend || "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
             enabled: true
         };
-    } else if (lower.includes('yts')) {
+    } else if (lower.includes('yts') || lower.includes('accel.li')) {
         if (!sourcesConfig.sources.torrent4k) {
             sourcesConfig.sources.torrent4k = { name: "YTS 4K", mirrors: [], enabled: true };
         }

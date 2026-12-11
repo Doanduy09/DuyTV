@@ -1,5 +1,6 @@
 const https = require('https');
 const http = require('http');
+const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
 
@@ -58,7 +59,7 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
             headers: {
                 'User-Agent': 'TiviMate/4.7.0 (Linux; Android 11)',
                 'Accept': '*/*',
-                'Accept-Encoding': 'identity'
+                'Accept-Encoding': 'gzip, identity'
             },
             timeout: timeoutMs
         }, (res) => {
@@ -87,7 +88,10 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
                 return finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, error: isHtml ? 'HTML_NOT_STREAM' : `HTTP ${res.statusCode}` });
             }
 
-            res.on('data', chunk => {
+            const enc = (res.headers['content-encoding'] || '').toLowerCase();
+            const stream = enc.includes('gzip') ? res.pipe(zlib.createGunzip()) : res;
+
+            stream.on('data', chunk => {
                 if (resolved) return;
                 if (!firstBytes) firstBytes = chunk;
                 if (body.length < 4096) body += chunk.toString('utf8');
@@ -104,7 +108,11 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
                 }
             });
 
-            res.on('end', () => {
+            stream.on('error', (err) => {
+                finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, error: err.message });
+            });
+
+            stream.on('end', () => {
                 const isM3u = body.includes('#EXTM3U') || body.includes('#EXTINF');
                 finish({
                     ok: ok && isM3u,
@@ -723,7 +731,7 @@ async function runAutoPilot() {
                 const landingRes = await fetchText('https://cobelink.xyz', {}, 3, 5000, 120000);
                 if (landingRes.ok && landingRes.body && !isPoisonedOrGambling(landingRes.body)) {
                     const matches = landingRes.body.match(/https?:\/\/[a-zA-Z0-9.-]*cobe[a-zA-Z0-9.-]*/g) || [];
-                    const candidates = [...new Set([...matches, 'https://cobephim.art', 'https://cobephim.club', 'https://cobephim.tv'])];
+                    const candidates = [...new Set(['https://cobephim.rest', 'https://cobephim.ws', ...matches, 'https://cobephim.art', 'https://cobephim.club', 'https://cobephim.tv'])];
                     for (const cand of candidates) {
                         const cleanCand = cand.replace(/\/$/, '');
                         if (cleanCand === cobe.api_base) continue;
@@ -800,7 +808,7 @@ async function runAutoPilot() {
     const yts = sourcesConfig.sources.torrent4k;
     if (yts) {
         const pool = Array.isArray(yts.mirrors) ? [...yts.mirrors] : [];
-        const extraMirrors = ['https://yts.lt', 'https://yts.gg', 'https://yts.bz'];
+        const extraMirrors = ['https://yts.gg', 'https://yts.bz', 'https://yts.lt', 'https://movies-api.accel.li'];
         const allCandidates = [...new Set([...pool, ...extraMirrors])];
 
         const workingMirrors = [];
@@ -811,12 +819,17 @@ async function runAutoPilot() {
             }
         }
         if (workingMirrors.length > 0) {
-            workingMirrors.sort((a, b) => a.latency - b.latency);
-            const sortedUrls = workingMirrors.map(m => m.url);
-            if (JSON.stringify(sortedUrls) !== JSON.stringify(yts.mirrors)) {
-                yts.mirrors = sortedUrls;
+            const workingSet = new Set(workingMirrors.map(m => m.url));
+            const primaryHealthy = pool.length > 0 && workingSet.has(pool[0]);
+            const keptOrder = pool.filter(u => workingSet.has(u));
+            const newUrls = workingMirrors.map(m => m.url).filter(u => !keptOrder.includes(u));
+            const nextMirrors = primaryHealthy
+                ? [...keptOrder, ...newUrls]
+                : workingMirrors.slice().sort((a, b) => a.latency - b.latency).map(m => m.url);
+            if (JSON.stringify(nextMirrors) !== JSON.stringify(pool)) {
+                yts.mirrors = nextMirrors;
                 hasSourcesChanges = true;
-                actionLogs.push(`Tự động sắp xếp YTS 4K Mirrors (Top: ${sortedUrls[0]})`);
+                actionLogs.push(`Cập nhật YTS 4K Mirrors (Top: ${nextMirrors[0]})`);
             }
         }
     }
@@ -855,10 +868,11 @@ async function runAutoPilot() {
         const aliveCandidates = []; // { url, latency, isCommunity }
 
         // 1. Thử các luồng ưu tiên (static primary) trước
-        for (const streamUrl of ch.streams) {
+        for (let idx = 0; idx < ch.streams.length; idx++) {
+            const streamUrl = ch.streams[idx];
             const probe = await probeStream(streamUrl, 3, 4000);
             if (probe.ok && probe.isM3u) {
-                aliveCandidates.push({ url: streamUrl, latency: probe.latency, isCommunity: false });
+                aliveCandidates.push({ url: streamUrl, latency: probe.latency, isCommunity: false, rank: idx });
             }
         }
 
@@ -875,15 +889,15 @@ async function runAutoPilot() {
                 );
                 for (const item of probeResults) {
                     if (item.res.ok && item.res.isM3u) {
-                        aliveCandidates.push({ url: item.url, latency: item.res.latency, isCommunity: true });
+                        aliveCandidates.push({ url: item.url, latency: item.res.latency, isCommunity: true, rank: 999 });
                     }
                 }
             }
         }
 
         if (aliveCandidates.length > 0) {
-            // Sắp xếp ưu tiên luồng chính (nếu sống), sau đó theo độ trễ thấp nhất
-            aliveCandidates.sort((a, b) => (Number(a.isCommunity) - Number(b.isCommunity)) || (a.latency - b.latency));
+            // Sắp xếp ổn định: giữ thứ tự luồng chính khi còn sống, chỉ fallback khi chính chết
+            aliveCandidates.sort((a, b) => (Number(a.isCommunity) - Number(b.isCommunity)) || (!a.isCommunity ? (a.rank - b.rank) : (a.latency - b.latency)));
             const primary = aliveCandidates[0];
             const backups = aliveCandidates.slice(1, 2).map(x => x.url); // Giữ tối đa 1 luồng dự phòng tốt nhất
 

@@ -2414,7 +2414,7 @@ fun SourceSettingsDialog(
                         "KKPhim (Chuan)" to "https://phimapi.com",
                         "OPhim" to "https://ophim.cc",
                         "NguonC" to "https://phim.nguonc.com/api/film",
-                        "CoBePhim" to "https://cobephim.tv"
+                        "CoBePhim" to "https://cobephim.rest"
                     )
 
                     Row(
@@ -2825,9 +2825,9 @@ fun SportsSourceSettingsDialog(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     val sportsPresets = listOf(
-                        "Kho Gà Bóng Đá" to "https://paste.c-net.org/PostersMistrust",
+                        "CooCaa Thể Thao" to "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u",
                         "All-In-One IPTV" to "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u",
-                        "IPTV Sport VN" to "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/vn.m3u"
+                        "IPTV Việt Nam" to "https://iptv-org.github.io/iptv/countries/vn.m3u"
                     )
 
                     Row(

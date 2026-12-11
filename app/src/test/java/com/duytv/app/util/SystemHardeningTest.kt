@@ -198,4 +198,18 @@ class SystemHardeningTest {
         assertTrue(m3u8!!.contains("signature=abcdef123456"))
         assertTrue(com.duytv.app.data.MovieRepository.isPlayableVodStreamOrToken("vsmov_vid_https://streamvsmov.com/video/8065352b"))
     }
+
+    @Test
+    fun `MovieRepository extracts m3u8 from VSMov dynamic JS baseUrl and videoHash HTML`() {
+        val repo = com.duytv.app.data.MovieRepository()
+        val dynamicHtml = """
+            <script>
+            const baseUrl = "https://v8.streamvsmov.com/";
+            const videoHash = "22fcdc0f-6566-4374-9157-e07e99d10d6a";
+            playerSource = baseUrl + '/stream/' + videoHash + '/master.m3u8';
+            </script>
+        """.trimIndent()
+        val m3u8 = repo.extractM3u8FromStreamVsMovHtml(dynamicHtml)
+        assertEquals("https://v8.streamvsmov.com/stream/22fcdc0f-6566-4374-9157-e07e99d10d6a/master.m3u8", m3u8)
+    }
 }

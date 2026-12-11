@@ -31,7 +31,7 @@
     },
     "cobephim": {
       "name": "CoBePhim",
-      "api_base": "https://cobephim.tv",
+      "api_base": "https://cobephim.rest",
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
       "enabled": true
     },
@@ -39,9 +39,10 @@
       "name": "YTS 4K Ultra HD Cinema",
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
-        "https://yts.lt",
         "https://yts.gg",
-        "https://yts.bz"
+        "https://yts.bz",
+        "https://yts.lt",
+        "https://movies-api.accel.li"
       ],
       "enabled": true
     },

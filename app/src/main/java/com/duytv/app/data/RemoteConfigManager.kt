@@ -23,7 +23,7 @@ object RemoteConfigManager {
     @Volatile
     private var currentConfig = RemoteConfig()
 
-    const val DEFAULT_SPORTS_M3U = "https://paste.c-net.org/PostersMistrust"
+    const val DEFAULT_SPORTS_M3U = ""
     const val KHOGA_LIVE_API_PRIMARY = "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     const val KHOGA_LIVE_API_MIRROR = "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     const val KHOGA_ALL_LIVE_API = "https://khoga1.live/api/matches/?status=live&page_size=40"
@@ -165,7 +165,7 @@ object RemoteConfigManager {
     }
 
     fun getNguonCBaseUrl(): String = currentConfig.sources.nguonc.apiBase.ifBlank { "https://phim.nguonc.com/api/film" }
-    fun getCoBePhimBaseUrl(): String = currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.art" }
+    fun getCoBePhimBaseUrl(): String = currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.rest" }
     fun getCoBePhimBackendUrl(): String =
         currentConfig.sources.cobephim.apiBackend?.takeIf { it.isNotBlank() }?.trimEnd('/')
             ?: "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz"
@@ -177,7 +177,7 @@ object RemoteConfigManager {
             ?: DUYTV_CLEAN_TV_M3U
     fun getYtsMirrors(): List<String> =
         currentConfig.sources.torrent4k.mirrors?.filter { it.startsWith("http") }?.takeIf { it.isNotEmpty() }
-            ?: listOf("https://yts.lt", "https://yts.gg", "https://yts.bz")
+            ?: listOf("https://yts.gg", "https://yts.bz", "https://yts.lt", "https://movies-api.accel.li")
     fun isSourceEnabled(key: String): Boolean = when (key) {
         "kkphim" -> currentConfig.sources.kkphim.enabled
         "vsmov" -> currentConfig.sources.vsmov.enabled
@@ -195,7 +195,7 @@ object RemoteConfigManager {
             "Nguồn Chính (KKPhim)" to (prefs.getString("kkphim_url", null) ?: currentConfig.sources.kkphim.apiBase.ifBlank { currentConfig.primaryDomain }),
             "Nguồn OPhim" to (prefs.getString("ophim_url", null) ?: currentConfig.sources.ophim.apiBase.ifBlank { "https://ophim.cc" }),
             "Nguồn NguonC" to (prefs.getString("nguonc_url", null) ?: currentConfig.sources.nguonc.apiBase.ifBlank { "https://phim.nguonc.com/api/film" }),
-            "Nguồn CoBePhim" to (prefs.getString("cobe_url", null) ?: currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.tv" })
+            "Nguồn CoBePhim" to (prefs.getString("cobe_url", null) ?: currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.rest" })
         )
     }
 

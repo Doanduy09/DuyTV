@@ -93,9 +93,8 @@ object SportsRepository {
         "https://khoga1.live/api/matches/?status=live&page_size=40",
         "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     )
-    private const val THAPCAM_URL = "https://thapcamtvt1.com"
+    private const val THAPCAM_URL = ""
     private val SPORTS_SOURCES = listOf(
-        "https://paste.c-net.org/PostersMistrust",
         "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u",
         "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
     )
@@ -342,6 +341,7 @@ object SportsRepository {
     }
 
     private fun fetchThapCamMatches(nowMillis: Long): List<LauncherMatchItem> {
+        if (THAPCAM_URL.isBlank()) return emptyList()
         val list = mutableListOf<LauncherMatchItem>()
         try {
             val conn = (URL(THAPCAM_URL).openConnection() as HttpURLConnection).apply {

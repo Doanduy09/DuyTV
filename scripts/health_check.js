@@ -244,7 +244,7 @@ async function run() {
         if (!fOk || !bOk) {
             console.log(`⚠️ Phát hiện CoBePhim đổi domain ➔ Tự động quét landing cobelink.xyz...`);
             const discovered = await discoverCoBeDomainsFromLanding();
-            const candidates = [...discovered, 'https://cobephim.tv', 'https://cobephim.club', 'https://cobephim.ws', 'https://cobephim.ink'];
+            const candidates = ['https://cobephim.rest', 'https://cobephim.ws', ...discovered, 'https://cobephim.tv', 'https://cobephim.club', 'https://cobephim.ink'];
             let found = null;
             for (const cand of [...new Set(candidates)]) {
                 if (cand === cobe.api_base) continue;
@@ -346,7 +346,7 @@ async function run() {
     if (yts) {
         process.stdout.write(`Đang kiểm tra các mirror 4K Cinema... `);
         const existingYts = Array.isArray(yts.mirrors) ? yts.mirrors : [];
-        const candidates = [...new Set([...existingYts, 'https://yts.lt', 'https://yts.gg', 'https://yts.bz', 'https://yts.mx'])];
+        const candidates = [...new Set([...existingYts, 'https://yts.gg', 'https://yts.bz', 'https://yts.lt', 'https://movies-api.accel.li'])];
         const working = [];
         for (const mirror of candidates) {
             const res = await checkUrl(`${mirror}/api/v2/list_movies.json?limit=1`);
@@ -356,15 +356,20 @@ async function run() {
         }
 
         if (working.length > 0) {
-            working.sort((a, b) => a.latency - b.latency);
-            const sorted = working.map(w => w.url);
-            console.log(`✅ HOẠT ĐỘNG TỐT (${sorted[0]} - ${working[0].latency}ms)`);
-            if (JSON.stringify(sorted) !== JSON.stringify(yts.mirrors)) {
-                yts.mirrors = sorted;
+            const workingSet = new Set(working.map(w => w.url));
+            const primaryHealthy = existingYts.length > 0 && workingSet.has(existingYts[0]);
+            const keptOrder = existingYts.filter(u => workingSet.has(u));
+            const newUrls = working.map(w => w.url).filter(u => !keptOrder.includes(u));
+            const nextMirrors = primaryHealthy
+                ? [...keptOrder, ...newUrls]
+                : working.slice().sort((a, b) => a.latency - b.latency).map(w => w.url);
+            console.log(`✅ HOẠT ĐỘNG TỐT (${nextMirrors[0]} - ${working[0].latency}ms)`);
+            if (JSON.stringify(nextMirrors) !== JSON.stringify(yts.mirrors)) {
+                yts.mirrors = nextMirrors;
                 hasChanges = true;
-                actionsLog.push(`YTS 4K -> Tự đảo mirror nhanh nhất: ${sorted[0]}`);
+                actionsLog.push(`YTS 4K -> Cập nhật mirror sống: ${nextMirrors[0]}`);
             }
-            results.push({ name: yts.name, url: sorted[0], status: 'OK', latency: working[0].latency });
+            results.push({ name: yts.name, url: nextMirrors[0], status: 'OK', latency: working[0].latency });
         } else {
             console.log(`⚠️ Tất cả mirror 4K đều lỗi tạm thời`);
             results.push({ name: yts.name, url: 'YTS Mirrors', status: 'WARNING', error: 'Tất cả mirror 4K lỗi tạm thời' });
@@ -394,8 +399,7 @@ async function run() {
 
             const dotContent = [
                 '# ========================================================',
-                '# DANH SÁCH NGUỒN PHIM DUYTV (TỰ ĐỘNG LÀM SẠCH BỞI GITHUB BOT)',
-                '# Nguồn chết đã tự động bị loại bỏ để bảo vệ tốc độ app.',
+                '# DANH SÁCH NGUỒN PHIM DUYTV (TỰ ĐỘNG ĐỒNG BỘ 24/7 BỞI GITHUB AUTO-PILOT)',
                 '# ========================================================',
                 ...enabledUrls
             ].join('\n') + '\n';
