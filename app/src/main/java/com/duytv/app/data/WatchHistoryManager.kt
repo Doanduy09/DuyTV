@@ -78,6 +78,28 @@ object WatchHistoryManager {
         getPrefs(context).edit().remove(KEY_HISTORY).apply()
     }
 
+    fun mergeImportedHistory(context: Context, imported: List<WatchHistoryItem>) {
+        if (imported.isEmpty()) return
+        val merged = (getHistory(context) + imported)
+            .sortedByDescending { it.timestamp }
+            .distinctBy { it.slug }
+            .take(20)
+        memoryCache = merged
+        getPrefs(context).edit().putString(KEY_HISTORY, gson.toJson(merged)).apply()
+    }
+
+    fun extractEpisodeOrdinal(raw: String?): Int {
+        if (raw.isNullOrBlank()) return 0
+        val m = Regex("""(\d{1,4})""").find(raw.trim()) ?: return 0
+        return m.groupValues[1].toIntOrNull() ?: 0
+    }
+
+    fun hasNewerEpisode(watchedEp: String?, latestBadgeOrTag: String?): Boolean {
+        val w = extractEpisodeOrdinal(watchedEp)
+        val l = extractEpisodeOrdinal(latestBadgeOrTag)
+        return w > 0 && l > w
+    }
+
     fun getHistory(context: Context): List<WatchHistoryItem> {
         memoryCache?.let { return it }
         val json = getPrefs(context).getString(KEY_HISTORY, null) ?: return emptyList()

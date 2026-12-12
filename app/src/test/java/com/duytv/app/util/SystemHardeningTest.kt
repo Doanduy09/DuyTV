@@ -212,4 +212,13 @@ class SystemHardeningTest {
         val m3u8 = repo.extractM3u8FromStreamVsMovHtml(dynamicHtml)
         assertEquals("https://v8.streamvsmov.com/stream/22fcdc0f-6566-4374-9157-e07e99d10d6a/master.m3u8", m3u8)
     }
+
+    @Test
+    fun `WatchHistoryManager detects newer episodes accurately`() {
+        assertEquals(12, com.duytv.app.data.WatchHistoryManager.extractEpisodeOrdinal("Tập 12"))
+        assertEquals(5, com.duytv.app.data.WatchHistoryManager.extractEpisodeOrdinal("Tap 05 - Vietsub"))
+        assertTrue(com.duytv.app.data.WatchHistoryManager.hasNewerEpisode("Tập 10", "Tập 12"))
+        assertFalse(com.duytv.app.data.WatchHistoryManager.hasNewerEpisode("Tập 12", "Tập 12"))
+        assertFalse(com.duytv.app.data.WatchHistoryManager.hasNewerEpisode("Full", "Full"))
+    }
 }

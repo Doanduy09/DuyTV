@@ -1294,8 +1294,50 @@ class MovieRepository {
             if (merged.isEmpty()) null else grp.copy(serverData = merged)
         }.toMutableList()
 
-        // If movie is a single feature film, also check 4K Torrent sources
+        // Cross-Source Title Rescue: nếu phim từ NguonC (hoặc slug lệch) ra 0 tập .m3u8,
+        // tự động đối chiếu theo tên phim sang KKPhim / VSMov để cứu trọn bộ tập phát mượt.
         val movieObj = primaryDetail.movie
+        if (crossPopulatedGroups.isEmpty() && movieObj != null) {
+            val rescueQueries = listOf(movieObj.name, movieObj.originName)
+                .map { it.orEmpty().trim() }
+                .filter { it.length >= 2 }
+                .distinct()
+            val targetTitleNorm = normalizeTitleForMatch(movieObj.name)
+            val targetOriginNorm = normalizeTitleForMatch(movieObj.originName)
+            outer@ for (q in rescueQueries) {
+                val hits = try {
+                    kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+                        val kk = executeListRequest("${RemoteConfigManager.getBaseUrl()}/v1/api/tim-kiem?keyword=$enc")
+                        val vs = if (RemoteConfigManager.isSourceEnabled("vsmov")) getVsmovList("tim-kiem?keyword=$enc&limit=8") else emptyList()
+                        kk + vs
+                    }.orEmpty()
+                } catch (_: Exception) { emptyList() }
+                val best = hits.firstOrNull { cand ->
+                    val cName = normalizeTitleForMatch(cand.name)
+                    val cOrig = normalizeTitleForMatch(cand.originName)
+                    cName == targetTitleNorm ||
+                        (targetOriginNorm.isNotBlank() && (cOrig == targetOriginNorm || cName == targetOriginNorm))
+                } ?: hits.firstOrNull()
+                if (best != null && !best.slug.equals(slug, ignoreCase = true)) {
+                    val rescued = try {
+                        val bClean = best.slug.removePrefix("vsmov_")
+                        if (best.slug.startsWith("vsmov_")) getVsmovMovieDetail(bClean) else fetchKkPhimMovieDetail(bClean)
+                    } catch (_: Exception) { null }
+                    val rGroups = rescued?.episodes.orEmpty().filter { it.serverData.isNotEmpty() }
+                    if (rGroups.isNotEmpty()) {
+                        rGroups.forEach { grp ->
+                            crossPopulatedGroups.add(
+                                grp.copy(serverData = mergeAndGroupEpisodes(grp.serverData, rGroups, grp.serverName))
+                            )
+                        }
+                        break@outer
+                    }
+                }
+            }
+        }
+
+        // If movie is a single feature film, also check 4K Torrent sources
         val movieName = movieObj?.originName?.ifBlank { movieObj.name } ?: movieObj?.name
         if (!isCobePrimary && !movieName.isNullOrBlank() && movieObj?.type == "single") {
             try {
@@ -2000,6 +2042,13 @@ class MovieRepository {
         val nfd = java.text.Normalizer.normalize(str, java.text.Normalizer.Form.NFD)
         return Regex("\\p{InCombiningDiacriticalMarks}+").replace(nfd, "")
             .replace("đ", "d").replace("Đ", "D")
+    }
+
+    private fun normalizeTitleForMatch(str: String?): String {
+        if (str.isNullOrBlank()) return ""
+        return removeVietnameseAccents(str.trim().lowercase())
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
     }
 
     private fun getSmartKeywordAliases(rawKeyword: String): List<String> {

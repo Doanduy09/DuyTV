@@ -319,4 +319,16 @@ class VoiceCommandParserTest {
             }
         }
     }
+
+    @Test
+    fun `test v280 continue watching and dubbing switch voice commands`() {
+        val cont = VoiceCommandParser.parse("mở tiếp phim đang xem", channels)
+        assertEquals(VoiceCommand.ContinueWatching, cont)
+
+        val dub = VoiceCommandParser.parse("đổi sang thuyết minh", channels)
+        assertEquals(VoiceCommand.SwitchDubbingMode(preferDub = true), dub)
+
+        val sub = VoiceCommandParser.parse("đổi sang vietsub", channels)
+        assertEquals(VoiceCommand.SwitchDubbingMode(preferDub = false), sub)
+    }
 }

@@ -368,4 +368,80 @@ object AppCacheManager {
         context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean("pref_ambilight", enabled).apply()
     }
+
+    fun getPreferredSubtitleSizeSp(context: Context): Float {
+        return context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            .getFloat("pref_subtitle_size_sp", 22f).coerceIn(18f, 34f)
+    }
+
+    fun savePreferredSubtitleSizeSp(context: Context, sizeSp: Float) {
+        context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            .edit().putFloat("pref_subtitle_size_sp", sizeSp.coerceIn(18f, 34f)).apply()
+    }
+
+    fun getPreferredAutoPlayLastChannel(context: Context): Boolean {
+        return context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("pref_auto_play_last_tv", false)
+    }
+
+    fun savePreferredAutoPlayLastChannel(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("pref_auto_play_last_tv", enabled).apply()
+    }
+
+    fun exportSyncBackupJson(context: Context): String {
+        val root = org.json.JSONObject()
+        val favArr = org.json.JSONArray()
+        favoriteChannelNames.forEach { favArr.put(it) }
+        root.put("favorite_channels", favArr)
+        root.put("last_channel", lastWatchedChannelName)
+        root.put("favorite_movies", org.json.JSONArray(gson.toJson(favoriteMovies)))
+        root.put("watch_history", org.json.JSONArray(gson.toJson(WatchHistoryManager.getHistory(context))))
+        root.put("exported_at", System.currentTimeMillis())
+        return root.toString()
+    }
+
+    fun importSyncBackupJson(context: Context, rawJson: String): Int {
+        val root = org.json.JSONObject(rawJson)
+        var restored = 0
+        val prefs = context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+        val ed = prefs.edit()
+        root.optJSONArray("favorite_channels")?.let { arr ->
+            val set = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val n = arr.optString(i).trim().uppercase()
+                if (n.isNotBlank()) set.add(n)
+            }
+            if (set.isNotEmpty()) {
+                favoriteChannelNames = set
+                ed.putStringSet(KEY_FAV_NAMES, set)
+                if (activeChannels.isNotEmpty()) activeChannels = sortChannelsWithFavoritesFirst(activeChannels)
+                restored += set.size
+            }
+        }
+        val lastCh = root.optString("last_channel").trim()
+        if (lastCh.isNotBlank()) {
+            lastWatchedChannelName = lastCh
+            ed.putString(KEY_LAST_CHANNEL, lastCh)
+        }
+        root.optJSONArray("favorite_movies")?.let { arr ->
+            val type = object : com.google.gson.reflect.TypeToken<List<MovieItemDto>>() {}.type
+            val list: List<MovieItemDto> = gson.fromJson(arr.toString(), type) ?: emptyList()
+            if (list.isNotEmpty()) {
+                favoriteMovies = (list + favoriteMovies).distinctBy { it.slug }.take(40)
+                ed.putString(KEY_FAV_MOVIES, gson.toJson(favoriteMovies))
+                restored += list.size
+            }
+        }
+        ed.apply()
+        root.optJSONArray("watch_history")?.let { arr ->
+            val type = object : com.google.gson.reflect.TypeToken<List<WatchHistoryItem>>() {}.type
+            val list: List<WatchHistoryItem> = gson.fromJson(arr.toString(), type) ?: emptyList()
+            if (list.isNotEmpty()) {
+                WatchHistoryManager.mergeImportedHistory(context, list)
+                restored += list.size
+            }
+        }
+        return restored
+    }
 }

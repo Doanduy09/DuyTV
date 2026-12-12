@@ -267,16 +267,17 @@ private val DEFAULT_TV_CHANNELS = listOf(
         id = "vtv1_hd",
         name = "VTV1 HD",
         logoUrl = "https://i.postimg.cc/F1FvzstX/V1.png",
-        streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
         groupTitle = "VTV Quốc Gia",
-        backupUrls = listOf("https://vmttv.dpdns.org/tv360/?id=vtv1")
+        backupUrls = listOf("https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8")
     ),
     TvChannelItem(
         id = "vtv3_hd",
         name = "VTV3 HD",
         logoUrl = "https://i.postimg.cc/B8cWZRM0/V3.png",
-        streamUrl = "https://vmttv.dpdns.org/tv360/?id=vtv3",
-        groupTitle = "VTV Quốc Gia"
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
+        groupTitle = "VTV Quốc Gia",
+        backupUrls = listOf("https://dethich.pw/vtv3/index.m3u8")
     ),
     TvChannelItem(
         id = "vtv2_hd",
@@ -284,86 +285,50 @@ private val DEFAULT_TV_CHANNELS = listOf(
         logoUrl = "https://i.postimg.cc/yDR4tDRm/V2.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
         groupTitle = "VTV Quốc Gia",
-        backupUrls = listOf("https://vmttv.dpdns.org/tv360/?id=vtv2")
+        backupUrls = listOf("https://dethich.pw/vtv2/index.m3u8")
     ),
     TvChannelItem(
         id = "thvl1_hd",
         name = "THVL1 HD",
         logoUrl = "https://i.imgur.com/q3fjpYc.png",
-        streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=25",
-        groupTitle = "THVL Vĩnh Long",
-        backupUrls = listOf("https://1011154949.vnns.net/CDN-FPT02/THVL1-HD-1080p/playlist.m3u8")
+        streamUrl = "https://dethich.pw/thvl1/index.m3u8",
+        groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "thvl2_hd",
         name = "THVL2 HD",
         logoUrl = "https://i.imgur.com/zGv54Ed.png",
-        streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=26",
-        groupTitle = "THVL Vĩnh Long",
-        backupUrls = listOf("https://1011154949.vnns.net/CDN-FPT02/THVL2-HD-1080p/playlist.m3u8")
+        streamUrl = "https://dethich.pw/thvl2/index.m3u8",
+        groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "thvl3_hd",
         name = "THVL3 HD",
         logoUrl = "https://i.imgur.com/44c1Yoz.png",
-        streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=219",
+        streamUrl = "https://dethich.pw/thvl3/index.m3u8",
         groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "thvl4_hd",
         name = "THVL4 HD",
         logoUrl = "https://i.imgur.com/JWDsJxB.png",
-        streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=220",
+        streamUrl = "https://dethich.pw/thvl4/index.m3u8",
         groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
-        id = "htv7_hd_fpt",
+        id = "htv7_hd",
         name = "HTV7 HD",
         logoUrl = "https://i.imgur.com/n2PEK28.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTV7-HD-1080p/chunks.m3u8",
+        streamUrl = "https://dethich.pw/htv7/index.m3u8",
         groupTitle = "HTV TP.HCM"
     ),
     TvChannelItem(
-        id = "htv9_hd_fpt",
+        id = "htv9_hd",
         name = "HTV9 HD",
         logoUrl = "https://i.imgur.com/6GSN524.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTV9-HD-1080p/chunks.m3u8",
-        groupTitle = "HTV TP.HCM"
-    ),
-    TvChannelItem(
-        id = "htv2_hd_fpt",
-        name = "HTV2 Vie Channel",
-        logoUrl = "https://i.imgur.com/2npoF3Q.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTV2-HD-1080p/playlist.m3u8",
-        groupTitle = "HTV TP.HCM"
-    ),
-    TvChannelItem(
-        id = "htvc_phim_fpt",
-        name = "HTVC Phim HD",
-        logoUrl = "https://i.imgur.com/P0wqvmu.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTVC-PHIM-HD-1080p/chunks.m3u8",
-        groupTitle = "HTV TP.HCM"
-    ),
-    TvChannelItem(
-        id = "htvc_thuanviet_fpt",
-        name = "HTVC Thuần Việt",
-        logoUrl = "https://i.imgur.com/KtMeo6q.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTVC-THUANVIET-HD-1080p/chunks.m3u8",
-        groupTitle = "HTV TP.HCM"
-    ),
-    TvChannelItem(
-        id = "htvc_thethao_fpt",
-        name = "HTVC Thể Thao",
-        logoUrl = "https://i.imgur.com/ikaiET3.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTV-THETHAO-HD-1080p/chunks.m3u8",
-        groupTitle = "HTV TP.HCM"
-    ),
-    TvChannelItem(
-        id = "htvc_giadinh_fpt",
-        name = "HTVC Gia Đình",
-        logoUrl = "https://i.ibb.co/BVQtkHgF/IMG-2899.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/HTVC-GIADINH-HD-1080p/chunks.m3u8",
-        groupTitle = "HTV TP.HCM"
+        streamUrl = "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
+        groupTitle = "HTV TP.HCM",
+        backupUrls = listOf("https://dethich.pw/htv9/index.m3u8")
     ),
     TvChannelItem(
         id = "vtv4_hd",
@@ -371,28 +336,31 @@ private val DEFAULT_TV_CHANNELS = listOf(
         logoUrl = "https://i.postimg.cc/Wqzxnzj0/V4.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
         groupTitle = "VTV Quốc Gia",
-        backupUrls = listOf("https://vmttv.dpdns.org/tv360/?id=vtv4")
+        backupUrls = listOf("https://dethich.pw/vtv4/index.m3u8")
     ),
     TvChannelItem(
-        id = "vtv5_tnb",
-        name = "VTV5 Tây Nam Bộ",
+        id = "vtv5_hd",
+        name = "VTV5 HD",
         logoUrl = "https://i.postimg.cc/68ngzDsM/V5TNB.png",
-        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5tnb/master.m3u8",
-        groupTitle = "VTV Quốc Gia"
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8",
+        groupTitle = "VTV Quốc Gia",
+        backupUrls = listOf("https://dethich.pw/vtv5/index.m3u8")
     ),
     TvChannelItem(
         id = "vtv7_hd",
         name = "VTV7 HD",
         logoUrl = "https://i.postimg.cc/ykSbYwN8/V7.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
-        groupTitle = "VTV Quốc Gia"
+        groupTitle = "VTV Quốc Gia",
+        backupUrls = listOf("https://dethich.pw/vtv7/index.m3u8")
     ),
     TvChannelItem(
         id = "vtv8_hd",
         name = "VTV8 HD",
         logoUrl = "https://i.postimg.cc/k2QYWK8w/V8.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
-        groupTitle = "VTV Quốc Gia"
+        groupTitle = "VTV Quốc Gia",
+        backupUrls = listOf("https://dethich.pw/vtv8/index.m3u8")
     ),
     TvChannelItem(
         id = "vtv9_hd",
@@ -400,7 +368,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
         logoUrl = "https://i.postimg.cc/phT0NSS6/V9.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
         groupTitle = "VTV Quốc Gia",
-        backupUrls = listOf("https://vmttv.dpdns.org/tv360/?id=vtv9")
+        backupUrls = listOf("https://dethich.pw/vtv9/index.m3u8")
     ),
     TvChannelItem(
         id = "antv_hd",
@@ -417,32 +385,35 @@ private val DEFAULT_TV_CHANNELS = listOf(
         groupTitle = "VTV Quốc Gia"
     ),
     TvChannelItem(
-        id = "hanoi1_hd_prime",
+        id = "hanoi1_hd",
         name = "Hà Nội 1 HD",
         logoUrl = "https://i.postimg.cc/hvL15x02/Hanoi-TV1.png",
-        streamUrl = "https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8",
-        groupTitle = "Đài Tỉnh Thành"
+        streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/D8F673B9DBBAECC4D440A0B4/index.m3u8",
+        groupTitle = "Đài Tỉnh Thành",
+        backupUrls = listOf("https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8")
     ),
     TvChannelItem(
-        id = "hanoi2_hd_prime",
-        name = "Hà Nội 2 HD",
-        logoUrl = "https://i.postimg.cc/Nft4rJgS/Hanoi-TV2.png",
-        streamUrl = "https://liveh34.vtvprime.vn/hls/HANOI2/index.m3u8",
-        groupTitle = "Đài Tỉnh Thành"
-    ),
-    TvChannelItem(
-        id = "dongthap_hd_prime",
-        name = "Đồng Tháp TV",
+        id = "dongthap_1_hd",
+        name = "Đồng Tháp 1 HD",
         logoUrl = "https://i.imgur.com/vZYlGIW.png",
-        streamUrl = "https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8",
+        streamUrl = "https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8",
+        groupTitle = "Đài Tỉnh Thành",
+        backupUrls = listOf("https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8")
+    ),
+    TvChannelItem(
+        id = "danang_1_hd",
+        name = "Đà Nẵng 1 HD",
+        logoUrl = "https://i.imgur.com/D1nW8xK.png",
+        streamUrl = "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8",
         groupTitle = "Đài Tỉnh Thành"
     ),
     TvChannelItem(
         id = "cantho_tv_cdn",
-        name = "Cần Thơ TV",
+        name = "Cần Thơ HD",
         logoUrl = "https://i.imgur.com/qWWpYRR.png",
         streamUrl = "https://live.canthotv.vn/live/tv/chunklist.m3u8",
-        groupTitle = "Đài Tỉnh Thành"
+        groupTitle = "Đài Tỉnh Thành",
+        backupUrls = listOf("https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8")
     ),
     TvChannelItem(
         id = "angiang_sd_fpt",
@@ -450,15 +421,87 @@ private val DEFAULT_TV_CHANNELS = listOf(
         logoUrl = "https://i.imgur.com/vZYlGIW.png",
         streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8",
         groupTitle = "Đài Tỉnh Thành"
-    ),
-    TvChannelItem(
-        id = "dongnai1_sd_fpt",
-        name = "Đồng Nai 1",
-        logoUrl = "https://i.imgur.com/vZYlGIW.png",
-        streamUrl = "https://1011154949.vnns.net/CDN-FPT02/DONGNAI1-SD-720p/playlist.m3u8",
-        groupTitle = "Đài Tỉnh Thành"
     )
 )
+
+private const val LAUNCHER_CLEAN_M3U_URL =
+    "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"
+private const val LAUNCHER_M3U_PREF = "duytv_launcher_m3u_cache"
+
+private fun parseCleanM3uChannels(rawM3u: String): List<TvChannelItem> {
+    val primaryMap = linkedMapOf<String, TvChannelItem>()
+    val backupsMap = linkedMapOf<String, MutableList<String>>()
+    val lines = rawM3u.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    var pendingMeta: String? = null
+    for (line in lines) {
+        if (line.startsWith("#EXTINF", ignoreCase = true)) {
+            pendingMeta = line
+        } else if (!line.startsWith("#") && pendingMeta != null) {
+            val meta = pendingMeta
+            pendingMeta = null
+            val rawId = Regex("""tvg-id="([^"]+)"""").find(meta)?.groupValues?.getOrNull(1).orEmpty()
+            val name = Regex("""tvg-name="([^"]+)"""").find(meta)?.groupValues?.getOrNull(1)
+                ?: meta.substringAfterLast(",", "").trim()
+            val logo = Regex("""tvg-logo="([^"]+)"""").find(meta)?.groupValues?.getOrNull(1).orEmpty()
+            val group = Regex("""group-title="([^"]+)"""").find(meta)?.groupValues?.getOrNull(1) ?: "Truyền Hình"
+            if (name.isBlank()) continue
+            val isBackup = rawId.endsWith("_bk") || name.contains("(Dự Phòng)", ignoreCase = true)
+            val baseId = rawId.removeSuffix("_bk").ifBlank { name.lowercase().replace(Regex("[^a-z0-9]+"), "_") }
+            if (isBackup) {
+                backupsMap.getOrPut(baseId) { mutableListOf() }.add(line)
+            } else {
+                val fallbackLogo = DEFAULT_TV_CHANNELS.firstOrNull {
+                    it.id == baseId || it.name.equals(name, ignoreCase = true)
+                }?.logoUrl.orEmpty()
+                primaryMap[baseId] = TvChannelItem(
+                    id = baseId,
+                    name = name,
+                    logoUrl = fallbackLogo.ifBlank { logo },
+                    streamUrl = line,
+                    groupTitle = group
+                )
+            }
+        }
+    }
+    if (primaryMap.isEmpty()) return emptyList()
+    return primaryMap.values.map { ch ->
+        val bks = backupsMap[ch.id].orEmpty()
+        if (bks.isNotEmpty()) ch.copy(backupUrls = bks) else ch
+    }
+}
+
+private fun loadCachedLauncherChannels(context: Context): List<TvChannelItem> {
+    val cached = context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
+        .getString("raw_m3u", null)
+    if (!cached.isNullOrBlank()) {
+        val parsed = parseCleanM3uChannels(cached)
+        if (parsed.isNotEmpty()) return parsed
+    }
+    return DEFAULT_TV_CHANNELS
+}
+
+private fun fetchAndCacheLauncherChannels(context: Context): List<TvChannelItem>? {
+    return try {
+        val conn = java.net.URL(LAUNCHER_CLEAN_M3U_URL).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 5000
+        conn.readTimeout = 5000
+        conn.setRequestProperty("User-Agent", "DuyTV-Launcher/2.8.0")
+        if (conn.responseCode in 200..299) {
+            val raw = conn.inputStream.bufferedReader().use { it.readText() }
+            val parsed = parseCleanM3uChannels(raw)
+            if (parsed.isNotEmpty()) {
+                context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("raw_m3u", raw)
+                    .apply()
+                return parsed
+            }
+        }
+        null
+    } catch (_: Exception) {
+        null
+    }
+}
 
 /**
  * Tách riêng Header Đồng hồ & Lịch Âm Dương để chỉ recompose 1 lần mỗi phút,
@@ -576,12 +619,13 @@ fun HomeScreen() {
     val wallpapers = remember { listOf(R.drawable.wallpaper_default, R.drawable.wallpaper_alt) }
     var currentWallpaperIndex by remember { mutableIntStateOf(0) }
 
-    // Apps & Sports state
+    // Apps & Sports & Live TV state
+    var tvChannels by remember { mutableStateOf(loadCachedLauncherChannels(context)) }
     var apps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
     var matches by remember { mutableStateOf<List<LauncherMatchItem>>(emptyList()) }
     var isSyncingMatches by remember { mutableStateOf(false) }
 
-    var focusedChannel by remember { mutableStateOf<TvChannelItem?>(DEFAULT_TV_CHANNELS.first()) }
+    var focusedChannel by remember { mutableStateOf<TvChannelItem?>(tvChannels.firstOrNull()) }
     var focusedMatch by remember { mutableStateOf<LauncherMatchItem?>(null) }
     var focusedApp by remember { mutableStateOf<AppItem?>(null) }
     var focusedRowType by remember { mutableStateOf(FocusedRowType.CHANNEL) }
@@ -643,15 +687,15 @@ fun HomeScreen() {
             delay(1050L)
             val chNum = numberInputBuffer.toIntOrNull()
             numberInputBuffer = ""
-            if (chNum != null && chNum in 1..DEFAULT_TV_CHANNELS.size) {
-                val targetCh = DEFAULT_TV_CHANNELS[chNum - 1]
+            if (chNum != null && chNum in 1..tvChannels.size) {
+                val targetCh = tvChannels[chNum - 1]
                 lastWatchedId = targetCh.id
                 lastWatchedName = targetCh.name
                 launchTvChannel(context, targetCh)
             } else if (chNum != null) {
                 Toast.makeText(
                     context,
-                    "Chỉ hỗ trợ kênh số 1 đến ${DEFAULT_TV_CHANNELS.size}",
+                    "Chỉ hỗ trợ kênh số 1 đến ${tvChannels.size}",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -691,6 +735,15 @@ fun HomeScreen() {
             } else if (showToast) {
                 Toast.makeText(context, "⚽ Đang dùng lịch bóng đá đã lưu (${matches.size} trận)", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    // Tự động đồng bộ danh sách kênh TV sạch từ GitHub khi Launcher khởi động
+    LaunchedEffect(Unit) {
+        val synced = withContext(Dispatchers.IO) { fetchAndCacheLauncherChannels(context) }
+        if (!synced.isNullOrEmpty()) {
+            tvChannels = synced
+            if (focusedChannel == null) focusedChannel = synced.firstOrNull()
         }
     }
 
@@ -1008,7 +1061,7 @@ fun HomeScreen() {
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.weight(1f)
                     ) {
-                        itemsIndexed(DEFAULT_TV_CHANNELS, key = { _, item -> item.id }) { index, ch ->
+                        itemsIndexed(tvChannels, key = { _, item -> item.id }) { index, ch ->
                             TvChannelCard(
                                 channel = ch,
                                 channelNumber = index + 1,
@@ -1247,7 +1300,7 @@ fun HomeScreen() {
         // === HIỂN THỊ OSD KHI BẤM PHÍM SỐ 1-9 TRÊN REMOTE SHARP ===
         if (numberInputBuffer.isNotEmpty()) {
             val previewNum = numberInputBuffer.toIntOrNull() ?: 0
-            val previewCh = DEFAULT_TV_CHANNELS.getOrNull(previewNum - 1)
+            val previewCh = tvChannels.getOrNull(previewNum - 1)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1267,7 +1320,7 @@ fun HomeScreen() {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = previewCh?.let { "Đang mở: ${it.name}" }
-                            ?: "Chọn từ kênh 1 đến ${DEFAULT_TV_CHANNELS.size}",
+                            ?: "Chọn từ kênh 1 đến ${tvChannels.size}",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold

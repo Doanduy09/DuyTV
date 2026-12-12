@@ -1,7 +1,7 @@
 {
-  "versionCode": 121,
-  "versionName": "2.7.3",
-  "sha256": "C883CA2D5371C177ED9A3B56B12A10C6FFC43CFACCE6E9F9DAE82462C7837C45",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.7.3-build-121/DuyTV-Full-Latest.apk",
-  "releaseNotes": "v2.7.3 (Build #121): Vá bộ bóc tách luồng VSMov JS động, cập nhật domain CoBePhim (cobephim.rest) & YTS 4K (movies-api.accel.li), thay luồng sống cho Tây Ninh/Huế/An Giang TV, gỡ nguồn paste/thapcam đã chết và chống xung đột bot CI."
+  "versionCode": 122,
+  "versionName": "2.8.0",
+  "sha256": "PENDING_CI_BUILD",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.0-build-122/DuyTV-Full-Latest.apk",
+  "releaseNotes": "v2.8.0 (Build #122): Cứu phim 0 tập (Cross-Source Title Rescue), làm mới luồng/phụ đề khi Tiếp tục xem, nút Đổi Server & Vietsub/Thuyết Minh trong Player, cỡ chữ phụ đề 3 mức, EPG kế tiếp, badge Có Tập Mới, tự phát kênh TV khi mở app, Web Hub 2.0 (/api/status + /api/backup + Remote TV 2 chiều) và đồng bộ M3U sạch cho Launcher."
 }

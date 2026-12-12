@@ -303,6 +303,16 @@ fun HomeScreen(
         RemoteConfigManager.loadLocalCustomSources(context)
         watchHistory = WatchHistoryManager.getHistory(context)
         favoriteMoviesList = AppCacheManager.favoriteMovies
+        if (AppCacheManager.getPreferredAutoPlayLastChannel(context) && selectedCategory.id == "all") {
+            val lastChName = AppCacheManager.lastWatchedChannelName
+            val lastCh = AppCacheManager.activeChannels.firstOrNull {
+                it.name.equals(lastChName, ignoreCase = true)
+            } ?: AppCacheManager.activeChannels.firstOrNull()
+            if (lastCh != null) {
+                val allUrls = lastCh.allStreamUrls()
+                onPlayLiveStream(lastCh.name, allUrls.firstOrNull() ?: lastCh.streamUrl, lastCh.logoUrl, allUrls.drop(1))
+            }
+        }
         checkAndPromptGitHubUpdate(isManual = false)
         scope.launch {
             RemoteConfigManager.fetchRemoteConfig()
@@ -952,7 +962,29 @@ fun HomeScreen(
                                                     .align(Alignment.BottomStart)
                                                     .fillMaxWidth()
                                             ) {
+                                                val matchedLatest = (latestMovies + seriesMovies + animeMovies)
+                                                    .firstOrNull { it.slug == item.slug }
+                                                val hasNewEp = WatchHistoryManager.hasNewerEpisode(
+                                                    item.episodeName,
+                                                    matchedLatest?.qualityTag
+                                                )
                                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                                    if (hasNewEp) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .padding(bottom = 4.dp)
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(AccentRed)
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "🔥 CÓ TẬP MỚI (${matchedLatest?.qualityTag})",
+                                                                color = Color.White,
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Black
+                                                            )
+                                                        }
+                                                    }
                                                     Text(
                                                         text = item.movieTitle,
                                                         color = TextWhite,
@@ -2520,6 +2552,51 @@ fun SourceSettingsDialog(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    var autoPlayLastTv by remember { mutableStateOf(AppCacheManager.getPreferredAutoPlayLastChannel(context)) }
+                    val elderInter = remember { MutableInteractionSource() }
+                    val elderFoc by elderInter.collectIsFocusedAsState()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (elderFoc) AccentRed else if (autoPlayLastTv) Color(0xFF0D3B2E) else Color(0xFF0F1118))
+                            .border(1.5.dp, if (elderFoc) Color.White else if (autoPlayLastTv) Color(0xFF00E676) else Color(0xFF2D3748), RoundedCornerShape(10.dp))
+                            .clickable(interactionSource = elderInter, indication = null) {
+                                autoPlayLastTv = !autoPlayLastTv
+                                AppCacheManager.savePreferredAutoPlayLastChannel(context, autoPlayLastTv)
+                                Toast.makeText(
+                                    context,
+                                    if (autoPlayLastTv) "✅ Đã bật: Tự mở kênh TV cuối cùng khi khởi động app" else "Đã tắt tự mở kênh TV khi khởi động",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "📺 TỰ MỞ KÊNH TV GẦN NHẤT KHI BẬT APP",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Tiện cho người lớn tuổi: mở DuyTV lên là vào thẳng đài đang coi lần trước",
+                                color = TextDim,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = if (autoPlayLastTv) "ĐANG BẬT" else "TẮT",
+                            color = if (autoPlayLastTv) Color(0xFF00E676) else TextDim,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(18.dp))

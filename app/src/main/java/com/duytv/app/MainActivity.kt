@@ -71,6 +71,43 @@ class MainActivity : ComponentActivity() {
             private set
 
         @Volatile
+        var activePlaybackTitle: String = ""
+        @Volatile
+        var activePlaybackEpisode: String = ""
+        @Volatile
+        var activePlaybackIsLive: Boolean = false
+        @Volatile
+        var activePlaybackServer: String = ""
+        @Volatile
+        var activePlaybackServers: List<String> = emptyList()
+        @Volatile
+        var activePlaybackPositionMs: Long = 0L
+        @Volatile
+        var activePlaybackDurationMs: Long = 0L
+        @Volatile
+        var activeScreenName: String = "home"
+
+        fun updatePlaybackSnapshot(
+            playing: Boolean,
+            title: String = "",
+            episode: String = "",
+            isLive: Boolean = false,
+            server: String = "",
+            servers: List<String> = emptyList(),
+            positionMs: Long = 0L,
+            durationMs: Long = 0L
+        ) {
+            isVideoActivelyPlaying = playing
+            activePlaybackTitle = title
+            activePlaybackEpisode = episode
+            activePlaybackIsLive = isLive
+            activePlaybackServer = server
+            activePlaybackServers = servers
+            activePlaybackPositionMs = positionMs
+            activePlaybackDurationMs = durationMs
+        }
+
+        @Volatile
         var isActivityInForeground: Boolean = false
             private set
 
@@ -494,6 +531,16 @@ class MainActivity : ComponentActivity() {
             val appContext = applicationContext
             DuyTvTheme {
                 var currentScreen by remember { mutableStateOf<AppScreen>(pendingScreenFromIntent ?: AppScreen.Home) }
+                LaunchedEffect(currentScreen) {
+                    activeScreenName = when (currentScreen) {
+                        is AppScreen.Home -> "home"
+                        is AppScreen.CategoryHome -> "category"
+                        is AppScreen.Search, is AppScreen.SearchQuery -> "search"
+                        is AppScreen.Detail -> "detail"
+                        is AppScreen.Player -> "player"
+                        is AppScreen.PhotoViewer -> "photo"
+                    }
+                }
                 val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 var homeSelectedCategoryId by remember { mutableStateOf("all") }
                 val rootScope = rememberCoroutineScope()
