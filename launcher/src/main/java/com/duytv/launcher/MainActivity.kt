@@ -1,6 +1,13 @@
 package com.duytv.launcher
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
@@ -13,6 +20,9 @@ import androidx.compose.ui.graphics.Color
 import com.duytv.launcher.ui.HomeScreen
 
 class MainActivity : ComponentActivity() {
+
+    private var screenOnReceiver: BroadcastReceiver? = null
+    private val wakeHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +60,42 @@ class MainActivity : ComponentActivity() {
                 HomeScreen()
             }
         }
+
+        // Chống Sharp TV (AQUOS) tự nhảy về HDMI2 (màn hình QR loa Bose ARC) khi bật TV từ standby
+        val isSharpTv = Build.MANUFACTURER.contains("SHARP", ignoreCase = true) ||
+            Build.BRAND.contains("SHARP", ignoreCase = true) ||
+            Build.MODEL.contains("AQUOS", ignoreCase = true)
+        if (isSharpTv) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action != Intent.ACTION_SCREEN_ON) return
+                    val bringHome = Runnable {
+                        if (!hasWindowFocus()) {
+                            try {
+                                val homeIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                }
+                                startActivity(homeIntent)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    wakeHandler.removeCallbacksAndMessages(null)
+                    wakeHandler.postDelayed(bringHome, 1500L)
+                    wakeHandler.postDelayed(bringHome, 3200L)
+                }
+            }
+            screenOnReceiver = receiver
+            registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+        }
+    }
+
+    override fun onDestroy() {
+        wakeHandler.removeCallbacksAndMessages(null)
+        screenOnReceiver?.let {
+            try { unregisterReceiver(it) } catch (_: Exception) {}
+        }
+        screenOnReceiver = null
+        super.onDestroy()
     }
 
     private fun isVoiceOrAssistKey(keyCode: Int): Boolean {
