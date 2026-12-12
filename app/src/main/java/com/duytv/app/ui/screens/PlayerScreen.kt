@@ -228,6 +228,7 @@ private fun PlayerScreenContent(
     var seekDeltaText by remember { mutableStateOf("") }
     var seekJob by remember { mutableStateOf<Job?>(null) }
     var lastSeekTimestamp by remember { mutableLongStateOf(0L) }
+    var activeSubtitleData by remember(subtitleUrl) { mutableStateOf(subtitleUrl) }
     var seekConsecutiveCount by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember {
         mutableFloatStateOf(if (isLive) 1.0f else AppCacheManager.getPreferredPlaybackSpeed(context))
@@ -243,6 +244,10 @@ private fun PlayerScreenContent(
     var availableEpisodes by remember(episodes) {
         mutableStateOf(MovieRepository.mergeAndGroupEpisodes(episodes))
     }
+    var availableServerGroups by remember(slug) {
+        mutableStateOf<List<com.duytv.app.data.ServerGroupDto>>(emptyList())
+    }
+    var selectedServerIndex by remember(slug) { mutableIntStateOf(0) }
     val currentEpisodeIndex by remember {
         derivedStateOf {
             val normCurrent = MovieRepository.normalizeEpisodeKey(currentEpisodeName)
@@ -254,15 +259,34 @@ private fun PlayerScreenContent(
         }
     }
 
-    // Nếu người dùng bấm "Tiếp tục xem" từ màn hình chính (chưa truyền sẵn danh sách tập),
-    // tự động tải ngầm danh sách tập để khi hết tập hiện tại sẽ tự nhảy qua tập tiếp theo!
+    // Nếu người dùng bấm "Tiếp tục xem" từ màn hình chính (chưa truyền sẵn danh sách tập/server hoặc URL đã hết hạn ?expires=),
+    // tự động tải ngầm danh sách tập + server (Vietsub/Thuyết Minh) + phụ đề và làm mới token nếu sắp/đã hết hạn!
     LaunchedEffect(slug, isLive) {
-        if (!isLive && availableEpisodes.isEmpty() && repository != null) {
+        if (!isLive && repository != null) {
             try {
-                val detail = repository.getMovieDetail(slug)
-                val serverEps = detail?.episodes?.firstOrNull()?.serverData ?: emptyList()
-                if (serverEps.isNotEmpty()) {
-                    availableEpisodes = MovieRepository.mergeAndGroupEpisodes(serverEps, detail?.episodes.orEmpty())
+                val detail = AppCacheManager.getCachedMovieDetail(slug)?.takeIf { it.episodes.orEmpty().isNotEmpty() }
+                    ?: repository.getMovieDetail(slug)
+                val groups = detail?.episodes.orEmpty().filter { it.serverData.isNotEmpty() }
+                if (groups.isNotEmpty()) {
+                    availableServerGroups = groups
+                    val matchedServerIdx = groups.indexOfFirst { grp ->
+                        grp.serverData.any { ep ->
+                            ep.linkM3u8 == currentStreamUrl || ep.backupStreams.contains(currentStreamUrl)
+                        }
+                    }.takeIf { it >= 0 } ?: 0
+                    selectedServerIndex = matchedServerIdx
+                    if (availableEpisodes.isEmpty()) {
+                        availableEpisodes = MovieRepository.mergeAndGroupEpisodes(groups[matchedServerIdx].serverData, groups)
+                    }
+                }
+                if (activeSubtitleData.isNullOrBlank() && detail?.movie != null) {
+                    val imdb = repository.resolveImdbIdByTitle(detail.movie.originName, detail.movie.name, detail.movie.year)
+                    if (!imdb.isNullOrBlank()) {
+                        val sub = repository.getVietnameseSubtitle(imdb)
+                        if (!sub.isNullOrBlank()) {
+                            activeSubtitleData = sub
+                        }
+                    }
                 }
             } catch (_: Exception) {}
         }
@@ -373,7 +397,7 @@ private fun PlayerScreenContent(
     var autoSkipIntroEnabled by remember { mutableStateOf(AppCacheManager.getPreferredAutoSkipIntro(context)) }
     var isHlsAdBlockEnabled by remember { mutableStateOf(com.duytv.app.util.HlsAdBlockEngine.isEnabled) }
     var adsBlockedSessionCount by remember { mutableIntStateOf(com.duytv.app.util.HlsAdBlockEngine.totalAdsBlocked.get()) }
-    var activeSubtitleData by remember(subtitleUrl) { mutableStateOf(subtitleUrl) }
+    var subtitleSizeSp by remember { mutableFloatStateOf(AppCacheManager.getPreferredSubtitleSizeSp(context)) }
     var showQuickActionSheet by remember { mutableStateOf(false) }
     var quickActionTab by remember { mutableIntStateOf(0) }
     var stallTimerJob by remember { mutableStateOf<Job?>(null) }
@@ -390,11 +414,23 @@ private fun PlayerScreenContent(
         }
     }
 
-    LaunchedEffect(currentTitle) {
+    LaunchedEffect(currentTitle, currentEpisodeName, isLive, selectedServerIndex, availableServerGroups) {
         isCurrentChannelFav = AppCacheManager.isFavoriteChannel(currentTitle)
         if (isLive) {
             AppCacheManager.saveLastWatchedChannel(context, currentTitle)
         }
+        val activeSrv = availableServerGroups.getOrNull(selectedServerIndex)?.serverName ?: ""
+        val srvNames = availableServerGroups.map { it.serverName }
+        MainActivity.updatePlaybackSnapshot(
+            playing = isPlaying,
+            title = currentTitle,
+            episode = currentEpisodeName,
+            isLive = isLive,
+            server = activeSrv,
+            servers = srvNames,
+            positionMs = currentPosMs,
+            durationMs = totalDurationMs
+        )
     }
 
     // Bộ đếm ngược Hẹn Giờ Tự Động Tắt (Sleep Timer)
@@ -695,14 +731,62 @@ private fun PlayerScreenContent(
         showControls = false
         val totalSources = getActiveLiveUrls().size.coerceAtLeast(1)
         val currentShow = com.duytv.app.data.EpgManager.getCurrentProgram(channel.name)
+        val nextShow = com.duytv.app.data.EpgManager.getNextProgram(channel.name)
         channelOsdName = "${index + 1}. ${channel.name}"
-        channelOsdSub = "🕒 Đang phát: $currentShow • Kênh ${index + 1}/$total • Nguồn ${sourceIdx + 1}/$totalSources"
+        channelOsdSub = "🕒 Đang phát: $currentShow  •  Tiếp: $nextShow (${index + 1}/$total)"
         channelOsdLogo = channel.logoUrl
         channelOsdVisible = true
         channelOsdJob?.cancel()
         channelOsdJob = scope.launch {
             delay(3500)
             channelOsdVisible = false
+        }
+    }
+
+    fun switchVodServer(targetServerIdx: Int) {
+        if (isLive || availableServerGroups.isEmpty()) return
+        val safeIdx = targetServerIdx.coerceIn(availableServerGroups.indices)
+        val grp = availableServerGroups[safeIdx]
+        val normCurrent = MovieRepository.normalizeEpisodeKey(currentEpisodeName)
+        val targetEp = grp.serverData.firstOrNull {
+            MovieRepository.normalizeEpisodeKey(it.name) == normCurrent
+        } ?: grp.serverData.firstOrNull() ?: return
+        val savedPos = maxOf(0L, currentPosMs)
+        scope.launch {
+            val cands = buildList {
+                targetEp.linkM3u8?.let { add(it) }
+                if (targetEp.slug.startsWith("cobe_ep_") || targetEp.slug.startsWith("vsmov_vid_")) add(targetEp.slug)
+                addAll(targetEp.backupStreams)
+            }.filter { it.isNotBlank() }.distinct()
+            var resolvedUrl = ""
+            for (c in cands) {
+                val r = repository?.resolveAnyVodCandidate(c)
+                if (!r.isNullOrBlank()) {
+                    resolvedUrl = r
+                    break
+                }
+            }
+            if (resolvedUrl.isNotBlank()) {
+                selectedServerIndex = safeIdx
+                availableEpisodes = MovieRepository.mergeAndGroupEpisodes(grp.serverData, availableServerGroups)
+                currentEpisodeName = targetEp.name
+                currentStreamUrl = resolvedUrl
+                activeVodBackupUrls = targetEp.backupStreams
+                val newMedia = buildStreamMediaSource(
+                    context = context,
+                    url = resolvedUrl,
+                    isLive = false,
+                    subtitleUrl = activeSubtitleData ?: subtitleUrl
+                )
+                exoPlayer?.stop()
+                exoPlayer?.setMediaSource(newMedia)
+                exoPlayer?.prepare()
+                if (savedPos > 1000L) exoPlayer?.seekTo(savedPos)
+                exoPlayer?.play()
+                aspectBadgeText = "🔄 ${grp.serverName}"
+                delay(2500)
+                if (aspectBadgeText?.startsWith("🔄") == true) aspectBadgeText = null
+            }
         }
     }
 
@@ -1752,8 +1836,37 @@ private fun PlayerScreenContent(
                         }
                     }
                     VoiceCommand.SwitchAudioTrack -> {
-                        cycleAudioBoost()
-                        speakAndReport("Khuếch đại âm lượng: $audioBoostPercent%", "Dạ, đã đổi mức khuếch đại âm lượng $audioBoostPercent phần trăm")
+                        if (!isLive && availableServerGroups.size > 1) {
+                            val nextIdx = (selectedServerIndex + 1) % availableServerGroups.size
+                            val srvName = availableServerGroups[nextIdx].serverName
+                            speakAndReport("Đổi server: $srvName", "Dạ, đang chuyển sang $srvName")
+                            switchVodServer(nextIdx)
+                        } else {
+                            cycleAudioBoost()
+                            speakAndReport("Khuếch đại âm lượng: $audioBoostPercent%", "Dạ, đã đổi mức khuếch đại âm lượng $audioBoostPercent phần trăm")
+                        }
+                    }
+                    is VoiceCommand.SwitchDubbingMode -> {
+                        if (!isLive && availableServerGroups.isNotEmpty()) {
+                            val wantDub = cmd.preferDub == true
+                            val targetIdx = availableServerGroups.indexOfFirst { grp ->
+                                val low = grp.serverName.lowercase()
+                                if (wantDub) low.contains("thuyết minh") || low.contains("lồng tiếng")
+                                else low.contains("vietsub") || low.contains("phụ đề")
+                            }
+                            if (targetIdx >= 0) {
+                                val srvName = availableServerGroups[targetIdx].serverName
+                                speakAndReport("Chuyển $srvName", "Dạ, đang chuyển sang $srvName")
+                                switchVodServer(targetIdx)
+                            } else {
+                                speakAndReport("Phim chỉ có 1 bản", "Dạ, phim này hiện chưa có bản ${if (wantDub) "thuyết minh" else "vietsub"} riêng ạ")
+                            }
+                        } else {
+                            speakAndReport("Chỉ dùng khi xem phim", "Dạ, lệnh này chỉ dùng khi xem phim ạ")
+                        }
+                    }
+                    VoiceCommand.ContinueWatching -> {
+                        speakAndReport("Đang phát phim", "Dạ, anh đang xem phim rồi ạ")
                     }
                     is VoiceCommand.SetSleepTimer -> {
                         sleepTimerMinutes = cmd.minutes
@@ -2564,6 +2677,7 @@ private fun PlayerScreenContent(
                 pv.player = exoPlayer
                 pv.resizeMode = currentAspectMode.mode
                 pv.subtitleView?.let { subView ->
+                    subView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, subtitleSizeSp)
                     if (currentAspectMode == VideoAspectMode.ZOOM) {
                         subView.setBottomPaddingFraction(0.12f)
                     } else {
@@ -2811,6 +2925,14 @@ private fun PlayerScreenContent(
                 bufferAheadSec = ((exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L) / 1000L).toInt(),
                 droppedFrames = exoPlayer.videoDecoderCounters?.droppedBufferCount ?: 0,
                 canEnterPip = !com.duytv.app.util.HardwareOptimizer.isTvDevice(context) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O,
+                subtitleSizeSp = subtitleSizeSp,
+                onSelectSubtitleSize = { sz ->
+                    subtitleSizeSp = sz
+                    AppCacheManager.savePreferredSubtitleSizeSp(context, sz)
+                },
+                availableServerGroups = availableServerGroups,
+                selectedServerIndex = selectedServerIndex,
+                onSelectServerGroup = { idx -> switchVodServer(idx) },
                 onEnterPip = { enterPictureInPictureSafe() },
                 onActivateTouchLock = {
                     isTouchLocked = true
@@ -3290,7 +3412,8 @@ private fun PlayerScreenContent(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 QuickSeekPill(text = "⏭ KÊNH TIẾP", onClick = { nextChannel() })
                             }
-                            if (activeChannelTotalSources > 1) {
+
+                        if (activeChannelTotalSources > 1) {
                                 Spacer(modifier = Modifier.width(12.dp))
                                 QuickSeekPill(
                                     text = "🔄 ĐỔI NGUỒN (${currentBackupIndex + 1}/$activeChannelTotalSources)",
@@ -3357,7 +3480,22 @@ private fun PlayerScreenContent(
                                     onClick = { playVodEpisodeAt(currentEpisodeIndex + 1, isAutoAdvance = false) }
                                 )
                             }
-                            if (activeChannelTotalSources > 1) {
+                            if (availableServerGroups.size > 1) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                val nextSrvIdx = (selectedServerIndex + 1) % availableServerGroups.size
+                                val curSrvName = availableServerGroups.getOrNull(selectedServerIndex)?.serverName.orEmpty()
+                                val shortLabel = when {
+                                    curSrvName.contains("Thuyết Minh", ignoreCase = true) || curSrvName.contains("Lồng Tiếng", ignoreCase = true) -> "🎙️ ĐỔI SERVER (${selectedServerIndex + 1}/${availableServerGroups.size})"
+                                    else -> "💬 ĐỔI SERVER (${selectedServerIndex + 1}/${availableServerGroups.size})"
+                                }
+                                QuickSeekPill(
+                                    text = shortLabel,
+                                    highlight = true,
+                                    onClick = { switchVodServer(nextSrvIdx) }
+                                )
+                            }
+
+                        if (activeChannelTotalSources > 1) {
                                 Spacer(modifier = Modifier.width(12.dp))
                                 QuickSeekPill(
                                     text = "🔄 ĐỔI NGUỒN (${currentBackupIndex + 1}/$activeChannelTotalSources)",
@@ -3549,6 +3687,11 @@ private fun PlayerQuickActionSheet(
     bufferAheadSec: Int,
     droppedFrames: Int,
     canEnterPip: Boolean,
+    subtitleSizeSp: Float,
+    onSelectSubtitleSize: (Float) -> Unit,
+    availableServerGroups: List<com.duytv.app.data.ServerGroupDto>,
+    selectedServerIndex: Int,
+    onSelectServerGroup: (Int) -> Unit,
     onEnterPip: () -> Unit,
     onActivateTouchLock: () -> Unit,
     closeFocusRequester: FocusRequester,
@@ -3749,6 +3892,20 @@ private fun PlayerQuickActionSheet(
                                 )
                             }
                         }
+
+                        if (!isLive) {
+                            SettingSectionHeader("💬 CỠ CHỮ PHỤ ĐỀ (CHO TV LỚN / 4K)")
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(18f to "VỪA (18)", 24f to "LỚN (24)", 30f to "RẤT LỚN (30)").forEach { (sz, lbl) ->
+                                    SettingChoicePill(
+                                        title = lbl,
+                                        isSelected = (kotlin.math.abs(subtitleSizeSp - sz) < 1f),
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { onSelectSubtitleSize(sz) }
+                                    )
+                                }
+                            }
+                        }
                     }
                     1 -> {
                         SettingSectionHeader("🔊 KHUẾCH ĐẠI ÂM LƯỢNG DSP (PHẦN CỨNG)")
@@ -3862,6 +4019,18 @@ private fun PlayerQuickActionSheet(
                                 modifier = Modifier.weight(1f),
                                 onClick = { onSetAutoSkipIntro(false) }
                             )
+                        }
+
+                        if (!isLive && availableServerGroups.size > 1) {
+                            SettingSectionHeader("🎙️ CHỌN SERVER / VIETSUB / THUYẾT MINH")
+                            availableServerGroups.forEachIndexed { idx, grp ->
+                                SettingChoicePill(
+                                    title = if (idx == selectedServerIndex) "✅ ${grp.serverName}" else grp.serverName,
+                                    isSelected = (idx == selectedServerIndex),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { onSelectServerGroup(idx) }
+                                )
+                            }
                         }
 
                         if (activeChannelTotalSources > 1) {

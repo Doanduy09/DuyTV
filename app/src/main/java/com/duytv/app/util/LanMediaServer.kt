@@ -225,15 +225,46 @@ object LanMediaServer {
                     serveWebHubHtml(context, output)
                 }
 
-                // Trạng thái hệ thống
+                // Trạng thái hệ thống (đồng bộ 2 chiều cho OpenWrt Hub, Loa R1 & Web Hub)
                 method == "GET" && rawPath == "/api/status" -> {
+                    val srvArr = org.json.JSONArray()
+                    MainActivity.activePlaybackServers.forEach { srvArr.put(it) }
                     val resp = JSONObject()
                         .put("status", "ok")
                         .put("app", "DuyTV")
                         .put("version", BuildConfig.VERSION_NAME)
+                        .put("screen", MainActivity.activeScreenName)
                         .put("playing", MainActivity.isVideoActivelyPlaying)
+                        .put("is_live", MainActivity.activePlaybackIsLive)
+                        .put("title", MainActivity.activePlaybackTitle)
+                        .put("episode", MainActivity.activePlaybackEpisode)
+                        .put("active_server", MainActivity.activePlaybackServer)
+                        .put("available_servers", srvArr)
+                        .put("position_ms", MainActivity.activePlaybackPositionMs)
+                        .put("duration_ms", MainActivity.activePlaybackDurationMs)
                         .toString()
                     sendHttpResponse(output, 200, "application/json; charset=utf-8", resp.toByteArray(Charsets.UTF_8))
+                }
+
+                method == "GET" && rawPath == "/api/backup" -> {
+                    val data = com.duytv.app.data.AppCacheManager.exportSyncBackupJson(context)
+                    sendHttpResponse(output, 200, "application/json; charset=utf-8", data.toByteArray(Charsets.UTF_8))
+                }
+
+                method == "POST" && rawPath == "/api/backup" -> {
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    } else if (boundedJsonLen == null) {
+                        sendPayloadTooLarge(output)
+                    } else {
+                        val bytes = readExactBytes(bis, boundedJsonLen)
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            val count = com.duytv.app.data.AppCacheManager.importSyncBackupJson(context, String(bytes, Charsets.UTF_8))
+                            sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("restored", count))
+                        }
+                    }
                 }
 
                 // Phục vụ video cục bộ đã upload từ điện thoại (hỗ trợ HTTP Range cho ExoPlayer tua mượt)
@@ -977,15 +1008,37 @@ object LanMediaServer {
             <div id="hudStatus" class="status-toast"></div>
         </div>
 
-        <!-- TAB 4: REMOTE WEB -->
+        <!-- TAB 4: REMOTE WEB 2.0 -->
         <div id="tab-remote" class="card tab-content" style="display: none;">
-            <h2>🎮 Bàn Điều Khiển Nhanh</h2>
-            <input type="text" id="commandInput" class="input-box" placeholder="Gõ lệnh giọng nói (ví dụ: mở vtv1, bật chế độ đi ngủ)...">
-            <button class="btn-primary" style="margin-bottom: 10px;" onclick="sendCommand()">🚀 Gửi Lệnh</button>
-            <div style="display: flex; gap: 8px;">
+            <h2>🎮 Điều Khiển, Tìm Phim & Đồng Bộ TV</h2>
+            <div id="tvNowPlaying" style="font-size:12px;color:#00e5ff;margin-bottom:10px;padding:8px;background:#0f172a;border-radius:8px;border:1px solid #1e293b;">Đang đồng bộ trạng thái TV...</div>
+            <div style="display:flex;gap:8px;margin-bottom:10px;">
+                <input type="text" id="searchMovieInput" class="input-box" style="margin-bottom:0;flex:1;" placeholder="Gõ tên phim cần tìm trên TV...">
+                <button class="btn-primary" style="width:auto;padding:0 14px;" onclick="sendSearchOnTv()">🔍 Tìm</button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
+                <button class="btn-primary" style="flex:1;min-width:90px;background:#1e40af;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('mở vtv1')">📺 VTV1</button>
+                <button class="btn-primary" style="flex:1;min-width:90px;background:#1e40af;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('mở vtv3')">📺 VTV3</button>
+                <button class="btn-primary" style="flex:1;min-width:90px;background:#1e40af;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('mở vĩnh long 1')">📺 THVL1</button>
+                <button class="btn-primary" style="flex:1;min-width:90px;background:#1e40af;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('mở htv7')">📺 HTV7</button>
+            </div>
+            <div style="display:flex;gap:6px;margin-bottom:12px;">
+                <button class="btn-primary" style="flex:1;background:#0f766e;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('mở tiếp phim đang xem')">▶️ Coi Tiếp</button>
+                <button class="btn-primary" style="flex:1;background:#0f766e;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('đổi sang thuyết minh')">🎙️ Thuyết Minh</button>
+                <button class="btn-primary" style="flex:1;background:#0f766e;padding:10px 6px;font-size:12px;" onclick="sendDirectCmd('tập tiếp theo')">⏭️ Tập Tiếp</button>
+            </div>
+            <input type="text" id="commandInput" class="input-box" placeholder="Gõ lệnh bất kỳ (ví dụ: tua tới 5 phút, hẹn giờ 30 phút)...">
+            <button class="btn-primary" style="margin-bottom:10px;" onclick="sendCommand()">🚀 Gửi Lệnh</button>
+            <div style="display: flex; gap: 8px; margin-bottom:12px;">
                 <button class="btn-primary" style="background: #334155;" onclick="sendDirectCmd('quay lại')">↩️ Quay Lại</button>
                 <button class="btn-primary" style="background: #334155;" onclick="sendDirectCmd('tăng âm lượng')">🔊 Tăng Vol</button>
                 <button class="btn-primary" style="background: #334155;" onclick="sendDirectCmd('giảm âm lượng')">🔉 Giảm Vol</button>
+            </div>
+            <div class="divider"></div>
+            <div style="display:flex;gap:8px;">
+                <a href="/api/backup" download="duytv-backup.json" class="btn-primary" style="background:#334155;text-decoration:none;font-size:13px;">💾 Tải Sao Lưu</a>
+                <button class="btn-primary" style="background:#334155;font-size:13px;" onclick="document.getElementById('backupFile').click()">📥 Khôi Phục JSON</button>
+                <input type="file" id="backupFile" accept=".json" style="display:none;" onchange="restoreBackup(this)">
             </div>
             <div id="remoteStatus" class="status-toast"></div>
         </div>
@@ -1122,6 +1175,41 @@ object LanMediaServer {
             if (!text) return;
             await sendDirectCmd(text);
         }
+
+        async function sendSearchOnTv() {
+            const q = document.getElementById('searchMovieInput').value.trim();
+            if (!q) return;
+            await sendDirectCmd('tìm phim ' + q);
+        }
+
+        async function restoreBackup(input) {
+            if (!input.files || !input.files[0]) return;
+            try {
+                const txt = await input.files[0].text();
+                const resp = await fetch('/api/backup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: txt
+                });
+                const j = await resp.json();
+                showToast('remoteStatus', resp.ok ? ('✅ Đã khôi phục ' + (j.restored || 0) + ' mục!') : '❌ Lỗi khôi phục');
+            } catch (e) { showToast('remoteStatus', '❌ File JSON không hợp lệ'); }
+        }
+
+        async function refreshTvStatus() {
+            try {
+                const r = await fetch('/api/status');
+                const j = await r.json();
+                const el = document.getElementById('tvNowPlaying');
+                if (el) {
+                    el.innerText = j.playing && j.title
+                        ? ('📺 Đang phát: ' + j.title + (j.episode ? (' (' + j.episode + ')') : '') + (j.active_server ? (' • ' + j.active_server) : ''))
+                        : ('📺 Đang ở màn hình: ' + (j.screen || 'home'));
+                }
+            } catch {}
+        }
+        refreshTvStatus();
+        setInterval(refreshTvStatus, 5000);
 
         async function sendDirectCmd(cmd) {
             try {

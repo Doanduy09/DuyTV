@@ -39,6 +39,8 @@ sealed class VoiceCommand {
     object EnterPip : VoiceCommand()
     object CycleCinematicFilter : VoiceCommand()
     object ShowDiagnostics : VoiceCommand()
+    object ContinueWatching : VoiceCommand()
+    data class SwitchDubbingMode(val preferDub: Boolean? = null) : VoiceCommand()
 
     // 🌐 Lệnh điều khiển toàn năng hệ thống TV & Mở mọi ứng dụng
     data class OpenApp(val target: String) : VoiceCommand()
@@ -402,6 +404,24 @@ object VoiceCommandParser {
                 core = core.removePrefix(salutation).trim()
                 break
             }
+        }
+
+        // 0.05 Mở tiếp phim đang coi dở từ Lịch sử xem & chuyển bản Thuyết Minh / Vietsub
+        if (core.matches(Regex("^(?:mở|xem|coi|phát)?\\s*(?:tiếp|lại)?\\s*(?:bộ\\s*)?phim\\s*(?:đang\\s*(?:xem|coi)|hôm\\s*qua|hôm\\s*trước|vừa\\s*rồi|dở)(?:\\s*(?:đi|nhé|nha|giúp anh|cho anh))?$")) ||
+            core == "mở tiếp phim" || core == "xem tiếp phim" || core == "coi tiếp phim"
+        ) {
+            return VoiceCommand.ContinueWatching
+        }
+        if (core.contains("chế độ thuyết minh") || core.contains("sang thuyết minh") || core.contains("qua thuyết minh") ||
+            core.contains("sang lồng tiếng") || core.contains("qua lồng tiếng") || core.contains("chuyển sang thuyết minh") ||
+            core.contains("đổi sang thuyết minh") || core.contains("đổi sang lồng tiếng")
+        ) {
+            return VoiceCommand.SwitchDubbingMode(preferDub = true)
+        }
+        if (core.contains("sang vietsub") || core.contains("qua vietsub") || core.contains("sang phụ đề") ||
+            core.contains("đổi sang vietsub") || core.contains("đổi sang phụ đề") || core.contains("chuyển sang vietsub")
+        ) {
+            return VoiceCommand.SwitchDubbingMode(preferDub = false)
         }
 
         // ⚡ 0. ƯU TIÊN TUYỆT ĐỐI: KHỚP KÊNH TRUYỀN HÌNH & NHÀ ĐÀI TỨC THÌ 0ms

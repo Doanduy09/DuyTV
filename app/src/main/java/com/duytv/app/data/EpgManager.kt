@@ -169,6 +169,10 @@ object EpgManager {
         }
     }
 
+    fun getNextProgram(channelName: String, timestampMs: Long = System.currentTimeMillis()): String {
+        return getCurrentProgram(channelName, timestampMs + 60 * 60 * 1000L)
+    }
+
     fun updateDynamicEpg(channelKey: String, programTitle: String) {
         if (channelKey.isNotBlank() && programTitle.isNotBlank()) {
             dynamicEpgCache[channelKey.lowercase().trim()] = programTitle.trim()

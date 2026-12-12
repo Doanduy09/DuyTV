@@ -17,6 +17,7 @@ import com.duytv.app.AppScreen
 import com.duytv.app.data.AppCacheManager
 import com.duytv.app.data.MovieRepository
 import com.duytv.app.data.TvChannel
+import com.duytv.app.data.WatchHistoryManager
 import com.duytv.app.service.DuyVoiceAccessibilityService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -430,6 +431,35 @@ object VoiceIntentHelper {
                 is VoiceCommand.BrowseCategory -> {
                     onNavigateScreen(AppScreen.CategoryHome(cmd.categoryId), "Dạ, đang mở danh mục ${cmd.categoryName}")
                 }
+                VoiceCommand.ContinueWatching -> {
+                    val lastItem = WatchHistoryManager.getHistory(appContext).firstOrNull()
+                    if (lastItem == null) {
+                        speak("Chưa có lịch sử xem", "Dạ anh chưa có bộ phim nào đang xem dở ạ") {
+                            onExternalActionDone()
+                        }
+                    } else {
+                        val target = AppScreen.Player(
+                            slug = lastItem.slug,
+                            movieTitle = lastItem.movieTitle,
+                            episodeName = lastItem.episodeName,
+                            streamUrl = lastItem.streamUrl,
+                            posterUrl = lastItem.posterUrl,
+                            subtitleUrl = null,
+                            initialPositionMs = lastItem.positionMs
+                        )
+                        onNavigateScreen(target, "Dạ, mở tiếp ${lastItem.movieTitle}, ${lastItem.episodeName}")
+                    }
+                }
+                is VoiceCommand.SwitchDubbingMode -> {
+                    val msg = when (cmd.preferDub) {
+                        true -> "Chuyển bản Thuyết Minh"
+                        false -> "Chuyển bản Vietsub"
+                        null -> "Đổi nguồn ngôn ngữ"
+                    }
+                    speak(msg, "Dạ, lệnh chuyển bản phát dùng khi đang xem phim anh nhé") {
+                        onExternalActionDone()
+                    }
+                }
                 VoiceCommand.AskFootballAdvisor -> {
                     voiceManager.reportProcessing("Đang kiểm tra lịch bóng đá hôm nay...")
                     ttsAssistant.speak("Dạ, để em kiểm tra lịch bóng đá hôm nay cho anh")
@@ -501,9 +531,13 @@ object VoiceIntentHelper {
                     }
                 }
                 is VoiceCommand.OpenApp -> {
-                    launchAppByQuery(appContext, cmd.target)
-                    speak("Đang mở: ${cmd.target.uppercase()}", "Dạ, đang mở ứng dụng ${cmd.target}") {
-                        onExternalActionDone()
+                    if (cmd.target.contains("duytv", ignoreCase = true) || cmd.target.contains("duy tv", ignoreCase = true)) {
+                        onNavigateScreen(AppScreen.Home, "Dạ, DuyTV sẵn sàng phục vụ anh Duy")
+                    } else {
+                        launchAppByQuery(appContext, cmd.target)
+                        speak("Đang mở: ${cmd.target.uppercase()}", "Dạ, đang mở ứng dụng ${cmd.target}") {
+                            onExternalActionDone()
+                        }
                     }
                 }
                 is VoiceCommand.YouTubeSearch -> {
