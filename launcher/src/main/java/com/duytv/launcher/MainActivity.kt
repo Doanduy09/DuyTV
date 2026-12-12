@@ -72,16 +72,21 @@ class MainActivity : ComponentActivity() {
                     val bringHome = Runnable {
                         if (!hasWindowFocus()) {
                             try {
-                                val homeIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                                    addCategory(Intent.CATEGORY_HOME)
+                                    addFlags(
+                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                    )
                                 }
                                 startActivity(homeIntent)
                             } catch (_: Exception) {}
                         }
                     }
                     wakeHandler.removeCallbacksAndMessages(null)
-                    wakeHandler.postDelayed(bringHome, 1500L)
-                    wakeHandler.postDelayed(bringHome, 3200L)
+                    wakeHandler.postDelayed(bringHome, 1200L)
+                    wakeHandler.postDelayed(bringHome, 2600L)
+                    wakeHandler.postDelayed(bringHome, 4200L)
                 }
             }
             screenOnReceiver = receiver
