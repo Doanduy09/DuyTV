@@ -131,10 +131,14 @@ jobs:
           previous_tag=$(node -p "const v = require('./config/version.json'); 'v' + v.versionName + '-build-' + v.versionCode")
           gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern DuyTV-Full-Latest.apk --output "$RUNNER_TEMP/previous-duytv.apk"
           fingerprint() {
-            "$signer" verify --print-certs "$1" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | sort
+            "$signer" verify "$1" || return
+            LC_ALL=C keytool -J-Duser.language=en -J-Duser.country=US -printcert -jarfile "$1" |
+              awk '/SHA256:/ {gsub(/:/, "", $NF); print toupper($NF)}' | sort -u
           }
           old_cert=$(fingerprint "$RUNNER_TEMP/previous-duytv.apk")
           new_cert=$(fingerprint release_apk/DuyTV-Full-Latest.apk)
+          echo "SHA-256 chứng chỉ OTA hiện hành: $old_cert"
+          echo "SHA-256 chứng chỉ APK mới: $new_cert"
           if [ -z "$old_cert" ] || [ "$old_cert" != "$new_cert" ]; then
             echo "::error::Chữ ký APK không khớp với bản OTA hiện hành."
             exit 1
