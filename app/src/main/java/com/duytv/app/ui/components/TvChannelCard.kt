@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.duytv.app.data.EpgManager
 import com.duytv.app.data.TvChannel
 import com.duytv.app.ui.theme.AccentRed
 import com.duytv.app.ui.theme.CardBg
@@ -49,8 +50,13 @@ fun TvChannelCard(
             .trim()
             .take(12)
     }
-    val currentShow = remember(channel.name) {
-        com.duytv.app.data.EpgManager.getCurrentProgram(channel.name)
+    val currentShow by produceState(initialValue = EpgManager.UNKNOWN, channel.name) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val title = EpgManager.getCurrentProgram(channel.name, now)
+            value = if (title == EpgManager.UNKNOWN) title else "Dự kiến: $title"
+            kotlinx.coroutines.delay(60_000L - now % 60_000L)
+        }
     }
 
     val bgBrush = if (isHighlighted) {
