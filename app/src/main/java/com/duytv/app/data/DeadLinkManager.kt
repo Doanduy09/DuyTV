@@ -10,16 +10,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Quản lý Link Chết Thông Minh Bền Vững (Persistent Dead Link & Circuit Breaker Manager)
- * - Tự động ghi nhớ link chết vĩnh viễn hoặc cách ly dài hạn qua SharedPreferences.
- * - Khi link gặp lỗi Fatal (403, 404, 410, Malformed) hoặc lỗi liên tiếp 2 lần:
- *   Đánh dấu CHẾT VĨNH VIỄN để các lần sau KHÔNG BAO GIỜ mở lại link đó nữa.
- * - Ghi nhớ đường link phát thành công (Working Stream Memory) để lần sau mở tức thì 0ms.
- */
+/** Tạm tránh nguồn lỗi và ghi nhớ nguồn phát thành công. */
 object DeadLinkManager {
     private const val TAG = "DeadLinkManager"
-    private const val PREFS_DEAD_LINKS = "duytv_dead_links_prefs"
+    private const val PREFS_DEAD_LINKS = "duytv_dead_links_prefs_v2"
     private const val PREFS_WORKING_STREAMS = "duytv_working_streams_prefs"
     private const val KEY_DEAD_SET = "dead_url_hashes_v1"
     private const val KEY_DEAD_UNTIL_PREFIX = "dead_until_"
@@ -56,9 +50,7 @@ object DeadLinkManager {
                     if (key.startsWith(KEY_DEAD_UNTIL_PREFIX) && value is Long) {
                         val urlHash = key.removePrefix(KEY_DEAD_UNTIL_PREFIX)
                         if (value > now) {
-                            // Hạ các bản ghi cũ Long.MAX_VALUE về TTL tối đa 7 ngày để tự phục hồi sau sự cố mạng
-                            val capped = if (value > now + 30L * 24 * 3600 * 1000L) now + 7L * 24 * 3600 * 1000L else value
-                            deadUntilTimestamp[urlHash] = capped
+                            deadUntilTimestamp[urlHash] = value
                         } else {
                             expiredKeys.add(urlHash)
                         }
@@ -91,13 +83,9 @@ object DeadLinkManager {
     }
 
     private fun normalizeKey(rawUrl: String): String {
-        return rawUrl.trim().lowercase()
+        return StreamPolicy.key(rawUrl)
     }
 
-    /**
-     * Kiểm tra xem đường link có phải link chết không
-     * Trả về TRUE nếu link bị đánh dấu chết vĩnh viễn hoặc còn trong thời gian cách ly.
-     */
     fun isDead(url: String): Boolean {
         if (url.isBlank()) return true
         val key = normalizeKey(url)
@@ -106,12 +94,6 @@ object DeadLinkManager {
         return until > now
     }
 
-    /**
-     * Đánh dấu link bị lỗi:
-     * - isFatal = true (403, 404, 410, HLS Malformed) -> Chết vĩnh viễn (Long.MAX_VALUE)
-     * - Thử lần 1 -> Cách ly 24 giờ
-     * - Thử lần 2 trở lên -> Chết vĩnh viễn (Long.MAX_VALUE)
-     */
     fun markStreamFailed(url: String, isFatal: Boolean = false) {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) return
@@ -119,16 +101,11 @@ object DeadLinkManager {
         val currentCount = (failureCounts[key] ?: 0) + 1
         failureCounts[key] = currentCount
 
-        val isLongBan = isFatal || currentCount >= 2
-        val ttlMs = when {
-            isFatal -> 30L * 24 * 3600 * 1000L      // Lỗi cứng 404/410: cách ly 30 ngày (không khóa vĩnh viễn)
-            currentCount >= 2 -> 7L * 24 * 3600 * 1000L // Lỗi lặp lại: cách ly 7 ngày
-            else -> 24L * 3600 * 1000L              // Lỗi lần đầu: cách ly 24 giờ
-        }
+        val ttlMs = StreamPolicy.cooldownMs(currentCount, isFatal)
         val untilTimestamp = System.currentTimeMillis() + ttlMs
 
         deadUntilTimestamp[key] = untilTimestamp
-        Log.w(TAG, "🚫 ĐÁNH DẤU LINK CHẾT [LongBan=$isLongBan, ttlDays=${ttlMs / (24 * 3600 * 1000L)}, count=$currentCount]: $cleanUrl")
+        Log.w(TAG, "Tạm bỏ qua nguồn trong $ttlMs ms, lần $currentCount")
 
         // Lưu bền vững vào Disk SharedPreferences chạy ngầm (Non-blocking IO)
         ioScope.launch {
