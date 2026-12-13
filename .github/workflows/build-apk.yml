@@ -7,10 +7,14 @@ on:
         description: 'Dán đường link file config (hoặc link nguồn mới) vào đây'
         required: false
         default: ''
-      keep_releases:
-        description: 'Số lượng bản Release mới nhất giữ lại trên GitHub (mặc định 1)'
+      release_notes:
+        description: 'Ghi chú phát hành cho phiên bản mới'
         required: false
-        default: '1'
+        type: string
+      keep_releases:
+        description: 'Nhập số bản cần giữ nếu muốn dọn các bản cũ'
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -41,17 +45,25 @@ jobs:
         with:
           node-version: 22
 
-      - name: Đọc thông tin phiên bản từ config/version.json
-        id: version_info
+      - name: Đọc phiên bản APK từ Gradle
+        env:
+          RELEASE_NOTES_INPUT: ${{ inputs.release_notes }}
         run: |
-          node -e "
-            const v = require('./config/version.json');
-            const fs = require('fs');
-            const envFile = process.env.GITHUB_ENV;
-            fs.appendFileSync(envFile, 'APP_VERSION=' + v.versionName + '\n');
-            fs.appendFileSync(envFile, 'APP_BUILD=' + v.versionCode + '\n');
-            fs.appendFileSync(envFile, 'APP_NOTES<<EOF\n' + (v.releaseNotes || 'Bản cập nhật mới nhất') + '\nEOF\n');
-          "
+          node <<'NODE'
+          const fs = require('node:fs');
+          const gradle = fs.readFileSync('app/build.gradle.kts', 'utf8');
+          const version = gradle.match(/^\s*versionName\s*=\s*"([\d.]+)"\s*$/m)?.[1];
+          const build = gradle.match(/^\s*versionCode\s*=\s*(\d+)\s*$/m)?.[1];
+          const ota = require('./config/version.json');
+          if (!version || !build || Number(build) < ota.versionCode) throw Error('Phiên bản Gradle không hợp lệ');
+          const notes = process.env.RELEASE_NOTES_INPUT ||
+            (Number(build) === ota.versionCode ? ota.releaseNotes : '') ||
+            'Bản cập nhật mới nhất';
+          const delimiter = require('node:crypto').randomUUID();
+          fs.appendFileSync(process.env.GITHUB_ENV,
+            'APP_VERSION=' + version + '\nAPP_BUILD=' + build +
+            '\nAPP_NOTES<<' + delimiter + '\n' + notes + '\n' + delimiter + '\n');
+          NODE
 
       - name: Tự động phân tích nguồn từ file .config
         run: |
@@ -87,7 +99,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
             mkdir -p keystore
             echo "$KEYSTORE_BASE64" | base64 -d > keystore/duytv-release.jks
             echo "DUYTV_STORE_FILE=keystore/duytv-release.jks" >> "$GITHUB_ENV"
@@ -110,6 +122,24 @@ jobs:
           echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
           echo "SHA-256 CI APK: $APK_SHA256"
 
+      - name: Kiểm tra chữ ký APK với bản OTA hiện hành
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          previous_tag=$(node -p "const v = require('./config/version.json'); 'v' + v.versionName + '-build-' + v.versionCode")
+          gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern DuyTV-Full-Latest.apk --output "$RUNNER_TEMP/previous-duytv.apk"
+          fingerprint() {
+            "$signer" verify --print-certs "$1" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' | sort
+          }
+          old_cert=$(fingerprint "$RUNNER_TEMP/previous-duytv.apk")
+          new_cert=$(fingerprint release_apk/DuyTV-Full-Latest.apk)
+          if [ -z "$old_cert" ] || [ "$old_cert" != "$new_cert" ]; then
+            echo "::error::Chữ ký APK không khớp với bản OTA hiện hành."
+            exit 1
+          fi
+
       - name: Lưu trữ APK lên GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -130,6 +160,7 @@ jobs:
             - **Cơ chế**: Tự động cập nhật 1 chạm (In-App OTA), Tự động đồng bộ nguồn phim & kênh TV
             - **Thiết bị hỗ trợ**: Tivi Sharp Aquos, Sony, Xiaomi, TCL, Samsung Galaxy Z Fold, Máy tính bảng Android, TV Box.
           files: release_apk/DuyTV-Full-Latest.apk
+          fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -139,6 +170,10 @@ jobs:
             const fs = require('fs');
             const p = './config/version.json';
             const v = JSON.parse(fs.readFileSync(p, 'utf8'));
+            if (Number(process.env.APP_BUILD) < v.versionCode) throw Error('OTA đã có build mới hơn');
+            v.versionCode = Number(process.env.APP_BUILD);
+            v.versionName = process.env.APP_VERSION;
+            v.releaseNotes = process.env.APP_NOTES;
             v.sha256 = process.env.APK_SHA256;
             v.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/v' + v.versionName + '-build-' + v.versionCode + '/DuyTV-Full-Latest.apk';
             fs.writeFileSync(p, JSON.stringify(v, null, 2) + '\n', 'utf8');
@@ -155,9 +190,9 @@ jobs:
           fi
 
       - name: Tự động dọn dẹp các bản Release, Tag & APK cũ trên GitHub
-        if: success()
+        if: success() && github.event_name == 'workflow_dispatch' && inputs.keep_releases != ''
         run: node scripts/clean_old_releases.js
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          KEEP_RELEASES: ${{ github.event.inputs.keep_releases || '1' }}
+          KEEP_RELEASES: ${{ inputs.keep_releases }}
