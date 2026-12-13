@@ -1,7 +1,7 @@
 {
-  "versionCode": 122,
-  "versionName": "2.8.0",
-  "sha256": "92EFCD6B20E5311130AC57809538B91D301B0305A67360EF9FE00BABDDDE11BC",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.0-build-122/DuyTV-Full-Latest.apk",
-  "releaseNotes": "v2.8.0 (Build #122): Cứu phim 0 tập (Cross-Source Title Rescue), làm mới luồng/phụ đề khi Tiếp tục xem, nút Đổi Server & Vietsub/Thuyết Minh trong Player, cỡ chữ phụ đề 3 mức, EPG kế tiếp, badge Có Tập Mới, tự phát kênh TV khi mở app, Web Hub 2.0 (/api/status + /api/backup + Remote TV 2 chiều) và đồng bộ M3U sạch cho Launcher."
+  "versionCode": 123,
+  "versionName": "2.8.1",
+  "sha256": "849B3C24A1E3A18A4BE652A6DAFC1B8412B802BD150C167AB751C8B6672DC4B8",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.1-build-123/DuyTV-Full-Latest.apk",
+  "releaseNotes": "Cải thiện phục hồi khi mạng chập chờn và chuyển nguồn dự phòng. Sửa lịch phát sóng dự kiến và nhận diện tập mới theo mùa phim."
 }
