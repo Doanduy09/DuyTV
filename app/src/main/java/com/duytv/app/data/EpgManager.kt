@@ -1,18 +1,10 @@
 package com.duytv.app.data
 
 import java.util.Calendar
-import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * Quản lý Lịch Phát Sóng Trực Tuyến (Live EPG) Siêu Nhẹ cho DuyTV trên Android TV.
- *
- * Triết lý Karpathy Anti-Bloat:
- * - TUYỆT ĐỐI KHÔNG tải hoặc phân tích file XMLTV 50MB-80MB trên Android TV (tránh tràn RAM Heap và quá tải CPU Cortex-A53).
- * - Sử dụng thuật toán tra cứu thời gian thực O(1) dựa trên múi giờ Việt Nam (GMT+7) và khung giờ phát sóng chuẩn của các nhà đài.
- * - Hỗ trợ nạp ghi đè lịch trình động từ server khi có cập nhật trận cầu tâm điểm.
- */
+/** Lịch dự kiến theo giờ Việt Nam. Tiêu đề cập nhật chỉ áp dụng cho chương trình hiện tại. */
 object EpgManager {
 
     private val dynamicEpgCache = ConcurrentHashMap<String, String>()
@@ -122,56 +114,40 @@ object EpgManager {
         TimeSlot(22, 30, 6, 0, "Phim Truyện Khuya THVL")
     )
 
-    fun getCurrentProgram(channelName: String, timestampMs: Long = System.currentTimeMillis()): String {
-        val cleanName = channelName.trim()
-        val normalized = cleanName.lowercase()
+    const val UNKNOWN = "Chưa có lịch phát sóng"
+    private val channelId = Regex("""(?<![a-z0-9])(vtv|htv|thvl)\s*([0-9]+)""")
 
-        // 1. Kiểm tra cache động trước
-        dynamicEpgCache[normalized]?.let { return it }
-
-        // 2. Tính toán theo khung giờ Việt Nam (GMT+7)
-        val tz = TimeZone.getTimeZone("GMT+7")
-        val calendar = Calendar.getInstance(tz).apply { timeInMillis = timestampMs }
-        val hour = calendar.get(Calendar.HOUR_OF_DAY)
-        val minute = calendar.get(Calendar.MINUTE)
-
-        val schedule = when {
-            normalized.contains("vtv1") -> VTV1_SCHEDULE
-            normalized.contains("vtv3") -> VTV3_SCHEDULE
-            normalized.contains("vtv2") -> VTV2_SCHEDULE
-            normalized.contains("htv7") -> HTV7_SCHEDULE
-            normalized.contains("htv9") -> HTV9_SCHEDULE
-            normalized.contains("thvl") || normalized.contains("vĩnh long") -> THVL_SCHEDULE
-            normalized.contains("k+") || normalized.contains("sport") ||
-                normalized.contains("thể thao") || normalized.contains("football") ||
-                normalized.contains("bongda") || normalized.contains("canal+") ||
-                normalized.contains("tnt") || normalized.contains("sky") -> SPORTS_SCHEDULE
-            normalized.contains("vtv") -> VTV1_SCHEDULE
-            normalized.contains("htv") -> HTV7_SCHEDULE
+    private fun scheduleFor(normalized: String): List<TimeSlot>? {
+        val id = channelId.find(normalized)?.groupValues?.drop(1)?.joinToString("")
+        return when {
+            id == "vtv1" -> VTV1_SCHEDULE
+            id == "vtv3" -> VTV3_SCHEDULE
+            id == "vtv2" -> VTV2_SCHEDULE
+            id == "htv7" -> HTV7_SCHEDULE
+            id == "htv9" -> HTV9_SCHEDULE
+            id == "thvl1" || normalized == "thvl" || normalized == "vĩnh long" -> THVL_SCHEDULE
+            id != null -> null
+            normalized.contains("sport") || normalized.contains("thể thao") ||
+                normalized.contains("football") || normalized.contains("bongda") -> SPORTS_SCHEDULE
             else -> null
         }
-
-        if (schedule != null) {
-            val matched = schedule.firstOrNull { it.matches(hour, minute) }
-            if (matched != null) {
-                return matched.title
-            }
-        }
-
-        // Mặc định thân thiện theo buổi trong ngày
-        return when (hour) {
-            in 6..10 -> "Chào Buổi Sáng & Tin Tức Mới"
-            in 11..13 -> "Chương Trình Trưa & Phim Truyện"
-            in 14..17 -> "Tạp Chí Văn Hóa & Phim Chiều"
-            in 18..21 -> "Chương Trình Giờ Vàng Đỉnh Cao"
-            in 22..23 -> "Phim Truyện Đêm & Ca Nhạc"
-            else -> "Chương Trình Phát Sóng 24/7"
-        }
     }
 
-    fun getNextProgram(channelName: String, timestampMs: Long = System.currentTimeMillis()): String {
-        return getCurrentProgram(channelName, timestampMs + 60 * 60 * 1000L)
+    private fun lookup(channelName: String, timestampMs: Long, next: Boolean): String {
+        val key = channelName.trim().lowercase()
+        dynamicEpgCache[key]?.let { return if (next) UNKNOWN else it }
+        val schedule = scheduleFor(key) ?: return UNKNOWN
+        val clock = Calendar.getInstance(TimeZone.getTimeZone("GMT+7")).apply { timeInMillis = timestampMs }
+        val index = schedule.indexOfFirst { it.matches(clock.get(Calendar.HOUR_OF_DAY), clock.get(Calendar.MINUTE)) }
+        if (index < 0) return UNKNOWN
+        return schedule[if (next) (index + 1) % schedule.size else index].title
     }
+
+    fun getCurrentProgram(channelName: String, timestampMs: Long = System.currentTimeMillis()) =
+        lookup(channelName, timestampMs, next = false)
+
+    fun getNextProgram(channelName: String, timestampMs: Long = System.currentTimeMillis()) =
+        lookup(channelName, timestampMs, next = true)
 
     fun updateDynamicEpg(channelKey: String, programTitle: String) {
         if (channelKey.isNotBlank() && programTitle.isNotBlank()) {

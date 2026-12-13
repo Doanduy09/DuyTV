@@ -88,17 +88,10 @@ object WatchHistoryManager {
         getPrefs(context).edit().putString(KEY_HISTORY, gson.toJson(merged)).apply()
     }
 
-    fun extractEpisodeOrdinal(raw: String?): Int {
-        if (raw.isNullOrBlank()) return 0
-        val m = Regex("""(\d{1,4})""").find(raw.trim()) ?: return 0
-        return m.groupValues[1].toIntOrNull() ?: 0
-    }
+    fun extractEpisodeOrdinal(raw: String?): Int = EpisodeLabel.parse(raw)?.number ?: 0
 
-    fun hasNewerEpisode(watchedEp: String?, latestBadgeOrTag: String?): Boolean {
-        val w = extractEpisodeOrdinal(watchedEp)
-        val l = extractEpisodeOrdinal(latestBadgeOrTag)
-        return w > 0 && l > w
-    }
+    fun hasNewerEpisode(watchedEp: String?, latestBadgeOrTag: String?): Boolean =
+        EpisodeLabel.hasNewer(watchedEp, latestBadgeOrTag)
 
     fun getHistory(context: Context): List<WatchHistoryItem> {
         memoryCache?.let { return it }

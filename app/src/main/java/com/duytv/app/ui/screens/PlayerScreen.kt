@@ -85,6 +85,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
+import com.duytv.app.data.EpgManager
+import com.duytv.app.data.StreamAttempts
+import com.duytv.app.data.StreamPolicy
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -730,10 +734,15 @@ private fun PlayerScreenContent(
     fun showChannelOsd(channel: TvChannel, index: Int, total: Int, sourceIdx: Int = 0) {
         showControls = false
         val totalSources = getActiveLiveUrls().size.coerceAtLeast(1)
-        val currentShow = com.duytv.app.data.EpgManager.getCurrentProgram(channel.name)
-        val nextShow = com.duytv.app.data.EpgManager.getNextProgram(channel.name)
+        val now = System.currentTimeMillis()
+        val currentShow = EpgManager.getCurrentProgram(channel.name, now)
+        val nextShow = EpgManager.getNextProgram(channel.name, now)
         channelOsdName = "${index + 1}. ${channel.name}"
-        channelOsdSub = "🕒 Đang phát: $currentShow  •  Tiếp: $nextShow (${index + 1}/$total)"
+        channelOsdSub = buildString {
+            append(if (currentShow == EpgManager.UNKNOWN) currentShow else "🕒 Dự kiến: $currentShow")
+            if (nextShow != EpgManager.UNKNOWN) append("  •  Tiếp: $nextShow")
+            append(" (${index + 1}/$total)")
+        }
         channelOsdLogo = channel.logoUrl
         channelOsdVisible = true
         channelOsdJob?.cancel()
@@ -884,7 +893,6 @@ private fun PlayerScreenContent(
                             frozenTicks = 0
                             val allUrls = getActiveLiveUrls()
                             if (allUrls.size > 1) {
-                                AppCacheManager.markStreamFailed(currentStreamUrl, isFatal = false)
                                 val backupCandidates = allUrls.filterNot { it == currentStreamUrl || com.duytv.app.data.DeadLinkManager.isDead(it) }
                                 val fastestUrl = if (isLive && backupCandidates.isNotEmpty()) {
                                     com.duytv.app.util.HlsAdBlockEngine.raceFastestHealthyStream(backupCandidates, 1100L)
@@ -1025,6 +1033,7 @@ private fun PlayerScreenContent(
     }
 
     DisposableEffect(exoPlayer) {
+        val attempts = StreamAttempts()
         val listener = object : Player.Listener {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
@@ -1044,7 +1053,6 @@ private fun PlayerScreenContent(
                             delay(if (isLive) 4500L else 5500L) // Chờ 4.5s (Live) / 5.5s (Phim) rồi tự động đổi sang Server dự phòng
                             val allUrls = getActiveLiveUrls()
                             if (allUrls.size > 1) {
-                                if (isLive) AppCacheManager.markStreamFailed(currentStreamUrl)
                                 val backupCandidates = allUrls.filterNot { it == currentStreamUrl }
                                 val fastestUrl = if (isLive) {
                                     com.duytv.app.util.HlsAdBlockEngine.raceFastestHealthyStream(backupCandidates, 1100L)
@@ -1062,6 +1070,7 @@ private fun PlayerScreenContent(
                         }
                     }
                 } else if (playbackState == Player.STATE_READY) {
+                    attempts.reset()
                     decoderRetryCount = 0
                     stallTimerJob?.cancel()
                     errorRetryJob?.cancel()
@@ -1162,17 +1171,23 @@ private fun PlayerScreenContent(
                         return
                     }
                 }
-                val isFatal = error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ||
-                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
-                    error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
-                AppCacheManager.markStreamFailed(currentStreamUrl, isFatal = isFatal)
+                stallTimerJob?.cancel()
+                attempts.failed(currentChannelIndex, currentEpisodeName, currentStreamUrl)
+                val status = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                if (StreamPolicy.isMissing(status) || error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) {
+                    AppCacheManager.markStreamFailed(currentStreamUrl, isFatal = true)
+                } else if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                ) {
+                    AppCacheManager.markStreamFailed(currentStreamUrl)
+                }
 
                 val allUrls = getActiveLiveUrls()
-                val remainingHealthy = allUrls.filterNot { it == currentStreamUrl || com.duytv.app.data.DeadLinkManager.isDead(it) }
-                val targetNextUrl = remainingHealthy.firstOrNull() ?: allUrls.getOrNull(currentBackupIndex + 1)
+                fun canTry(url: String) = attempts.canTry(url) &&
+                    !com.duytv.app.data.DeadLinkManager.isDead(url)
+                val targetNextUrl = allUrls.firstOrNull { canTry(it) }
 
                 if (targetNextUrl != null && targetNextUrl != currentStreamUrl) {
                     currentBackupIndex = allUrls.indexOf(targetNextUrl).coerceAtLeast(0)
@@ -1195,7 +1210,7 @@ private fun PlayerScreenContent(
                                     ?.firstOrNull {
                                         MovieRepository.normalizeEpisodeKey(it.name) == normTargetEp &&
                                             !it.linkM3u8.isNullOrBlank() &&
-                                            it.linkM3u8 != currentStreamUrl
+                                            canTry(it.linkM3u8.orEmpty())
                                     }?.linkM3u8
                             } catch (_: Exception) { null }
                             if (!altEpUrl.isNullOrBlank()) {
@@ -1217,19 +1232,21 @@ private fun PlayerScreenContent(
                             }
                         }
 
-                        // #8 Multi-Wave Auto-Reconnect (5 nhịp liên hoàn khi rớt Wi-Fi tạm thời)
-                        val backoffDelays = listOf(2500L, 4000L, 6000L, 8000L, 10000L)
-                        for (waitMs in backoffDelays) {
-                            delay(waitMs)
-                            if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.isPlaying) break
-                            if (isLive && allUrls.isNotEmpty()) {
-                                currentBackupIndex = 0
-                                loadLiveStreamUrl(getActiveLiveUrls().firstOrNull() ?: allUrls.first())
-                            } else {
-                                exoPlayer.prepare()
-                                if (currentPosMs > 1000L) exoPlayer.seekTo(currentPosMs)
-                                exoPlayer.play()
-                            }
+                        val waitMs = attempts.nextDelay()
+                        if (waitMs == null) {
+                            errorMessage = "Không thể phát. Hãy kiểm tra mạng hoặc đổi nguồn."
+                            return@launch
+                        }
+                        delay(waitMs)
+                        if (exoPlayer.playbackState == Player.STATE_READY) return@launch
+                        attempts.beginRound()
+                        if (isLive && allUrls.isNotEmpty()) {
+                            currentBackupIndex = 0
+                            loadLiveStreamUrl(getActiveLiveUrls().firstOrNull() ?: allUrls.first())
+                        } else {
+                            exoPlayer.prepare()
+                            if (currentPosMs > 1000L) exoPlayer.seekTo(currentPosMs)
+                            exoPlayer.play()
                         }
                     }
                 }

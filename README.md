@@ -10,10 +10,8 @@
 
 ## 📥 Tải Về Cài Đặt Ngay
 
-👉 **[Tải file APK mới nhất v1.6.1 tại đây (GitHub Releases)](https://github.com/Doanduy09/DuyTV/releases/latest)**  
-👉 **Hoặc link tải trực tiếp siêu tốc**: [`https://raw.githubusercontent.com/Doanduy09/DuyTV/main/release/DuyTV-latest.apk`](https://raw.githubusercontent.com/Doanduy09/DuyTV/main/release/DuyTV-latest.apk) (Link rút gọn: `is.gd/cVOCFk`)
+👉 [Tải APK DuyTV Full mới nhất](https://github.com/Doanduy09/DuyTV/releases/latest/download/DuyTV-Full-Latest.apk) · [Xem phiên bản và ghi chú phát hành](https://github.com/Doanduy09/DuyTV/releases/latest)
 
-* **Phiên bản hiện tại**: **`v1.6.1 (Build #21)`**
 * **Hỗ trợ thiết bị**: TV Sharp Aquos, Sony Bravia, Xiaomi TV, TCL, Android TV Box, Samsung Galaxy Z Fold, Máy tính bảng Android, Smartphone Android.
 
 ---
