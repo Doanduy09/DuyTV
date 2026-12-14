@@ -117,6 +117,7 @@ fun TvChannelCard(
                 val logoRequest = remember(channel.logoUrl) {
                     ImageRequest.Builder(context)
                         .data(channel.logoUrl)
+                        .addHeader("User-Agent", "Mozilla/5.0")
                         .size(240, 160)
                         .allowRgb565(false)
                         .build()

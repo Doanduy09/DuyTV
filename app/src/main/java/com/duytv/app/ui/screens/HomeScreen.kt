@@ -4,6 +4,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -1967,8 +1970,11 @@ fun AppUpdateDialog(
     var isDownloading by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(0) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    val installFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(120L)
+        try { installFocusRequester.requestFocus() } catch (_: Exception) {}
         isChecking = true
         val fetched = AppUpdateManager.checkForUpdate()
         if (fetched != null) {
@@ -1993,6 +1999,7 @@ fun AppUpdateDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xD9000000))
+                .focusProperties { canFocus = false }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
@@ -2009,6 +2016,7 @@ fun AppUpdateDialog(
                     .widthIn(max = 600.dp)
                     .fillMaxWidth(0.92f)
                     .fillMaxHeight(0.88f)
+                    .focusProperties { canFocus = false }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -2130,6 +2138,7 @@ fun AppUpdateDialog(
                             modifier = Modifier
                                 .weight(1.6f)
                                 .height(48.dp)
+                                .focusRequester(installFocusRequester)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (isDownloading) Color(0xFF2D3748)
