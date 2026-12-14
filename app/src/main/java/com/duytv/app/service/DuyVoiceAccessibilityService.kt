@@ -5,6 +5,8 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.duytv.app.MainActivity
+import com.duytv.app.util.LanCommandReceiver
+import com.duytv.app.util.LanMediaServer
 import java.lang.ref.WeakReference
 import java.util.LinkedList
 
@@ -182,6 +184,10 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
+        try {
+            LanCommandReceiver.start(applicationContext)
+            LanMediaServer.start(applicationContext)
+        } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
