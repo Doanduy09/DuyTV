@@ -120,4 +120,118 @@ object LunarCalendar {
             else -> "Chào đêm muộn"
         }
     }
+
+    enum class SeasonMode(val key: String, val label: String) {
+        AUTO("AUTO", "Tự động theo mùa"),
+        SPRING("SPRING", "Xuân · Tết"),
+        SUMMER("SUMMER", "Mùa Hạ"),
+        AUTUMN("AUTUMN", "Thu · Trung Thu"),
+        WINTER("WINTER", "Đông · Giáng Sinh"),
+        OFF("OFF", "Tắt giao diện mùa");
+
+        companion object {
+            fun fromKey(k: String?): SeasonMode =
+                values().firstOrNull { it.key.equals(k, ignoreCase = true) } ?: AUTO
+        }
+    }
+
+    enum class SeasonalParticleKind {
+        NONE, SNOW, BLOSSOM, SUN_MOTE, LEAF
+    }
+
+    data class SeasonalThemeSpec(
+        val effectiveSeason: SeasonMode,
+        val badgeText: String,
+        val greetingHint: String?,
+        val accentHex: Long,
+        val topTintHex: Long,
+        val midTintHex: Long,
+        val bottomTintHex: Long,
+        val particleKind: SeasonalParticleKind
+    )
+
+    fun detectCurrentSeason(cal: Calendar = Calendar.getInstance()): SeasonMode {
+        val dd = cal.get(Calendar.DAY_OF_MONTH)
+        val mm = cal.get(Calendar.MONTH) + 1
+        val yy = cal.get(Calendar.YEAR)
+        val (lDay, lMonth) = convertSolar2Lunar(dd, mm, yy)
+        if ((lMonth == 12 && lDay >= 20) || (lMonth == 1 && lDay <= 15)) {
+            return SeasonMode.SPRING
+        }
+        if (lMonth == 8 && lDay in 10..17) {
+            return SeasonMode.AUTUMN
+        }
+        return when (mm) {
+            2, 3 -> SeasonMode.SPRING
+            4, 5, 6, 7 -> SeasonMode.SUMMER
+            8, 9, 10 -> SeasonMode.AUTUMN
+            else -> SeasonMode.WINTER
+        }
+    }
+
+    fun getSeasonalTheme(mode: SeasonMode, cal: Calendar = Calendar.getInstance()): SeasonalThemeSpec {
+        if (mode == SeasonMode.OFF) {
+            return SeasonalThemeSpec(
+                effectiveSeason = SeasonMode.OFF,
+                badgeText = "MẶC ĐỊNH",
+                greetingHint = null,
+                accentHex = 0xFF38BDF8L,
+                topTintHex = 0xB3070A12L,
+                midTintHex = 0x55070A12L,
+                bottomTintHex = 0xE6070A12L,
+                particleKind = SeasonalParticleKind.NONE
+            )
+        }
+        val active = if (mode == SeasonMode.AUTO) detectCurrentSeason(cal) else mode
+        val dd = cal.get(Calendar.DAY_OF_MONTH)
+        val mm = cal.get(Calendar.MONTH) + 1
+        val yy = cal.get(Calendar.YEAR)
+        val (lDay, lMonth) = convertSolar2Lunar(dd, mm, yy)
+        val isTet = (lMonth == 12 && lDay >= 23) || (lMonth == 1 && lDay <= 10)
+        val isNoel = (mm == 12 && dd in 15..26)
+        val isMidAutumn = (lMonth == 8 && lDay in 12..16)
+
+        return when (active) {
+            SeasonMode.SPRING -> SeasonalThemeSpec(
+                effectiveSeason = SeasonMode.SPRING,
+                badgeText = if (isTet) "🧧 TẾT SUM VẦY" else "🌸 MÙA XUÂN",
+                greetingHint = if (isTet) "Chúc Mừng Năm Mới · An Khang Thịnh Vượng" else "Xuân an lành",
+                accentHex = 0xFFFACC15L,
+                topTintHex = 0xB82A0910L,
+                midTintHex = 0x5A1C070BL,
+                bottomTintHex = 0xEB0E0407L,
+                particleKind = SeasonalParticleKind.BLOSSOM
+            )
+            SeasonMode.SUMMER -> SeasonalThemeSpec(
+                effectiveSeason = SeasonMode.SUMMER,
+                badgeText = "☀️ MÙA HẠ",
+                greetingHint = "Ngày hè rực rỡ",
+                accentHex = 0xFF38BDF8L,
+                topTintHex = 0xB3061B2EL,
+                midTintHex = 0x52071524L,
+                bottomTintHex = 0xE8040B14L,
+                particleKind = SeasonalParticleKind.SUN_MOTE
+            )
+            SeasonMode.AUTUMN -> SeasonalThemeSpec(
+                effectiveSeason = SeasonMode.AUTUMN,
+                badgeText = if (isMidAutumn) "🏮 TRUNG THU" else "🍂 MÙA THU",
+                greetingHint = if (isMidAutumn) "Trung Thu đoàn viên" else "Thu dịu nhẹ",
+                accentHex = 0xFFF59E0BL,
+                topTintHex = 0xB8241308L,
+                midTintHex = 0x5A160D09L,
+                bottomTintHex = 0xEB0B0710L,
+                particleKind = SeasonalParticleKind.LEAF
+            )
+            else -> SeasonalThemeSpec(
+                effectiveSeason = SeasonMode.WINTER,
+                badgeText = if (isNoel) "🎄 GIÁNG SINH" else "❄️ MÙA ĐÔNG",
+                greetingHint = if (isNoel) "Giáng Sinh An Lành" else "Đông ấm áp",
+                accentHex = if (isNoel) 0xFFF43F5EL else 0xFF7DD3FCL,
+                topTintHex = 0xB8071628L,
+                midTintHex = 0x58071120L,
+                bottomTintHex = 0xEB040812L,
+                particleKind = SeasonalParticleKind.SNOW
+            )
+        }
+    }
 }

@@ -10,9 +10,15 @@ import android.net.Network
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,6 +48,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
@@ -508,7 +515,56 @@ private fun fetchAndCacheLauncherChannels(context: Context): List<TvChannelItem>
  * triệt tiêu hoàn toàn hiện tượng giật khung hình (Janky Frames) trên toàn bộ màn hình chính.
  */
 @Composable
-private fun ClockAndCalendarHeader(modifier: Modifier = Modifier) {
+private fun SeasonalParticleOverlay(
+    kind: LunarCalendar.SeasonalParticleKind,
+    modifier: Modifier = Modifier
+) {
+    if (kind == LunarCalendar.SeasonalParticleKind.NONE) return
+    val transition = rememberInfiniteTransition(label = "seasonal_particles")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 14_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "particle_phase"
+    )
+    val particleColor = when (kind) {
+        LunarCalendar.SeasonalParticleKind.SNOW -> Color(0xFFE0F2FE)
+        LunarCalendar.SeasonalParticleKind.BLOSSOM -> Color(0xFFFDE047)
+        LunarCalendar.SeasonalParticleKind.SUN_MOTE -> Color(0xFF7DD3FC)
+        LunarCalendar.SeasonalParticleKind.LEAF -> Color(0xFFFBBF24)
+        LunarCalendar.SeasonalParticleKind.NONE -> Color.Transparent
+    }
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val count = 16
+        for (i in 0 until count) {
+            val seed = (i * 73 + 19) % 100
+            val speedMul = 0.7f + (seed % 5) * 0.15f
+            val baseX = ((i + 0.5f) / count.toFloat()) * w
+            val drift = kotlin.math.sin((phase * 6.283f + i) * 1.2f) * (w * 0.025f)
+            val yNorm = (phase * speedMul + (seed / 100f)) % 1f
+            val x = (baseX + drift).coerceIn(0f, w)
+            val y = yNorm * h
+            val radius = (3.5f + (seed % 4) * 1.8f)
+            val alpha = if (kind == LunarCalendar.SeasonalParticleKind.SUN_MOTE) 0.18f else 0.36f
+            drawCircle(
+                color = particleColor.copy(alpha = alpha),
+                radius = radius,
+                center = androidx.compose.ui.geometry.Offset(x, y)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ClockAndCalendarHeader(
+    seasonalTheme: LunarCalendar.SeasonalThemeSpec,
+    modifier: Modifier = Modifier
+) {
     var currentTimeString by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
     var solarDateString by remember { mutableStateOf(LunarCalendar.getTodaySolarString()) }
     var lunarDateString by remember { mutableStateOf(LunarCalendar.getTodayLunarString()) }
@@ -551,13 +607,17 @@ private fun ClockAndCalendarHeader(modifier: Modifier = Modifier) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF38BDF8).copy(alpha = 0.2f))
-                        .border(0.8.dp, Color(0xFF38BDF8), RoundedCornerShape(6.dp))
+                        .background(Color(seasonalTheme.accentHex).copy(alpha = 0.2f))
+                        .border(0.8.dp, Color(seasonalTheme.accentHex), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "4K CINEMA",
-                        color = Color(0xFF38BDF8),
+                        text = if (seasonalTheme.effectiveSeason == LunarCalendar.SeasonMode.OFF) {
+                            "4K CINEMA"
+                        } else {
+                            seasonalTheme.badgeText
+                        },
+                        color = Color(seasonalTheme.accentHex),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.8.sp
@@ -566,7 +626,7 @@ private fun ClockAndCalendarHeader(modifier: Modifier = Modifier) {
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = greetingString,
+                text = seasonalTheme.greetingHint?.let { "$greetingString · $it" } ?: greetingString,
                 color = Color.White.copy(alpha = 0.78f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium
@@ -615,9 +675,18 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Wallpaper state (downsampled RGB_565 to save ~35MB GPU TextureCache on MediaTek TV)
+    // Wallpaper & Seasonal theme state (downsampled RGB_565 to save ~35MB GPU TextureCache on MediaTek TV)
     val wallpapers = remember { listOf(R.drawable.wallpaper_default, R.drawable.wallpaper_alt) }
     var currentWallpaperIndex by remember { mutableIntStateOf(0) }
+    var seasonalMode by remember {
+        mutableStateOf(
+            LunarCalendar.SeasonMode.fromKey(
+                context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
+                    .getString("seasonal_mode", LunarCalendar.SeasonMode.AUTO.key)
+            )
+        )
+    }
+    val seasonalTheme = remember(seasonalMode) { LunarCalendar.getSeasonalTheme(seasonalMode) }
 
     // Apps & Sports & Live TV state
     var tvChannels by remember { mutableStateOf(loadCachedLauncherChannels(context)) }
@@ -902,23 +971,28 @@ fun HomeScreen() {
             modifier = Modifier.fillMaxSize()
         )
 
-        // Gradient overlay
+        // Gradient overlay (tự động đổi tông màu theo mùa)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xB3070A12),
-                            Color(0x55070A12),
-                            Color(0xE6070A12)
+                            Color(seasonalTheme.topTintHex),
+                            Color(seasonalTheme.midTintHex),
+                            Color(seasonalTheme.bottomTintHex)
                         )
                     )
                 )
         )
 
+        if (!isNightScreenOff && seasonalTheme.particleKind != LunarCalendar.SeasonalParticleKind.NONE) {
+            SeasonalParticleOverlay(kind = seasonalTheme.particleKind)
+        }
+
         // === TOP-LEFT: BRANDING + CLOCK & DUAL CALENDAR (ISOLATED RECOMPOSITION) ===
         ClockAndCalendarHeader(
+            seasonalTheme = seasonalTheme,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 44.dp, top = 16.dp)
@@ -963,6 +1037,32 @@ fun HomeScreen() {
                     triggerRamCleanup(showToast = true)
                     reloadAppsAsync()
                     reloadSportsAsync(showToast = true)
+                }
+            )
+
+            TopBarIconButton(
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "Đổi giao diện theo mùa",
+                        tint = Color(seasonalTheme.accentHex),
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    val allModes = LunarCalendar.SeasonMode.values()
+                    val next = allModes[(seasonalMode.ordinal + 1) % allModes.size]
+                    seasonalMode = next
+                    context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("seasonal_mode", next.key)
+                        .apply()
+                    val preview = LunarCalendar.getSeasonalTheme(next)
+                    Toast.makeText(
+                        context,
+                        "Giao diện mùa: ${next.label} (${preview.badgeText})",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             )
 
