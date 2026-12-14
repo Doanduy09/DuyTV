@@ -1,11 +1,15 @@
 package com.duytv.app.util
 
+import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import com.duytv.app.MainActivity
+import com.duytv.app.service.DuyVoiceAccessibilityService
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +38,7 @@ object LanCommandReceiver {
     internal const val MAX_COMMAND_BYTES = 8192
 
     private var serverJob: Job? = null
+    private var beaconJob: Job? = null
     private var serverSocket: ServerSocket? = null
     private val connectionSemaphore = Semaphore(6)
     private val scope = CoroutineScope(
@@ -98,6 +103,45 @@ object LanCommandReceiver {
                 delay(2500)
             }
         }
+
+        if (HardwareOptimizer.isTvDevice(context) && (beaconJob == null || beaconJob?.isActive != true)) {
+            beaconJob = scope.launch {
+                val appCtx = context.applicationContext
+                while (isActive) {
+                    sendHubRegistrationBeacon(appCtx)
+                    delay(25_000L)
+                }
+            }
+        }
+    }
+
+    private fun resolveGatewayIp(context: Context): String {
+        try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val gw = wm?.dhcpInfo?.gateway ?: 0
+            if (gw != 0) {
+                return "${gw and 0xFF}.${(gw shr 8) and 0xFF}.${(gw shr 16) and 0xFF}.${(gw shr 24) and 0xFF}"
+            }
+        } catch (_: Exception) {}
+        return "192.168.1.1"
+    }
+
+    private fun sendHubRegistrationBeacon(context: Context) {
+        try {
+            val gw = resolveGatewayIp(context)
+            val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+                ?.take(12).orEmpty().ifBlank { Build.MODEL.replace(" ", "_") }
+            val encModel = java.net.URLEncoder.encode(Build.MODEL.orEmpty(), "UTF-8")
+            val encBrand = java.net.URLEncoder.encode(Build.MANUFACTURER.orEmpty(), "UTF-8")
+            val url = "http://$gw:8996/register?id=$androidId&model=$encModel&brand=$encBrand&port=$PORT&http_port=8888"
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 1500
+            conn.readTimeout = 1500
+            conn.requestMethod = "GET"
+            conn.responseCode
+            conn.disconnect()
+        } catch (_: Exception) {}
     }
 
     internal fun readBoundedLine(input: InputStream, maxBytes: Int = MAX_COMMAND_BYTES): String? {
@@ -183,6 +227,43 @@ object LanCommandReceiver {
                             writer.write(JSONObject().put("status", "error").put("message", "Missing message").toString() + "\n")
                         }
                     }
+                    "tv_home" -> {
+                        val wentHome = DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                        if (!wentHome) {
+                            try {
+                                val home = Intent(Intent.ACTION_MAIN).apply {
+                                    addCategory(Intent.CATEGORY_HOME)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                                }
+                                context.startActivity(home)
+                            } catch (_: Exception) {}
+                        }
+                        writer.write(JSONObject().put("status", "ok").put("action", "tv_home").toString() + "\n")
+                    }
+                    "volume_key" -> {
+                        val keycode = json?.optInt("keycode", 0) ?: 0
+                        val isUp = keycode == 24 || rawText.contains("tăng", ignoreCase = true) || rawText.contains("to", ignoreCase = true)
+                        VoiceIntentHelper.adjustSystemVolume(context, isUp)
+                        writer.write(JSONObject().put("status", "ok").put("action", "volume_key").toString() + "\n")
+                    }
+                    "open_youtube", "play_youtube" -> {
+                        val q = json?.optString("query").orEmpty().ifBlank { rawText }
+                        if (q.isBlank() || action == "open_youtube") {
+                            VoiceIntentHelper.launchAppByQuery(context, "youtube")
+                        } else {
+                            VoiceIntentHelper.launchYouTubeSearch(context, q)
+                        }
+                        writer.write(JSONObject().put("status", "ok").put("action", action).toString() + "\n")
+                    }
+                    "open_youtube_music" -> {
+                        VoiceIntentHelper.launchAppByQuery(context, "youtube music")
+                        writer.write(JSONObject().put("status", "ok").put("action", "open_youtube_music").toString() + "\n")
+                    }
+                    "open_app" -> {
+                        val target = json?.optString("target").orEmpty().ifBlank { rawText }
+                        if (target.isNotBlank()) VoiceIntentHelper.launchAppByQuery(context, target)
+                        writer.write(JSONObject().put("status", "ok").put("action", "open_app").toString() + "\n")
+                    }
                     else -> {
                         if (rawText.isNotBlank()) {
                             Log.i(TAG, "Nhận lệnh Wi-Fi nội bộ: '$rawText'")
@@ -220,6 +301,8 @@ object LanCommandReceiver {
     }
 
     fun stop() {
+        beaconJob?.cancel()
+        beaconJob = null
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
