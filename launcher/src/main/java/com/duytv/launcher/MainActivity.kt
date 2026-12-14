@@ -168,4 +168,16 @@ class MainActivity : ComponentActivity() {
     override fun onBackPressed() {
         // Do nothing on back press to maintain launcher state
     }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            try {
+                coil.Coil.imageLoader(applicationContext).memoryCache?.clear()
+            } catch (_: Exception) {}
+        }
+    }
 }

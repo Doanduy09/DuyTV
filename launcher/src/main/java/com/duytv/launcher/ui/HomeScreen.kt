@@ -48,6 +48,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.ui.focus.focusProperties
+import com.duytv.launcher.utils.LauncherUpdateManager
+import com.duytv.launcher.utils.LauncherVersionInfo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -701,6 +705,8 @@ fun HomeScreen() {
 
     var appToManage by remember { mutableStateOf<AppItem?>(null) }
     var showVisibilityManagerDialog by remember { mutableStateOf(false) }
+    var launcherUpdateInfo by remember { mutableStateOf<LauncherVersionInfo?>(null) }
+    var showLauncherUpdateDialog by remember { mutableStateOf(false) }
 
     // Tiện ích nâng cao: Bộ nhớ RAM thực tế, Kênh vừa xem gần nhất, Hẹn giờ tắt TV, Bấm số chọn kênh
     var freeRamMb by remember { mutableIntStateOf(getAvailableRamMb(context)) }
@@ -807,12 +813,16 @@ fun HomeScreen() {
         }
     }
 
-    // Tự động đồng bộ danh sách kênh TV sạch từ GitHub khi Launcher khởi động
+    // Tự động đồng bộ danh sách kênh TV sạch từ GitHub khi Launcher khởi động + kiểm tra OTA
     LaunchedEffect(Unit) {
         val synced = withContext(Dispatchers.IO) { fetchAndCacheLauncherChannels(context) }
         if (!synced.isNullOrEmpty()) {
             tvChannels = synced
             if (focusedChannel == null) focusedChannel = synced.firstOrNull()
+        }
+        val remoteVer = LauncherUpdateManager.checkForUpdate()
+        if (remoteVer != null && remoteVer.versionCode > LauncherUpdateManager.getCurrentVersionCode(context)) {
+            launcherUpdateInfo = remoteVer
         }
     }
 
@@ -986,7 +996,10 @@ fun HomeScreen() {
                 )
         )
 
-        if (!isNightScreenOff && seasonalTheme.particleKind != LunarCalendar.SeasonalParticleKind.NONE) {
+        val isLowRamDevice = remember(context) {
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        }
+        if (!isLowRamDevice && !isNightScreenOff && seasonalTheme.particleKind != LunarCalendar.SeasonalParticleKind.NONE) {
             SeasonalParticleOverlay(kind = seasonalTheme.particleKind)
         }
 
@@ -1077,6 +1090,21 @@ fun HomeScreen() {
                 },
                 onClick = {
                     currentWallpaperIndex = (currentWallpaperIndex + 1) % wallpapers.size
+                }
+            )
+
+            TopBarIconButton(
+                icon = {
+                    val hasOta = launcherUpdateInfo != null
+                    Icon(
+                        imageVector = Icons.Default.SystemUpdate,
+                        contentDescription = "Cập nhật DuyLauncher",
+                        tint = if (hasOta) Color(0xFF00E676) else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    showLauncherUpdateDialog = true
                 }
             )
 
@@ -1485,6 +1513,147 @@ fun HomeScreen() {
                 )
             }
         }
+
+        LauncherUpdateDialog(
+            visible = showLauncherUpdateDialog,
+            initialInfo = launcherUpdateInfo,
+            onInfoLoaded = { launcherUpdateInfo = it },
+            onDismiss = { showLauncherUpdateDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun LauncherUpdateDialog(
+    visible: Boolean,
+    initialInfo: LauncherVersionInfo?,
+    onInfoLoaded: (LauncherVersionInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (!visible) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentCode = remember { LauncherUpdateManager.getCurrentVersionCode(context) }
+    val currentName = remember { LauncherUpdateManager.getCurrentVersionName(context) }
+    var info by remember(initialInfo) { mutableStateOf(initialInfo) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    val installFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(100L)
+        try { installFocusRequester.requestFocus() } catch (_: Exception) {}
+        val fetched = LauncherUpdateManager.checkForUpdate()
+        if (fetched != null) {
+            info = fetched
+            onInfoLoaded(fetched)
+        }
+    }
+
+    val hasNew = info != null && info!!.versionCode > currentCode
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xCC000000))
+            .focusProperties { canFocus = false }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { if (!isDownloading) onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .width(500.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF141824))
+                .border(2.dp, if (hasNew) Color(0xFF00E676) else Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+                .focusProperties { canFocus = false }
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = if (hasNew) "🚀 CẬP NHẬT DUY LAUNCHER v${info!!.versionName}" else "🔄 DUY LAUNCHER v$currentName",
+                color = if (hasNew) Color(0xFF00E676) else Color.White,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = info?.releaseNotes?.ifBlank { "Đã ở phiên bản mới nhất (#$currentCode)." }
+                    ?: "Đang kiểm tra phiên bản mới từ GitHub...",
+                color = Color(0xFFCBD5E1),
+                fontSize = 12.sp
+            )
+            if (isDownloading) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("⬇️ Đang tải & kiểm tra SHA-256... $progress%", color = Color(0xFF00E676), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+            if (!statusText.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(statusText!!, color = Color(0xFFFACC15), fontSize = 12.sp)
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                val upInter = remember { MutableInteractionSource() }
+                val upFoc by upInter.collectIsFocusedAsState()
+                Box(
+                    modifier = Modifier
+                        .weight(1.5f)
+                        .height(44.dp)
+                        .focusRequester(installFocusRequester)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (upFoc) Color(0xFFE50914) else if (hasNew) Color(0xFF00C853) else Color(0xFF1E293B))
+                        .border(if (upFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = upInter, indication = null, enabled = !isDownloading) {
+                            val target = info
+                            if (!hasNew || target == null) {
+                                onDismiss()
+                            } else {
+                                isDownloading = true
+                                statusText = null
+                                scope.launch {
+                                    LauncherUpdateManager.downloadAndInstall(
+                                        context = context,
+                                        info = target,
+                                        onProgress = { progress = it },
+                                        onError = { err ->
+                                            isDownloading = false
+                                            statusText = err
+                                        }
+                                    )
+                                    isDownloading = false
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isDownloading) "⏳ $progress%" else if (hasNew) "⬇️ CẬP NHẬT NGAY" else "✅ ĐÃ MỚI NHẤT",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                val closeInter = remember { MutableInteractionSource() }
+                val closeFoc by closeInter.collectIsFocusedAsState()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (closeFoc) Color(0xFFE50914) else Color(0xFF334155))
+                        .border(if (closeFoc) 2.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = closeInter, indication = null, enabled = !isDownloading) { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("ĐÓNG", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 }
 
@@ -1721,13 +1890,24 @@ fun TvChannelCard(
                     contentScale = ContentScale.Fit
                 )
             } else {
+                val upper = callSign.uppercase()
+                val (badgeBg, badgeBorder) = when {
+                    upper.startsWith("VTV1") -> Color(0xFF991B1B) to Color(0xFFFCA5A5)
+                    upper.startsWith("VTV") -> Color(0xFF1E40AF) to Color(0xFF93C5FD)
+                    upper.startsWith("THVL") -> Color(0xFF0369A1) to Color(0xFFFDE047)
+                    upper.startsWith("HTV") -> Color(0xFF0F766E) to Color(0xFF5EEAD4)
+                    upper.contains("ANTV") -> Color(0xFF7F1D1D) to Color(0xFFF87171)
+                    upper.contains("QPVN") -> Color(0xFF166534) to Color(0xFF86EFAC)
+                    upper.contains("HÀ NỘI") || upper.contains("HANOI") -> Color(0xFFC2410C) to Color(0xFFFDBA74)
+                    else -> Color(0xFF1E293B) to Color(0x44FFFFFF)
+                }
                 Box(
                     modifier = Modifier
                         .height(34.dp)
                         .fillMaxWidth(0.9f)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(6.dp)),
+                        .background(badgeBg)
+                        .border(1.dp, badgeBorder, RoundedCornerShape(6.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

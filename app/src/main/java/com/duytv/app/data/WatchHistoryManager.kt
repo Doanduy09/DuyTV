@@ -105,4 +105,35 @@ object WatchHistoryManager {
             emptyList()
         }
     }
+
+    fun syncWithLanHub(context: Context, gatewayIp: String = "192.168.1.1") {
+        try {
+            val url = java.net.URL("http://$gatewayIp:8996/sync_history")
+            val getConn = url.openConnection() as java.net.HttpURLConnection
+            getConn.connectTimeout = 1500
+            getConn.readTimeout = 1500
+            if (getConn.responseCode in 200..299) {
+                val remoteRaw = getConn.inputStream.bufferedReader().use { it.readText() }
+                if (remoteRaw.isNotBlank() && remoteRaw.startsWith("[")) {
+                    val listType = object : TypeToken<List<WatchHistoryItem>>() {}.type
+                    val remoteItems: List<WatchHistoryItem> = gson.fromJson(remoteRaw, listType) ?: emptyList()
+                    if (remoteItems.isNotEmpty()) {
+                        mergeImportedHistory(context, remoteItems)
+                    }
+                }
+            }
+            getConn.disconnect()
+
+            val localJson = gson.toJson(getHistory(context))
+            val postConn = url.openConnection() as java.net.HttpURLConnection
+            postConn.connectTimeout = 1500
+            postConn.readTimeout = 1500
+            postConn.requestMethod = "POST"
+            postConn.doOutput = true
+            postConn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            postConn.outputStream.use { it.write(localJson.toByteArray(Charsets.UTF_8)) }
+            postConn.responseCode
+            postConn.disconnect()
+        } catch (_: Exception) {}
+    }
 }
