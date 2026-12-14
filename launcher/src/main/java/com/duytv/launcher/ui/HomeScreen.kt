@@ -289,7 +289,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv2_hd",
         name = "VTV2 HD",
-        logoUrl = "https://i.postimg.cc/yDR4tDRm/V2.png",
+        logoUrl = "",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv2/index.m3u8")
@@ -356,7 +356,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv7_hd",
         name = "VTV7 HD",
-        logoUrl = "https://i.postimg.cc/ykSbYwN8/V7.png",
+        logoUrl = "",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv7/index.m3u8")
@@ -364,7 +364,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv8_hd",
         name = "VTV8 HD",
-        logoUrl = "https://i.postimg.cc/k2QYWK8w/V8.png",
+        logoUrl = "",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv8/index.m3u8")
@@ -380,7 +380,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "antv_hd",
         name = "ANTV HD",
-        logoUrl = "https://i.imgur.com/39xKjU9.png",
+        logoUrl = "",
         streamUrl = "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8",
         groupTitle = "VTV Quốc Gia"
     ),
@@ -410,7 +410,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "danang_1_hd",
         name = "Đà Nẵng 1 HD",
-        logoUrl = "https://i.imgur.com/D1nW8xK.png",
+        logoUrl = "",
         streamUrl = "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8",
         groupTitle = "Đài Tỉnh Thành"
     ),
@@ -1702,8 +1702,17 @@ fun TvChannelCard(
             Spacer(modifier = Modifier.height(1.dp))
 
             if (channel.logoUrl.isNotBlank() && !logoFailed) {
+                val logoCtx = LocalContext.current
+                val logoReq = remember(channel.logoUrl) {
+                    ImageRequest.Builder(logoCtx)
+                        .data(channel.logoUrl)
+                        .addHeader("User-Agent", "Mozilla/5.0")
+                        .size(220, 120)
+                        .allowRgb565(false)
+                        .build()
+                }
                 AsyncImage(
-                    model = channel.logoUrl,
+                    model = logoReq,
                     contentDescription = channel.name,
                     onError = { logoFailed = true },
                     modifier = Modifier
