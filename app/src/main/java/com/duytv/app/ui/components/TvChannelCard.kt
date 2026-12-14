@@ -132,17 +132,24 @@ fun TvChannelCard(
                     contentScale = ContentScale.Fit
                 )
             } else {
+                val upper = callSign.uppercase()
+                val (badgeColors, borderColor) = when {
+                    upper.startsWith("VTV1") -> listOf(Color(0xFFB91C1C), Color(0xFF7F1D1D)) to Color(0xFFFCA5A5)
+                    upper.startsWith("VTV") -> listOf(Color(0xFF1D4ED8), Color(0xFF1E3A8A)) to Color(0xFF93C5FD)
+                    upper.startsWith("THVL") -> listOf(Color(0xFF0369A1), Color(0xFF0C4A6E)) to Color(0xFFFDE047)
+                    upper.startsWith("HTV") -> listOf(Color(0xFF0F766E), Color(0xFF134E4A)) to Color(0xFF5EEAD4)
+                    upper.contains("ANTV") -> listOf(Color(0xFF991B1B), Color(0xFF450A0A)) to Color(0xFFF87171)
+                    upper.contains("QPVN") -> listOf(Color(0xFF166534), Color(0xFF052E16)) to Color(0xFF86EFAC)
+                    upper.contains("HÀ NỘI") || upper.contains("HANOI") -> listOf(Color(0xFFC2410C), Color(0xFF7C2D12)) to Color(0xFFFDBA74)
+                    else -> listOf(Color(0xFF232B3E), Color(0xFF1A202E)) to Color(0x44FFFFFF)
+                }
                 Box(
                     modifier = Modifier
                         .height(50.dp)
                         .fillMaxWidth(0.9f)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(Color(0xFF232B3E), Color(0xFF1A202E))
-                            )
-                        )
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp)),
+                        .background(Brush.horizontalGradient(colors = badgeColors))
+                        .border(1.2.dp, borderColor, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

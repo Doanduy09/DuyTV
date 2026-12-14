@@ -306,6 +306,13 @@ fun HomeScreen(
         RemoteConfigManager.loadLocalCustomSources(context)
         watchHistory = WatchHistoryManager.getHistory(context)
         favoriteMoviesList = AppCacheManager.favoriteMovies
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            WatchHistoryManager.syncWithLanHub(context)
+            val synced = WatchHistoryManager.getHistory(context)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                watchHistory = synced
+            }
+        }
         if (AppCacheManager.getPreferredAutoPlayLastChannel(context) && selectedCategory.id == "all") {
             val lastChName = AppCacheManager.lastWatchedChannelName
             val lastCh = AppCacheManager.activeChannels.firstOrNull {
