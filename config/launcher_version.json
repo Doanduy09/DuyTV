@@ -1,7 +1,7 @@
 {
   "versionCode": 3,
   "versionName": "1.1.0",
-  "sha256": "PENDING_CI_BUILD",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.0-build-122/DuyLauncher-Latest.apk",
+  "sha256": "C7289C5E3D3C0429673D58881852057C8605800E89774D0084730B9D6F720141",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.1-build-123/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v1.1.0: Giao diện 4 mùa & lễ hội tự động, logo đài TV tích hợp 0ms, tự xả RAM cho TV/Box yếu, chống Sharp TV nhảy HDMI2 và tự động cập nhật OTA."
 }
