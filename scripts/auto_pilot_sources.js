@@ -342,12 +342,17 @@ async function discoverMovieDomainsFromGitHub(query, domainRegex) {
     return [...found];
 }
 
-// 2d. Tự động cào danh sách luồng IPTV sống từ các kho M3U cộng đồng tự cập nhật 24/7
+// 2d. Tự động cào danh sách luồng IPTV sống từ 8 kho M3U cộng đồng đã kiểm chứng 200 OK
 const COMMUNITY_IPTV_PLAYLISTS = [
     'https://iptv-org.github.io/iptv/countries/vn.m3u',
+    'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/vn.m3u',
+    'https://iptv-org.github.io/iptv/languages/vie.m3u',
     'https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u',
     'https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u',
-    'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u'
+    'https://dangdvd.github.io/IPTV.m3u',
+    'https://dangdvd.github.io/VietNgaTV.m3u',
+    'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u',
+    'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8'
 ];
 
 function normalizeChannelKey(rawName) {
@@ -586,19 +591,47 @@ const MASTER_CHANNELS = [
 ];
 
 async function runAutoPilot() {
-    console.log('--- BƯỚC 0: TỰ ĐỘNG KIỂM ĐỊNH 3 NGUỒN TRỰC TIẾP BÓNG ĐÁ ---');
-    const footballEndpoints = [
-        { name: 'Kho Gà & Xôi Chè Live API #1', url: 'https://khoga1.live/api/matches/?has_commentator=true&page_size=10&ordering=smart' },
-        { name: 'Kho Gà Live Mirror API #2', url: 'https://khoga.live/api/matches/?has_commentator=true&page_size=10&ordering=smart' },
-        { name: 'CooCaa Bóng Đá Việt & ON Sports', url: 'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u' }
-    ];
-    for (const fb of footballEndpoints) {
-        const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.7.1' }, 3, 7000);
-        console.log(`⚽ [${fb.name}]: ${res.ok ? '✅ ONLINE (HTTP ' + res.status + ')' : '⚠️ OFFLINE'}`);
-    }
     let hasSourcesChanges = false;
     let hasTvChanges = false;
     const actionLogs = [];
+
+    console.log('--- BƯỚC 0: TỰ ĐỘNG KIỂM ĐỊNH, THÊM MỚI & XÓA LINK CHẾT BÓNG ĐÁ / THỂ THAO ---');
+    const defaultFootballEndpoints = [
+        { name: 'Kho Gà & Xôi Chè Live API #1', type: 'json', url: 'https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart' },
+        { name: 'Kho Gà Live Mirror API #2', type: 'json', url: 'https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart' },
+        { name: 'CooCaa Bóng Đá Việt & ON Sports', type: 'm3u', url: 'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u' },
+        { name: 'IPTV-Org Global Sports Backup', type: 'm3u', url: 'https://iptv-org.github.io/iptv/categories/sports.m3u' }
+    ];
+    const prevSports = Array.isArray(sourcesConfig.sports_sources) ? sourcesConfig.sports_sources : [];
+    const seenSportUrls = new Set();
+    const sportCandidates = [];
+    for (const item of [...prevSports, ...defaultFootballEndpoints]) {
+        if (item && item.url && !seenSportUrls.has(item.url)) {
+            seenSportUrls.add(item.url);
+            sportCandidates.push(item);
+        }
+    }
+    const aliveSports = [];
+    for (const fb of sportCandidates) {
+        const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.8.1' }, 3, 7000);
+        const body = (res.body || '').trim();
+        const valid = res.ok && !isPoisonedOrGambling(body) && (
+            fb.type === 'm3u'
+                ? (body.includes('#EXTM3U') || body.includes('#EXTINF'))
+                : (body.startsWith('{') || body.startsWith('['))
+        );
+        if (valid) {
+            console.log(`⚽ [${fb.name}]: ✅ SỐNG (HTTP ${res.status})`);
+            aliveSports.push({ name: fb.name, type: fb.type || (fb.url.endsWith('.m3u') ? 'm3u' : 'json'), url: fb.url });
+        } else {
+            console.log(`⚽ [${fb.name}]: ❌ CHẾT (HTTP ${res.status || 0}) ➔ Đã loại bỏ khỏi danh sách`);
+        }
+    }
+    if (aliveSports.length > 0 && JSON.stringify(aliveSports) !== JSON.stringify(prevSports)) {
+        sourcesConfig.sports_sources = aliveSports;
+        hasSourcesChanges = true;
+        actionLogs.push(`Cập nhật nguồn Bóng Đá & Thể Thao (${aliveSports.length} link sống, tự xóa link chết)`);
+    }
 
     // ==============================================================
     // PHẦN 1: TỰ ĐỘNG QUÉT & VÁ NGUỒN PHIM (MOVIE AUTO-HEAL)
@@ -808,7 +841,7 @@ async function runAutoPilot() {
     const yts = sourcesConfig.sources.torrent4k;
     if (yts) {
         const pool = Array.isArray(yts.mirrors) ? [...yts.mirrors] : [];
-        const extraMirrors = ['https://yts.gg', 'https://yts.bz', 'https://yts.lt', 'https://movies-api.accel.li'];
+        const extraMirrors = ['https://yts.rs', 'https://yts.lt', 'https://yts.bz', 'https://movies-api.accel.li', 'https://yts.gg'];
         const allCandidates = [...new Set([...pool, ...extraMirrors])];
 
         const workingMirrors = [];
@@ -876,11 +909,11 @@ async function runAutoPilot() {
             }
         }
 
-        // 2. Nếu luồng chính chết hoặc chưa có luồng dự phòng -> tự động tìm & thử từ kho M3U cộng đồng
-        if (aliveCandidates.length < 2) {
+        // 2. Nếu luồng chính chết hoặc chưa đủ 3 luồng sống (1 chính + 2 dự phòng) -> tự động tìm & thử từ 9 kho M3U cộng đồng
+        if (aliveCandidates.length < 3) {
             const chKey = normalizeChannelKey(ch.name);
             const discoveredUrls = communityMap.has(chKey)
-                ? [...communityMap.get(chKey)].filter(u => !ch.streams.includes(u)).slice(0, 6)
+                ? [...communityMap.get(chKey)].filter(u => !ch.streams.includes(u)).slice(0, 8)
                 : [];
 
             if (discoveredUrls.length > 0) {
@@ -896,10 +929,15 @@ async function runAutoPilot() {
         }
 
         if (aliveCandidates.length > 0) {
-            // Sắp xếp ổn định: giữ thứ tự luồng chính khi còn sống, chỉ fallback khi chính chết
+            // Sắp xếp ổn định: giữ thứ tự luồng chính khi còn sống, chỉ fallback khi chính chết; xóa sạch mọi luồng chết
             aliveCandidates.sort((a, b) => (Number(a.isCommunity) - Number(b.isCommunity)) || (!a.isCommunity ? (a.rank - b.rank) : (a.latency - b.latency)));
-            const primary = aliveCandidates[0];
-            const backups = aliveCandidates.slice(1, 2).map(x => x.url); // Giữ tối đa 1 luồng dự phòng tốt nhất
+            const uniqueAlive = [];
+            const seenU = new Set();
+            for (const c of aliveCandidates) {
+                if (!seenU.has(c.url)) { seenU.add(c.url); uniqueAlive.push(c); }
+            }
+            const primary = uniqueAlive[0];
+            const backups = uniqueAlive.slice(1, 3).map(x => x.url); // Giữ tối đa 2 luồng dự phòng sống tốt nhất (tổng 3 luồng/kênh)
 
             if (primary.isCommunity) {
                 healedFromCommunityCount++;
@@ -990,10 +1028,23 @@ async function runAutoPilot() {
         ];
         fs.writeFileSync(dotConfigPath, dotConfigLines.join('\n') + '\n', 'utf8');
 
-        // Tạo cờ đánh dấu cho GitHub Actions (chỉ cập nhật config/*.m3u, giữ nguyên version.json/sha256 hiện hành)
+        // 3. Tự động tăng versionCode (+1 trong app/build.gradle.kts) khi chạy trong GitHub Actions Auto-Pilot;
+        //    config/version.json giữ nguyên cho đến khi build-apk.yml build xong & cập nhật nguyên tử SHA-256 + URL mới!
+        if (process.env.AUTO_PILOT_BUMP_VERSION === 'true' && fs.existsSync(gradlePath)) {
+            const gradleRaw = fs.readFileSync(gradlePath, 'utf8');
+            const mCode = gradleRaw.match(/versionCode\s*=\s*(\d+)/);
+            if (mCode) {
+                const nextCode = parseInt(mCode[1], 10) + 1;
+                const nextGradle = gradleRaw.replace(/versionCode\s*=\s*\d+/, `versionCode = ${nextCode}`);
+                fs.writeFileSync(gradlePath, nextGradle, 'utf8');
+                actionLogs.push(`Tự động tăng versionCode -> ${nextCode} để build APK OTA mới`);
+            }
+        }
+
+        // Tạo cờ đánh dấu cho GitHub Actions tự commit & kích hoạt Build APK mới
         const flagPath = path.join(rootDir, 'auto_pilot_triggered.flag');
         fs.writeFileSync(flagPath, actionLogs.join('\n'), 'utf8');
-        console.log(`\n🎉 HOÀN TẤT: Đã đồng bộ cấu hình & kênh TV sạch (app tải trực tiếp từ GitHub Raw, không cần đụng version.json).`);
+        console.log(`\n🎉 HOÀN TẤT: Đã lọc sạch link chết, thêm link dự phòng sống và chuẩn bị tự build APK mới.`);
     } else {
         console.log('✅ Toàn bộ nguồn phim và kênh truyền hình đang ở trạng thái HOÀN HẢO. Không cần thay đổi.');
     }

@@ -52,5 +52,27 @@
       "enabled": false
     }
   },
-  "tv_channels_clean_url": "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"
+  "tv_channels_clean_url": "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u",
+  "sports_sources": [
+    {
+      "name": "Kho Gà & Xôi Chè Live API #1",
+      "type": "json",
+      "url": "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+    },
+    {
+      "name": "Kho Gà Live Mirror API #2",
+      "type": "json",
+      "url": "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+    },
+    {
+      "name": "CooCaa Bóng Đá Việt & ON Sports",
+      "type": "m3u",
+      "url": "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u"
+    },
+    {
+      "name": "IPTV-Org Global Sports Backup",
+      "type": "m3u",
+      "url": "https://iptv-org.github.io/iptv/categories/sports.m3u"
+    }
+  ]
 }
