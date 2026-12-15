@@ -1266,6 +1266,10 @@ private fun PlayerScreenContent(
                 WatchHistoryManager.saveProgress(
                     context, slug, currentTitle, currentEpisodeName, currentStreamUrl, currentPosterUrl, pos, dur, forceSave = true
                 )
+                val appCtx = context.applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    WatchHistoryManager.syncWithLanHub(appCtx)
+                }
             }
             try {
                 loudnessEnhancer?.release()
