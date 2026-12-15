@@ -691,6 +691,32 @@ fun HomeScreen() {
         )
     }
     val seasonalTheme = remember(seasonalMode) { LunarCalendar.getSeasonalTheme(seasonalMode) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val rawKey = intent?.getStringExtra("season_mode") ?: return
+                val synced = LunarCalendar.SeasonMode.fromKey(rawKey)
+                if (synced != seasonalMode) {
+                    seasonalMode = synced
+                    context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("seasonal_mode", synced.key)
+                        .apply()
+                }
+            }
+        }
+        val filter = IntentFilter("com.duytv.ACTION_SEASON_SYNC")
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+        } catch (_: Exception) {}
+        onDispose {
+            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+    }
 
     // Apps & Sports & Live TV state
     var tvChannels by remember { mutableStateOf(loadCachedLauncherChannels(context)) }
@@ -1070,6 +1096,13 @@ fun HomeScreen() {
                         .edit()
                         .putString("seasonal_mode", next.key)
                         .apply()
+                    try {
+                        context.sendBroadcast(
+                            Intent("com.duytv.ACTION_SEASON_SYNC")
+                                .setPackage("com.duytv.app")
+                                .putExtra("season_mode", next.key)
+                        )
+                    } catch (_: Exception) {}
                     val preview = LunarCalendar.getSeasonalTheme(next)
                     Toast.makeText(
                         context,

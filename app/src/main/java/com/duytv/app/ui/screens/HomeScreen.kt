@@ -287,6 +287,9 @@ fun HomeScreen(
                     remoteUpdateInfo = latestVer
                     val hasNewer = latestVer.versionCode > currentVersionCode
                     if (hasNewer) {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            AppUpdateManager.preDownloadIfNeeded(context, latestVer)
+                        }
                         if (!isManual && AppUpdateManager.isVersionIgnored(context, latestVer.versionCode)) {
                             return@launch
                         }
@@ -487,6 +490,29 @@ fun HomeScreen(
 
     var seasonalMode by remember { mutableStateOf(SeasonalThemeHelper.getSavedMode(context)) }
     val seasonalTheme = remember(seasonalMode) { SeasonalThemeHelper.getTheme(seasonalMode) }
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
+                val rawKey = intent?.getStringExtra(SeasonalThemeHelper.EXTRA_SEASON_MODE) ?: return
+                val synced = SeasonalThemeHelper.SeasonMode.fromKey(rawKey)
+                if (synced != seasonalMode) {
+                    seasonalMode = synced
+                    SeasonalThemeHelper.saveMode(context, synced, broadcast = false)
+                }
+            }
+        }
+        val filter = android.content.IntentFilter(SeasonalThemeHelper.ACTION_SEASON_SYNC)
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, android.content.Context.RECEIVER_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+        } catch (_: Exception) {}
+        onDispose {
+            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+        }
+    }
     val isLowRamSeasonal = remember(context) {
         (context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
     }

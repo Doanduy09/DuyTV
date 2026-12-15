@@ -1,8 +1,10 @@
 package com.duytv.app.util
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -48,6 +50,8 @@ object LanCommandReceiver {
     )
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var screenOnReceiver: BroadcastReceiver? = null
+    private var registeredAppContext: Context? = null
 
     fun start(context: Context) {
         if (serverJob != null && serverJob?.isActive == true) return
@@ -105,12 +109,26 @@ object LanCommandReceiver {
         }
 
         if (HardwareOptimizer.isTvDevice(context) && (beaconJob == null || beaconJob?.isActive != true)) {
+            val appCtx = context.applicationContext
             beaconJob = scope.launch {
-                val appCtx = context.applicationContext
                 while (isActive) {
                     sendHubRegistrationBeacon(appCtx)
                     delay(25_000L)
                 }
+            }
+            if (screenOnReceiver == null) {
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        if (intent?.action == Intent.ACTION_SCREEN_ON) {
+                            scope.launch { sendHubRegistrationBeacon(appCtx) }
+                        }
+                    }
+                }
+                try {
+                    appCtx.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+                    screenOnReceiver = receiver
+                    registeredAppContext = appCtx
+                } catch (_: Exception) {}
             }
         }
     }
@@ -303,6 +321,11 @@ object LanCommandReceiver {
     fun stop() {
         beaconJob?.cancel()
         beaconJob = null
+        try {
+            screenOnReceiver?.let { registeredAppContext?.unregisterReceiver(it) }
+        } catch (_: Exception) {}
+        screenOnReceiver = null
+        registeredAppContext = null
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
