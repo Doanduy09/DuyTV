@@ -32,6 +32,7 @@ jobs:
       - name: Chạy Auto-Pilot Engine kiểm định nguồn & cào kênh TV
         run: node scripts/auto_pilot_sources.js
         env:
+          AUTO_PILOT_BUMP_VERSION: 'true'
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -40,26 +41,22 @@ jobs:
       - name: Tự động commit và kích hoạt Build APK mới nếu có thay đổi nguồn
         run: |
           if [ -f "auto_pilot_triggered.flag" ]; then
-            echo "⚡ Phát hiện thay đổi nguồn. Bắt đầu commit và đẩy lên GitHub..."
+            echo "⚡ Phát hiện thay đổi nguồn (thêm link sống / xóa link chết). Bắt đầu commit và tự build APK mới..."
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
             git add config/sources.json config/tv_channels_clean.m3u app/src/main/assets/tv_channels_clean.m3u .config config/version.json app/build.gradle.kts
             if ! git diff --cached --quiet; then
-              BUILD_FILES_CHANGED=$(git diff --cached --name-only | grep -E '^(app/|launcher/|config/version\.json)' | grep -v '^app/src/main/assets/tv_channels_clean\.m3u$' || true)
-              git commit -m "feat(auto-pilot): tự động phát hiện, vá nguồn phim & cập nhật kênh TV [skip ci]"
+              CHANGED_LIST=$(git diff --cached --name-only | tr '\n' ' ')
+              git commit -m "feat(auto-pilot): tự lọc link chết, thêm link dự phòng mới & tự build APK [skip ci]"
               git pull --rebase --autostash origin main
               git push origin main
-              if [ -n "$BUILD_FILES_CHANGED" ]; then
-                echo "🚀 Phát hiện thay đổi mã nguồn/phiên bản ($BUILD_FILES_CHANGED), kích hoạt Build APK..."
-                gh workflow run build-apk.yml --ref main || echo "Đã kích hoạt tự động qua push"
-              else
-                echo "ℹ️ Chỉ cập nhật cấu hình/kênh động (app tải trực tiếp từ GitHub Raw), không cần rebuild APK."
-              fi
+              echo "🚀 Kích hoạt tự động Build DuyTV APK mới ($CHANGED_LIST)..."
+              gh workflow run build-apk.yml --ref main
             else
               echo "✅ Không có thay đổi thực tế cần commit."
             fi
           else
-            echo "✅ Toàn bộ hệ thống nguồn phim và kênh TV đang hoàn hảo 100%. Không cần build lại."
+            echo "✅ Toàn bộ hệ thống nguồn phim, bóng đá và kênh TV đang hoàn hảo 100%. Không cần build lại."
           fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
