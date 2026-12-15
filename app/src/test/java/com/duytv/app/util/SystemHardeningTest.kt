@@ -221,4 +221,16 @@ class SystemHardeningTest {
         assertFalse(com.duytv.app.data.WatchHistoryManager.hasNewerEpisode("Tập 12", "Tập 12"))
         assertFalse(com.duytv.app.data.WatchHistoryManager.hasNewerEpisode("Full", "Full"))
     }
+
+    @Test
+    fun `SeasonalThemeHelper resolves winter christmas and off modes accurately`() {
+        val xmas = java.util.Calendar.getInstance().apply { set(2026, java.util.Calendar.DECEMBER, 24) }
+        val winter = com.duytv.app.util.SeasonalThemeHelper.getTheme(com.duytv.app.util.SeasonalThemeHelper.SeasonMode.AUTO, xmas)
+        assertEquals(com.duytv.app.util.SeasonalThemeHelper.SeasonMode.WINTER, winter.effectiveSeason)
+        assertEquals("🎄 GIÁNG SINH", winter.badgeText)
+        assertEquals(com.duytv.app.util.SeasonalThemeHelper.ParticleKind.SNOW, winter.particleKind)
+
+        val off = com.duytv.app.util.SeasonalThemeHelper.getTheme(com.duytv.app.util.SeasonalThemeHelper.SeasonMode.OFF, xmas)
+        assertEquals(com.duytv.app.util.SeasonalThemeHelper.ParticleKind.NONE, off.particleKind)
+    }
 }

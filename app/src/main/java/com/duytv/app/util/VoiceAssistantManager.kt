@@ -332,9 +332,16 @@ class VoiceAssistantManager(
                         return
                     }
 
-                    // Tự động chốt lệnh sau 1300ms nếu người dùng ngừng nói (giữ nguyên partial nếu Katniss trả matches=[])
+                    // Tự động chốt lệnh nhanh (900ms cho lệnh ngắn rõ nghĩa, 1300ms cho câu tìm phim dài)
+                    val lowPartial = partial.trim().lowercase()
+                    val wordCount = lowPartial.split(Regex("\\s+")).count { it.isNotBlank() }
+                    val isMovieSearchPrefix = lowPartial.startsWith("mở phim") ||
+                        lowPartial.startsWith("tìm phim") ||
+                        lowPartial.startsWith("xem phim") ||
+                        lowPartial.startsWith("bật phim")
+                    val silenceDelayMs = if (!isMovieSearchPrefix && wordCount in 1..4) 900L else 1300L
                     mainHandler.removeCallbacks(silenceWatchdog)
-                    mainHandler.postDelayed(silenceWatchdog, 1300L)
+                    mainHandler.postDelayed(silenceWatchdog, silenceDelayMs)
                 }
             }
 
