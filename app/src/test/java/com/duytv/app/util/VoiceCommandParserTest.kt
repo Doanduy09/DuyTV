@@ -330,5 +330,16 @@ class VoiceCommandParserTest {
 
         val sub = VoiceCommandParser.parse("đổi sang vietsub", channels)
         assertEquals(VoiceCommand.SwitchDubbingMode(preferDub = false), sub)
+
+        val typoDub = VoiceCommandParser.parse("đổi sang tuyết minh", channels)
+        assertEquals(VoiceCommand.SwitchDubbingMode(preferDub = true), typoDub)
+
+        val typoSub = VoiceCommandParser.parse("đổi sang việt sấp", channels)
+        assertEquals(VoiceCommand.SwitchDubbingMode(preferDub = false), typoSub)
+
+        assertTrue(VoiceCommandParser.isQuickTriggerCommand("mở tiếp phim đang xem"))
+        assertTrue(VoiceCommandParser.isQuickTriggerCommand("đổi sang thuyết minh"))
+        assertTrue(VoiceCommandParser.isQuickTriggerCommand("đổi sang vietsub"))
+        assertTrue(VoiceCommandParser.isQuickTriggerCommand("về trang chủ"))
     }
 }

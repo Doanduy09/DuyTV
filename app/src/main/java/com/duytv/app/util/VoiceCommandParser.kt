@@ -252,11 +252,17 @@ object VoiceCommandParser {
             "vinh long" to "vĩnh long",
             "vĩnh lăng" to "vĩnh long",
             "xctv" to "sctv",
-            "ét xê tê ve" to "sctv"
+            "ét xê tê ve" to "sctv",
+            "tuyết minh" to "thuyết minh",
+            "việt sấp" to "vietsub",
+            "việt sub" to "vietsub",
+            "duy ti vi" to "duytv",
+            "juy tv" to "duytv"
         )
         for ((wrong, right) in corrections) {
             text = text.replace(wrong, right)
         }
+        text = text.replace(Regex("(?<!\\p{L})thuyết\\s+min(?!\\p{L})"), "thuyết minh")
 
         // Tự động sửa lỗi Google STT nhận nhầm "mở đài" thành "ở đài" hoặc "ở kênh" (dùng ranh giới Unicode tránh hỏng "mở đài" -> "mmở đài")
         text = text.replace(Regex("(?<!\\p{L})(em\\s+)?ở\\s+(đài|kênh)(?!\\p{L})"), "mở $2")
@@ -323,7 +329,12 @@ object VoiceCommandParser {
                t == "kênh trước" || t == "kênh lùi" ||
                t == "tập tiếp" || t == "tập tiếp theo" || t == "tập trước" ||
                t == "tràn viền" || t == "toàn màn hình" ||
-               t == "quay lại" || t == "thoát" ||
+               t == "quay lại" || t == "thoát" || t == "thoát ra" || t == "về trang chủ" ||
+               t == "mở duytv" || t == "vào duytv" ||
+               t == "mở tiếp phim" || t == "mở tiếp phim đang xem" || t == "xem tiếp phim" || t == "coi tiếp phim" ||
+               t == "đổi sang thuyết minh" || t == "chuyển thuyết minh" ||
+               t == "đổi sang vietsub" || t == "chuyển vietsub" ||
+               t == "đổi server" || t == "đổi máy chủ" ||
                t == "bỏ qua mở đầu" || t == "skip intro" || t == "qua mở đầu" ||
                t == "lọc giọng nói" || t == "rõ lời thoại" || t == "bật phụ đề" || t == "tắt phụ đề" ||
                t == "nhanh hơn" || t == "chậm lại" || t == "tốc độ bình thường"

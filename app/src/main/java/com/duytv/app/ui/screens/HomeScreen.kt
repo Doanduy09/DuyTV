@@ -1,6 +1,14 @@
 package com.duytv.app.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import com.duytv.app.util.SeasonalThemeHelper
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -477,13 +485,63 @@ fun HomeScreen(
         arrayOf(vtv, thvl, htv, vtvcab, quocte, tinh)
     }
 
+    var seasonalMode by remember { mutableStateOf(SeasonalThemeHelper.getSavedMode(context)) }
+    val seasonalTheme = remember(seasonalMode) { SeasonalThemeHelper.getTheme(seasonalMode) }
+    val isLowRamSeasonal = remember(context) {
+        (context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(DarkBg)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        Color(seasonalTheme.topBgHex),
+                        Color(seasonalTheme.midBgHex),
+                        Color(seasonalTheme.bottomBgHex)
+                    )
+                )
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
+        if (!isLowRamSeasonal && seasonalTheme.particleKind != SeasonalThemeHelper.ParticleKind.NONE) {
+            val trans = rememberInfiniteTransition(label = "app_seasonal_particles")
+            val phase by trans.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 15_000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "app_particle_phase"
+            )
+            val pColor = when (seasonalTheme.particleKind) {
+                SeasonalThemeHelper.ParticleKind.SNOW -> Color(0xFFE0F2FE)
+                SeasonalThemeHelper.ParticleKind.BLOSSOM -> Color(0xFFFDE047)
+                SeasonalThemeHelper.ParticleKind.SUN_MOTE -> Color(0xFF7DD3FC)
+                SeasonalThemeHelper.ParticleKind.LEAF -> Color(0xFFFBBF24)
+                SeasonalThemeHelper.ParticleKind.NONE -> Color.Transparent
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val count = 12
+                for (i in 0 until count) {
+                    val seed = (i * 67 + 13) % 100
+                    val speedMul = 0.7f + (seed % 5) * 0.14f
+                    val baseX = ((i + 0.5f) / count.toFloat()) * w
+                    val drift = kotlin.math.sin((phase * 6.283f + i) * 1.1f) * (w * 0.02f)
+                    val yNorm = (phase * speedMul + (seed / 100f)) % 1f
+                    drawCircle(
+                        color = pColor.copy(alpha = 0.22f),
+                        radius = 3f + (seed % 3) * 1.5f,
+                        center = androidx.compose.ui.geometry.Offset((baseX + drift).coerceIn(0f, w), yNorm * h)
+                    )
+                }
+            }
+        }
         LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -524,6 +582,35 @@ fun HomeScreen(
                                 Text(
                                     text = if (isSilentSyncing || isLoading) "⚡ ĐANG ĐỒNG BỘ..." else "4K • ${screenConfig.screenSummaryBadge}",
                                     color = if (isSilentSyncing || isLoading) Color(0xFFFFD600) else Color(0xFF00E676),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+                            val seasonInter = remember { MutableInteractionSource() }
+                            val seasonFoc by seasonInter.collectIsFocusedAsState()
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (seasonFoc) AccentRed else Color(seasonalTheme.accentHex).copy(alpha = 0.18f))
+                                    .border(
+                                        width = if (seasonFoc) 1.5.dp else 1.dp,
+                                        color = if (seasonFoc) Color.White else Color(seasonalTheme.accentHex),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable(interactionSource = seasonInter, indication = null) {
+                                        val modes = SeasonalThemeHelper.SeasonMode.values()
+                                        val next = modes[(seasonalMode.ordinal + 1) % modes.size]
+                                        seasonalMode = next
+                                        SeasonalThemeHelper.saveMode(context, next)
+                                        Toast.makeText(context, "Giao diện mùa: ${next.label}", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = seasonalTheme.badgeText,
+                                    color = if (seasonFoc) Color.White else Color(seasonalTheme.accentHex),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )

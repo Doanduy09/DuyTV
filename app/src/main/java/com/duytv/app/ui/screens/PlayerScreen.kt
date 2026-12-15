@@ -1050,7 +1050,7 @@ private fun PlayerScreenContent(
                     if (zeroStallFailoverEnabled && getActiveLiveUrls().size > 1) {
                         stallTimerJob?.cancel()
                         stallTimerJob = scope.launch {
-                            delay(if (isLive) 4500L else 5500L) // Chờ 4.5s (Live) / 5.5s (Phim) rồi tự động đổi sang Server dự phòng
+                            delay(if (isLive) 3000L else 4500L) // Chờ 3.0s (Live) / 4.5s (Phim) rồi tự động đổi sang Server dự phòng
                             val allUrls = getActiveLiveUrls()
                             if (allUrls.size > 1) {
                                 val backupCandidates = allUrls.filterNot { it == currentStreamUrl }
