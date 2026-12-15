@@ -87,6 +87,18 @@ http://live-hq.evgcdn.net/live/285b59a111d76974225a8e3004bfc31a509/playlist.m3u8
 #EXTINF:-1 tvg-id="cần_thơ_hd" tvg-name="Cần Thơ HD" tvg-logo="https://i.imgur.com/CTnW7xL.png" group-title="Đài Tỉnh Thành",Cần Thơ HD
 https://live.canthotv.vn/live/tv/chunklist.m3u8
 
-#EXTINF:-1 tvg-id="cần_thơ_hd_bk" tvg-name="Cần Thơ HD (Dự Phòng)" tvg-logo="https://i.imgur.com/CTnW7xL.png" group-title="Đài Tỉnh Thành",Cần Thơ HD (Dự Phòng)
+#EXTINF:-1 tvg-id="cần_thơ_hd_bk" tvg-name="Cần Thơ HD (Dự Phòng)" tvg-logo="https://i.imgur.com/qWWpYRR.png" group-title="Đài Tỉnh Thành",Cần Thơ HD (Dự Phòng)
 https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8
+
+#EXTINF:-1 tvg-id="đồng_tháp_1_hd_bk" tvg-name="Đồng Tháp 1 HD (Dự Phòng)" tvg-logo="https://i.imgur.com/vZYlGIW.png" group-title="Đài Tỉnh Thành",Đồng Tháp 1 HD (Dự Phòng)
+https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8
+
+#EXTINF:-1 tvg-id="hà_nội_1_hd_bk2" tvg-name="Hà Nội 1 HD (Dự Phòng 2)" tvg-logo="https://i.postimg.cc/hvL15x02/Hanoi-TV1.png" group-title="Đài Tỉnh Thành",Hà Nội 1 HD (Dự Phòng 2)
+https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8
+
+#EXTINF:-1 tvg-id="antv_hd" tvg-name="ANTV HD" tvg-logo="" group-title="VTV Quốc Gia",ANTV HD
+https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8
+
+#EXTINF:-1 tvg-id="qpvn_hd" tvg-name="QPVN HD" tvg-logo="https://i.imgur.com/qWWpYRR.png" group-title="VTV Quốc Gia",QPVN HD
+https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8
 
