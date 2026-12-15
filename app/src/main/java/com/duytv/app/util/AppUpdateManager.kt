@@ -69,6 +69,10 @@ object AppUpdateManager {
     internal fun verifyOptionalSha256(file: File, expectedSha256: String?): Boolean =
         verifyRequiredSha256(file, expectedSha256)
 
+    internal fun hasVerifiedCachedApk(file: File, expectedSha256: String?, minBytes: Long = 1_000_000L): Boolean {
+        return file.exists() && file.length() >= minBytes && verifyRequiredSha256(file, expectedSha256)
+    }
+
     private const val PREFS_NAME = "duytv_update_prefs"
     private const val KEY_LAST_CHECK_TIME = "last_check_timestamp"
     private const val KEY_IGNORED_VERSION = "ignored_version_code"
@@ -152,6 +156,46 @@ object AppUpdateManager {
         null
     }
 
+    suspend fun preDownloadIfNeeded(context: Context, versionInfo: AppVersionInfo): Boolean = withContext(Dispatchers.IO) {
+        val outFile = File(context.cacheDir, "DuyTV-ota-update.apk")
+        if (hasVerifiedCachedApk(outFile, versionInfo.sha256)) return@withContext true
+        if ((context.cacheDir.usableSpace) < 150L * 1024 * 1024) return@withContext false
+
+        val tmpFile = File(context.cacheDir, "DuyTV-ota-update.apk.tmp")
+        try { if (tmpFile.exists()) tmpFile.delete() } catch (_: Exception) {}
+
+        val ts = System.currentTimeMillis()
+        val rawUrls = listOfNotNull(
+            versionInfo.apkUrlCloud.trim().takeIf { it.startsWith("https://", ignoreCase = true) },
+            LATEST_RELEASE_APK_URL
+        ).distinct()
+        for (raw in rawUrls) {
+            val url = if (raw.contains("?")) "$raw&t=$ts" else "$raw?t=$ts"
+            try {
+                val req = Request.Builder().url(url).header("Cache-Control", "no-cache").build()
+                downloadClient.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use
+                    val body = res.body ?: return@use
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            input.copyTo(output, 32 * 1024)
+                            output.flush()
+                        }
+                    }
+                    if (hasVerifiedCachedApk(tmpFile, versionInfo.sha256)) {
+                        if (outFile.exists()) outFile.delete()
+                        if (tmpFile.renameTo(outFile)) return@withContext true
+                    } else {
+                        tmpFile.delete()
+                    }
+                }
+            } catch (_: Exception) {
+                try { if (tmpFile.exists()) tmpFile.delete() } catch (_: Exception) {}
+            }
+        }
+        false
+    }
+
     suspend fun downloadAndInstallApk(
         context: Context,
         versionInfo: AppVersionInfo,
@@ -159,6 +203,13 @@ object AppUpdateManager {
         onError: (String) -> Unit
     ) = withContext(Dispatchers.IO) {
         val outFile = File(context.cacheDir, "DuyTV-ota-update.apk")
+        if (hasVerifiedCachedApk(outFile, versionInfo.sha256)) {
+            withContext(Dispatchers.Main) {
+                onProgress(100)
+                triggerInstallIntent(context, outFile, onError)
+            }
+            return@withContext
+        }
         try {
             if (outFile.exists()) outFile.delete()
         } catch (_: Exception) {}

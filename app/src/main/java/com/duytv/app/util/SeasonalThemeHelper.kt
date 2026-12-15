@@ -1,11 +1,14 @@
 package com.duytv.app.util
 
 import android.content.Context
+import android.content.Intent
 import java.util.Calendar
 import kotlin.math.floor
 import kotlin.math.sin
 
 object SeasonalThemeHelper {
+    const val ACTION_SEASON_SYNC = "com.duytv.ACTION_SEASON_SYNC"
+    const val EXTRA_SEASON_MODE = "season_mode"
     private const val PREFS = "duytv_seasonal_prefs"
     private const val KEY_MODE = "seasonal_mode"
     private const val PI = 3.141592653589793
@@ -41,11 +44,20 @@ object SeasonalThemeHelper {
         return SeasonMode.fromKey(raw)
     }
 
-    fun saveMode(context: Context, mode: SeasonMode) {
+    fun saveMode(context: Context, mode: SeasonMode, broadcast: Boolean = true) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_MODE, mode.key)
             .apply()
+        if (broadcast) {
+            try {
+                context.sendBroadcast(
+                    Intent(ACTION_SEASON_SYNC)
+                        .setPackage("com.duytv.launcher")
+                        .putExtra(EXTRA_SEASON_MODE, mode.key)
+                )
+            } catch (_: Exception) {}
+        }
     }
 
     private fun jdFromDate(d: Int, m: Int, y: Int): Int {

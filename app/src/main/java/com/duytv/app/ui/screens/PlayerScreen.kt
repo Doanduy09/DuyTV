@@ -4345,19 +4345,29 @@ private fun createConfiguredExoPlayer(
     subtitleUrl: String?,
     initialPositionMs: Long
 ): ExoPlayer {
+    val hwProfile = com.duytv.app.util.HardwareOptimizer.getProfile(context)
     val loadControl = com.duytv.app.util.HardwareOptimizer.buildLoadControl(context, isLive)
     val renderersFactory = com.duytv.app.util.HardwareOptimizer.buildRenderersFactory(context)
     val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
-        setParameters(
-            buildUponParameters()
-                .clearVideoSizeConstraints()
+        val paramsBuilder = buildUponParameters()
+            .clearVideoSizeConstraints()
+            .setAllowVideoMixedMimeTypeAdaptiveness(true)
+            .setAllowVideoNonSeamlessAdaptiveness(true)
+        if (hwProfile.isLowRamDevice) {
+            // TV RAM yếu (Sharp 1.5-2GB): giới hạn 1080p / 8Mbps & bật ABR tự thích nghi để vào hình tức thì, không đứng hình
+            paramsBuilder
+                .setMaxVideoSize(1920, 1080)
+                .setMaxVideoBitrate(8_000_000)
+                .setForceHighestSupportedBitrate(false)
+        } else {
+            // Shield TV / Box mạnh: bung tối đa 4K & bitrate cao nhất
+            paramsBuilder
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .setMaxVideoBitrate(Int.MAX_VALUE)
                 .setMaxAudioBitrate(Int.MAX_VALUE)
                 .setForceHighestSupportedBitrate(true)
-                .setAllowVideoMixedMimeTypeAdaptiveness(true)
-                .setAllowVideoNonSeamlessAdaptiveness(true)
-        )
+        }
+        setParameters(paramsBuilder)
     }
     val mediaSource = buildStreamMediaSource(context, streamUrl, isLive, subtitleUrl)
     return ExoPlayer.Builder(context, renderersFactory)

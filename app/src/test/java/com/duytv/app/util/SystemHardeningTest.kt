@@ -233,4 +233,18 @@ class SystemHardeningTest {
         val off = com.duytv.app.util.SeasonalThemeHelper.getTheme(com.duytv.app.util.SeasonalThemeHelper.SeasonMode.OFF, xmas)
         assertEquals(com.duytv.app.util.SeasonalThemeHelper.ParticleKind.NONE, off.particleKind)
     }
+
+    @Test
+    fun `AppUpdateManager reuses only sha256-verified cached apk`() {
+        val tmp = java.io.File.createTempFile("duytv_ota_test", ".apk")
+        try {
+            tmp.writeBytes(ByteArray(128) { 0x5A })
+            val sha = AppUpdateManager.computeFileSha256(tmp)
+            assertTrue(AppUpdateManager.hasVerifiedCachedApk(tmp, sha, minBytes = 64L))
+            assertFalse(AppUpdateManager.hasVerifiedCachedApk(tmp, sha, minBytes = 1024L))
+            assertFalse(AppUpdateManager.hasVerifiedCachedApk(tmp, "0".repeat(64), minBytes = 64L))
+        } finally {
+            tmp.delete()
+        }
+    }
 }
