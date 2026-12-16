@@ -19,32 +19,36 @@ data class FootballMatch(
 )
 
 data class FootballMatchGroup(
-    val id: String,
-    val homeTeam: String,
-    val awayTeam: String,
-    val kickoffTime: String,
-    val tournament: String,
+    val id: String = "",
+    val homeTeam: String = "",
+    val awayTeam: String = "",
+    val kickoffTime: String = "",
+    val tournament: String = "",
     val logo: String? = null,
     val awayLogo: String? = null,
     val streams: List<MatchStreamItem> = emptyList()
 )
 
 data class MatchStreamItem(
-    val title: String,
-    val commentator: String,
-    val streamUrl: String
+    val title: String = "",
+    val commentator: String = "",
+    val streamUrl: String = ""
 )
 
 data class TvChannel(
-    val id: String,
-    val name: String,
+    val id: String = "",
+    val name: String = "",
     val logoUrl: String? = null,
-    val streamUrl: String,
+    val streamUrl: String = "",
     val groupTitle: String = "Truyền Hình",
     val backupUrls: List<String> = emptyList()
 ) {
-    fun allStreamUrls(): List<String> =
-        (listOf(streamUrl) + backupUrls).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    @Suppress("USELESS_ELVIS", "UNCHECKED_CAST")
+    fun allStreamUrls(): List<String> {
+        val primary = (streamUrl as String?).orEmpty()
+        val extras = (backupUrls as List<String?>?).orEmpty().filterNotNull()
+        return (listOf(primary) + extras).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    }
 }
 
 data class TvSportsData(

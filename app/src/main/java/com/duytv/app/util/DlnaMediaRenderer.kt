@@ -31,14 +31,21 @@ object DlnaMediaRenderer {
     private const val SSDP_PORT = 1900
     const val UDN = "uuid:duytv-sharp-aquos-renderer"
 
+    @Volatile
     private var appContext: Context? = null
+    @Volatile
     private var multicastLock: WifiManager.MulticastLock? = null
+    @Volatile
     private var job: Job? = null
+    @Volatile
+    private var ssdpSocket: MulticastSocket? = null
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
         Log.w(TAG, "DLNA coroutine error (recovered via SupervisorJob): ${throwable.message}")
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    @Volatile
     private var nsdManager: NsdManager? = null
+    @Volatile
     private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
 
     fun getLocalIpv4Address(): String {
@@ -50,7 +57,7 @@ object DlnaMediaRenderer {
                 for (addr in addrs) {
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
                         val host = addr.hostAddress ?: continue
-                        if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
+                        if (LanMediaServer.isPrivateOrLoopbackIp(host) && !host.startsWith("127.")) {
                             return host
                         }
                     }
@@ -62,9 +69,11 @@ object DlnaMediaRenderer {
 
     fun getUdn(): String = appContext?.let { HardwareOptimizer.getUdn(it) } ?: UDN
 
+    @Synchronized
     fun start(context: Context) {
         if (job?.isActive == true) return
-        appContext = context.applicationContext
+        val appCtx = context.applicationContext
+        appContext = appCtx
 
         // 1. Chỉ kích hoạt MulticastLock trên TV để nhận gói tin SSDP UDP 1900 (tránh hao pin trên điện thoại)
         if (HardwareOptimizer.isTvDevice(context)) {
@@ -120,14 +129,16 @@ object DlnaMediaRenderer {
     }
 
     private suspend fun runSsdpResponder() {
-        while (scope.isActive) {
+        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             var socket: MulticastSocket? = null
             try {
                 val group = InetAddress.getByName(SSDP_MULTICAST_IP)
                 socket = try {
                     MulticastSocket(null).apply {
                         reuseAddress = true
+                        soTimeout = 3000
                         bind(InetSocketAddress(SSDP_PORT))
+                        @Suppress("DEPRECATION")
                         joinGroup(group)
                         timeToLive = 4
                     }
@@ -135,27 +146,36 @@ object DlnaMediaRenderer {
                     Log.w(TAG, "Port 1900 đang được chia sẻ, mở socket đa hướng phụ: ${be.message}")
                     MulticastSocket(0).apply {
                         reuseAddress = true
+                        soTimeout = 3000
+                        @Suppress("DEPRECATION")
                         joinGroup(group)
                         timeToLive = 4
                     }
                 }
+                ssdpSocket = socket
 
                 Log.i(TAG, "DuyTV SSDP DMR đang lắng nghe tại $SSDP_MULTICAST_IP:$SSDP_PORT")
                 val buffer = ByteArray(2048)
 
-                while (scope.isActive) {
-                    val packet = DatagramPacket(buffer, buffer.size)
-                    socket.receive(packet)
-                    val data = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                while (kotlinx.coroutines.currentCoroutineContext().isActive && !socket.isClosed) {
+                    try {
+                        val packet = DatagramPacket(buffer, buffer.size)
+                        socket.receive(packet)
+                        val data = String(packet.data, 0, packet.length, Charsets.UTF_8)
 
-                    if (data.startsWith("M-SEARCH", ignoreCase = true)) {
-                        handleMSearch(socket, packet, data)
+                        if (data.startsWith("M-SEARCH", ignoreCase = true)) {
+                            handleMSearch(socket, packet, data)
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // Kiểm tra lại isActive mỗi 3 giây
                     }
                 }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.d(TAG, "SSDP Socket exception: ${e.message}. Tự khởi động lại sau 3s...")
             } finally {
                 try { socket?.close() } catch (_: Exception) {}
+                if (ssdpSocket === socket) ssdpSocket = null
             }
             delay(3000)
         }
@@ -205,49 +225,58 @@ object DlnaMediaRenderer {
 
     private suspend fun runPeriodicAliveAnnouncer() {
         val group = InetAddress.getByName(SSDP_MULTICAST_IP)
-        while (scope.isActive) {
+        while (kotlinx.coroutines.currentCoroutineContext().isActive) {
             try {
                 val localIp = getLocalIpv4Address()
                 if (localIp != "127.0.0.1") {
-                    val socket = MulticastSocket().apply { timeToLive = 4 }
-                    val targets = listOf(
-                        "upnp:rootdevice",
-                        "urn:schemas-upnp-org:device:MediaRenderer:1",
-                        "urn:schemas-upnp-org:service:AVTransport:1"
-                    )
+                    MulticastSocket().use { socket ->
+                        socket.timeToLive = 4
+                        val targets = listOf(
+                            "upnp:rootdevice",
+                            "urn:schemas-upnp-org:device:MediaRenderer:1",
+                            "urn:schemas-upnp-org:service:AVTransport:1"
+                        )
 
-                    for (target in targets) {
-                        val notifyMsg = "NOTIFY * HTTP/1.1\r\n" +
-                                "HOST: $SSDP_MULTICAST_IP:$SSDP_PORT\r\n" +
-                                "CACHE-CONTROL: max-age=1800\r\n" +
-                                "LOCATION: http://$localIp:${LanMediaServer.PORT}/upnp/description.xml\r\n" +
-                                "NT: $target\r\n" +
-                                "NTS: ssdp:alive\r\n" +
-                                "SERVER: Linux/4.4 UPnP/1.0 DuyTV/${com.duytv.app.BuildConfig.VERSION_NAME}\r\n" +
-                                "USN: ${getUdn()}::$target\r\n" +
-                                "BOOTID.UPNP.ORG: 1\r\n" +
-                                "CONFIGID.UPNP.ORG: 1\r\n\r\n"
+                        for (target in targets) {
+                            val notifyMsg = "NOTIFY * HTTP/1.1\r\n" +
+                                    "HOST: $SSDP_MULTICAST_IP:$SSDP_PORT\r\n" +
+                                    "CACHE-CONTROL: max-age=1800\r\n" +
+                                    "LOCATION: http://$localIp:${LanMediaServer.PORT}/upnp/description.xml\r\n" +
+                                    "NT: $target\r\n" +
+                                    "NTS: ssdp:alive\r\n" +
+                                    "SERVER: Linux/4.4 UPnP/1.0 DuyTV/${com.duytv.app.BuildConfig.VERSION_NAME}\r\n" +
+                                    "USN: ${getUdn()}::$target\r\n" +
+                                    "BOOTID.UPNP.ORG: 1\r\n" +
+                                    "CONFIGID.UPNP.ORG: 1\r\n\r\n"
 
-                        val bytes = notifyMsg.toByteArray(Charsets.UTF_8)
-                        val packet = DatagramPacket(bytes, bytes.size, group, SSDP_PORT)
-                        socket.send(packet)
+                            val bytes = notifyMsg.toByteArray(Charsets.UTF_8)
+                            val packet = DatagramPacket(bytes, bytes.size, group, SSDP_PORT)
+                            socket.send(packet)
+                        }
                     }
-                    socket.close()
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
             delay(20000) // Thông báo mỗi 20 giây một lần
         }
     }
 
+    @Synchronized
     fun stop() {
+        try { ssdpSocket?.close() } catch (_: Exception) {}
+        ssdpSocket = null
         try { job?.cancel() } catch (_: Exception) {}
+        job = null
         try {
             if (multicastLock?.isHeld == true) {
                 multicastLock?.release()
             }
         } catch (_: Exception) {}
+        multicastLock = null
         try {
             nsdRegistrationListener?.let { nsdManager?.unregisterService(it) }
         } catch (_: Exception) {}
+        nsdRegistrationListener = null
     }
 }

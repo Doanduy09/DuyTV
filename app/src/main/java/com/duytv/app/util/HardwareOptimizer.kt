@@ -91,7 +91,7 @@ object HardwareOptimizer {
                     fingerprint.contains("tensor") || fingerprint.contains("gs101") ||
                     fingerprint.contains("gs201") || fingerprint.contains("zuma") -> SocFamily.EXYNOS_TENSOR
 
-                fingerprint.contains("mt") || fingerprint.contains("mediatek") ||
+                Regex("\\bmt\\d|mtk").containsMatchIn(fingerprint) || fingerprint.contains("mediatek") ||
                     fingerprint.contains("pentonic") || fingerprint.contains("dimensity") ||
                     fingerprint.contains("helio") -> SocFamily.MEDIATEK
 
@@ -113,9 +113,9 @@ object HardwareOptimizer {
                 (socFamily == SocFamily.MEDIATEK || socFamily == SocFamily.ROCKCHIP || socFamily == SocFamily.ALLWINNER)
             val allowHardwareBitmaps = !hasLegacyHwBitmapBug
 
-            // Bật hàng đợi giải mã bất đồng bộ (Async MediaCodec Queueing) trên Android 12+ (API 31+)
+            // Bật hàng đợi giải mã bất đồng bộ (Async MediaCodec Queueing) trên Android 12+ (API 31+) thiết bị RAM khá trở lên
             // giúp màn hình 120Hz/144Hz trên Tablet/Phone (như Xiaomi Pad 7 Pro) và TV đời mới mượt tuyệt đối.
-            val useAsyncMediaCodec = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            val useAsyncMediaCodec = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isLowRam
 
             val profile = when {
                 totalRamMb >= 5500L -> HardwareProfile(
@@ -197,14 +197,14 @@ object HardwareOptimizer {
             DefaultLoadControl.Builder()
                 .setAllocator(allocator)
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 1500,
-                    /* maxBufferMs = */ 12000,
-                    /* bufferForPlaybackMs = */ 400, // Instant play in 400ms (cắt giảm từ 1200ms xuống 400ms)
-                    /* bufferForPlaybackAfterRebufferMs = */ 800
+                    /* minBufferMs = */ 3000,
+                    /* maxBufferMs = */ 15000,
+                    /* bufferForPlaybackMs = */ 800,
+                    /* bufferForPlaybackAfterRebufferMs = */ 1500
                 )
                 .setBackBuffer(0, false)
                 .setTargetBufferBytes(if (profile.isLowRamDevice) 12 * 1024 * 1024 else 20 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                .setPrioritizeTimeOverSizeThresholds(!profile.isLowRamDevice)
                 .build()
         } else {
             DefaultLoadControl.Builder()
@@ -217,7 +217,7 @@ object HardwareOptimizer {
                 )
                 .setBackBuffer(if (profile.isLowRamDevice) 5000 else 15000, false)
                 .setTargetBufferBytes(profile.vodTargetBufferBytes)
-                .setPrioritizeTimeOverSizeThresholds(true)
+                .setPrioritizeTimeOverSizeThresholds(!profile.isLowRamDevice)
                 .build()
         }
     }
@@ -226,13 +226,20 @@ object HardwareOptimizer {
     fun buildRenderersFactory(context: Context): DefaultRenderersFactory {
         val profile = getProfile(context)
         return DefaultRenderersFactory(context).apply {
-            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             setEnableDecoderFallback(true)
             if (profile.useAsyncMediaCodec) {
                 forceEnableMediaCodecAsynchronousQueueing()
             }
         }
     }
+
+    @Volatile
+    private var cachedIsTvDevice: Boolean? = null
+
+    private val REGEX_TV_BOX_KEYWORD = Regex(
+        "\\b(?:box|tv|stb|dongle|droidlogic|x96|tanix|tx3|mecool|ugoos|shield|chromecast|h96|magicsee)\\b"
+    )
 
     /**
      * [✅ ĐÃ CHUẨN - MỞ RỘNG TV BOX & GOOGLE TV]
@@ -241,10 +248,11 @@ object HardwareOptimizer {
      * Trả về true nếu là TV hoặc Android TV Box; false nếu là Phone, Fold hoặc Tablet (như Xiaomi Pad 7 Pro 1163dp).
      */
     fun isTvDevice(context: Context): Boolean {
+        cachedIsTvDevice?.let { return it }
         return try {
             val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
             val pm = context.packageManager
-            when {
+            val result = when {
                 uiModeManager?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION -> true
                 pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) -> true
                 @Suppress("DEPRECATION")
@@ -252,6 +260,8 @@ object HardwareOptimizer {
                 !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN) -> true
                 else -> isTvBoxHardware(context)
             }
+            cachedIsTvDevice = result
+            result
         } catch (_: Exception) {
             false
         }
@@ -259,17 +269,19 @@ object HardwareOptimizer {
 
     private fun isTvBoxHardware(context: Context): Boolean {
         return try {
+            val pm = context.packageManager
+            // Điện thoại di động thực thụ (có sóng di động + màn hình cảm ứng) không bao giờ là TV Box
+            if (pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY) &&
+                pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
+            ) {
+                return false
+            }
             val fp = "${Build.HARDWARE} ${Build.BOARD} ${Build.MODEL} ${Build.DEVICE} ${Build.PRODUCT}".lowercase()
-            val hasBoxKeyword = fp.contains("box") || fp.contains("tv") || fp.contains("stb") ||
-                fp.contains("dongle") || fp.contains("droidlogic") || fp.contains("x96") ||
-                fp.contains("tanix") || fp.contains("tx3") || fp.contains("mecool") ||
-                fp.contains("ugoos") || fp.contains("shield") || fp.contains("chromecast") ||
-                fp.contains("h96") || fp.contains("magicsee")
-            if (hasBoxKeyword) return true
+            if (REGEX_TV_BOX_KEYWORD.containsMatchIn(fp)) return true
 
             // Kiểm tra phần cứng không có pin (Battery absent) - Đặc trưng của 100% Android Box & TV cắm nguồn AC liên tục
             val ifilter = android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)
-            val bStatus = context.registerReceiver(null, ifilter)
+            val bStatus = context.applicationContext.registerReceiver(null, ifilter)
             val hasBattery = bStatus?.getBooleanExtra(android.os.BatteryManager.EXTRA_PRESENT, true) ?: true
             !hasBattery
         } catch (_: Exception) {
@@ -640,7 +652,7 @@ object HardwareOptimizer {
             if (m == "video/hevc") hwHevc = true
             if (m == "video/av01") hwAv1 = true
             if (m == "video/x-vnd.on2.vp9") hwVp9 = true
-            if (c.maxWidth >= 3840 || c.maxHeight >= 2160) hw4k = true
+            if (c.maxWidth >= 3840 && c.maxHeight >= 2160) hw4k = true
         }
         return HardwareCodecCapabilities(
             hasHwHevc = hwHevc,

@@ -55,9 +55,27 @@ class VoiceOverlayActivity : ComponentActivity() {
         isOverlayActive = true
     }
 
+    override fun onPause() {
+        isOverlayActive = false
+        super.onPause()
+    }
+
     override fun onDestroy() {
         isOverlayActive = false
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                voiceManagerRef?.startListening()
+            } else {
+                finishWithoutAnim()
+            }
+        }
     }
 
     private fun isVoiceOrAssistKey(keyCode: Int): Boolean {
@@ -114,11 +132,16 @@ class VoiceOverlayActivity : ComponentActivity() {
 
         AppCacheManager.init(applicationContext, MovieRepository.getVerifiedOfficialChannels())
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        val hasAudioPerm = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPerm) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
         }
 
@@ -174,7 +197,9 @@ class VoiceOverlayActivity : ComponentActivity() {
                 val voiceState by voiceManager.state.collectAsState()
 
                 LaunchedEffect(Unit) {
-                    voiceManager.startListening()
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        voiceManager.startListening()
+                    }
                 }
 
                 LaunchedEffect(voiceState) {

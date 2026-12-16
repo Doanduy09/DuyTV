@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,10 +22,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -46,11 +51,12 @@ fun PhotoViewerScreen(
     title: String = "Ảnh từ điện thoại"
 ) {
     val context = LocalContext.current
+    val focusRequester = remember { FocusRequester() }
     val isLocalFile = remember(imagePathOrUrl) {
-        imagePathOrUrl.startsWith("/") || imagePathOrUrl.contains("cacheDir")
+        imagePathOrUrl.startsWith("/") || imagePathOrUrl.startsWith("file://") || imagePathOrUrl.contains("cacheDir")
     }
     val imageModel = remember(imagePathOrUrl, isLocalFile) {
-        if (isLocalFile) File(imagePathOrUrl) else imagePathOrUrl
+        if (isLocalFile) File(imagePathOrUrl.removePrefix("file://")) else imagePathOrUrl
     }
 
     val request = remember(imagePathOrUrl, imageModel) {
@@ -65,13 +71,17 @@ fun PhotoViewerScreen(
             .build()
     }
 
+    LaunchedEffect(Unit) {
+        try { focusRequester.requestFocus() } catch (_: Exception) {}
+    }
+
     BackHandler(onBack = onBack)
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusable()
+            .focusRequester(focusRequester)
             .clickable { onBack() }
     ) {
         AsyncImage(
@@ -85,24 +95,30 @@ fun PhotoViewerScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 28.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 560.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xDD0F172A))
                 .border(1.dp, Color(0xFF00E676), RoundedCornerShape(24.dp))
-                .padding(horizontal = 24.dp, vertical = 10.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "📷 $title",
                     color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                Spacer(modifier = Modifier.width(16.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = "Nhấn nút Quay lại (Back) để đóng",
+                    text = "Nhấn Back để đóng",
                     color = Color(0xFFA0AAB8),
-                    fontSize = 12.sp
+                    fontSize = 12.sp,
+                    maxLines = 1
                 )
             }
         }

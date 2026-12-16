@@ -23,7 +23,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.duytv.app.data.FootballMatchGroup
 import com.duytv.app.data.MatchStateHelper
 import com.duytv.app.data.MatchStatus
@@ -60,8 +63,13 @@ fun FootballMatchCard(
         else -> CardBg
     }
 
+    val context = LocalContext.current
+    var homeLogoFailed by remember(match.logo) { mutableStateOf(false) }
+    var awayLogoFailed by remember(match.awayLogo) { mutableStateOf(false) }
+
     Box(
         modifier = modifier
+            .zIndex(if (isHighlighted) 1f else 0f)
             .width(320.dp)
             .height(180.dp)
             .graphicsLayer {
@@ -146,10 +154,17 @@ fun FootballMatchCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
                 ) {
-                    if (!match.logo.isNullOrBlank()) {
+                    if (!match.logo.isNullOrBlank() && !homeLogoFailed) {
+                        val homeLogoReq = remember(match.logo, context) {
+                            ImageRequest.Builder(context)
+                                .data(match.logo)
+                                .size(96, 96)
+                                .build()
+                        }
                         AsyncImage(
-                            model = match.logo,
+                            model = homeLogoReq,
                             contentDescription = match.homeTeam,
+                            onError = { homeLogoFailed = true },
                             modifier = Modifier.size(36.dp),
                             contentScale = ContentScale.Fit
                         )
@@ -200,10 +215,17 @@ fun FootballMatchCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
                 ) {
-                    if (!match.awayLogo.isNullOrBlank()) {
+                    if (!match.awayLogo.isNullOrBlank() && !awayLogoFailed) {
+                        val awayLogoReq = remember(match.awayLogo, context) {
+                            ImageRequest.Builder(context)
+                                .data(match.awayLogo)
+                                .size(96, 96)
+                                .build()
+                        }
                         AsyncImage(
-                            model = match.awayLogo,
+                            model = awayLogoReq,
                             contentDescription = match.awayTeam,
+                            onError = { awayLogoFailed = true },
                             modifier = Modifier.size(36.dp),
                             contentScale = ContentScale.Fit
                         )
@@ -247,6 +269,8 @@ fun FootballMatchCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Text(
                     text = when (state.status) {

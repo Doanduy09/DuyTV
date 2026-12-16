@@ -1,9 +1,11 @@
 package com.duytv.app.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -11,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -62,41 +65,39 @@ fun MovieDetailScreen(
     val cachedDetail = remember(slug) { AppCacheManager.getCachedMovieDetail(slug) }
     var isLoading by remember(slug) { mutableStateOf(cachedDetail == null) }
     var detailResponse by remember(slug) { mutableStateOf<MovieDetailResponse?>(cachedDetail) }
-    var selectedServerIndex by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    var vietnameseSubtitleUrl by remember { mutableStateOf<String?>(null) }
+    var selectedServerIndex by remember(slug) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var vietnameseSubtitleUrl by remember(slug) { mutableStateOf<String?>(null) }
     var savedHistoryState by remember(slug) { mutableStateOf(WatchHistoryManager.getHistoryForMovie(context, slug)) }
     val savedHistory = savedHistoryState
     var isFavMovie by remember(slug) { mutableStateOf(AppCacheManager.isFavoriteMovie(slug)) }
 
     LaunchedEffect(slug) {
         savedHistoryState = WatchHistoryManager.getHistoryForMovie(context, slug)
-        scope.launch {
-            val res = cachedDetail ?: repository.getMovieDetail(slug)?.also {
-                AppCacheManager.putCachedMovieDetail(slug, it)
-            }
-            detailResponse = res
-            isLoading = false
+        val res = cachedDetail ?: repository.getMovieDetail(slug)?.also {
+            AppCacheManager.putCachedMovieDetail(slug, it)
+        }
+        detailResponse = res
+        isLoading = false
 
-            // Tự động tìm mã IMDb và tải phụ đề tiếng Việt cho TẤT CẢ các nguồn phim (KKPhim, OPhim, NguonC, Torrent...)
-            // để phục vụ cả hiển thị Phụ đề lẫn tính năng AI Lồng Tiếng Đa Nhân Vật Cảm Xúc
-            val explicitImdb = if (slug.startsWith("torrent_")) {
-                slug.split("_").getOrNull(2)
-            } else null
+        // Tự động tìm mã IMDb và tải phụ đề tiếng Việt cho TẤT CẢ các nguồn phim (KKPhim, OPhim, NguonC, Torrent...)
+        // để phục vụ cả hiển thị Phụ đề lẫn tính năng AI Lồng Tiếng Đa Nhân Vật Cảm Xúc
+        val explicitImdb = if (slug.startsWith("torrent_")) {
+            slug.split("_").getOrNull(2)
+        } else null
 
-            val resolvedImdb = if (!explicitImdb.isNullOrBlank()) {
-                explicitImdb
-            } else if (res?.movie != null) {
-                repository.resolveImdbIdByTitle(
-                    originName = res.movie.originName,
-                    movieTitle = res.movie.name,
-                    year = res.movie.year
-                )
-            } else null
+        val resolvedImdb = if (!explicitImdb.isNullOrBlank()) {
+            explicitImdb
+        } else if (res?.movie != null) {
+            repository.resolveImdbIdByTitle(
+                originName = res.movie.originName,
+                movieTitle = res.movie.name,
+                year = res.movie.year
+            )
+        } else null
 
-            if (!resolvedImdb.isNullOrBlank()) {
-                val subUrl = repository.getVietnameseSubtitle(resolvedImdb)
-                vietnameseSubtitleUrl = subUrl
-            }
+        if (!resolvedImdb.isNullOrBlank()) {
+            val subUrl = repository.getVietnameseSubtitle(resolvedImdb)
+            vietnameseSubtitleUrl = subUrl
         }
     }
 
@@ -190,7 +191,10 @@ fun MovieDetailScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -277,7 +281,10 @@ fun MovieDetailScreen(
                         // Badges: Quality, Year, Episode, Lang, Subtitle
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                         ) {
                             Badge(text = movie.quality ?: "FHD", isHighlight = movie.quality?.contains("4K") == true)
                             Badge(text = "${movie.year ?: 2026}")
@@ -382,13 +389,15 @@ fun MovieDetailScreen(
                     val primaryActionFocusRequester = remember { FocusRequester() }
                     val isTv = remember(context) { com.duytv.app.util.HardwareOptimizer.isTvDevice(context) }
 
+                    val chunkSize = 50
                     LaunchedEffect(episodes, savedHistory?.episodeName) {
                         val watchedName = savedHistory?.episodeName
                         if (!watchedName.isNullOrBlank() && episodes.isNotEmpty()) {
                             val watchedKey = MovieRepository.normalizeEpisodeKey(watchedName)
                             val idx = episodes.indexOfFirst { MovieRepository.normalizeEpisodeKey(it.name) == watchedKey }
                             if (idx > 0) {
-                                episodeRowState.scrollToItem(maxOf(0, idx - 1))
+                                val localIdx = if (episodes.size > chunkSize) idx % chunkSize else idx
+                                episodeRowState.scrollToItem(maxOf(0, localIdx - 1))
                             }
                         }
                         if (isTv && episodes.isNotEmpty()) {
@@ -436,6 +445,11 @@ fun MovieDetailScreen(
                                                 }
                                             }
                                             if (streamUrl.isNotBlank()) {
+                                                val resumeStartPos = if (savedHistory.durationMs <= 0L ||
+                                                    savedHistory.positionMs < savedHistory.durationMs - 15_000L
+                                                ) {
+                                                    savedHistory.positionMs
+                                                } else 0L
                                                 onPlayEpisode(
                                                     slug,
                                                     movie.name,
@@ -443,9 +457,11 @@ fun MovieDetailScreen(
                                                     streamUrl,
                                                     backdropUrl,
                                                     vietnameseSubtitleUrl,
-                                                    savedHistory.positionMs,
+                                                    resumeStartPos,
                                                     episodes
                                                 )
+                                            } else {
+                                                Toast.makeText(context, "⚠️ Nguồn tập này tạm thời gián đoạn, hãy chọn server khác.", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
@@ -475,7 +491,6 @@ fun MovieDetailScreen(
                             modifier = Modifier.padding(bottom = 12.dp)
                         )
 
-                        val chunkSize = 50
                         val totalChunks = if (episodes.size > chunkSize) (episodes.size + chunkSize - 1) / chunkSize else 1
                         val initialChunkIdx = remember(episodes, savedHistory?.episodeName) {
                             val watchedName = savedHistory?.episodeName
@@ -570,10 +585,10 @@ fun MovieDetailScreen(
                                                 }
                                             }
                                             if (streamUrl.isNotBlank()) {
-                                                val resumePos = if (isCurrentWatched && savedHistory != null &&
-                                                    (savedHistory.durationMs <= 0L || savedHistory.positionMs < savedHistory.durationMs - 15_000L)
-                                                ) {
-                                                    savedHistory.positionMs
+                                                val resumePos = if (isCurrentWatched) {
+                                                    savedHistory?.takeIf {
+                                                        it.durationMs <= 0L || it.positionMs < it.durationMs - 15_000L
+                                                    }?.positionMs ?: 0L
                                                 } else {
                                                     0L
                                                 }
@@ -587,6 +602,8 @@ fun MovieDetailScreen(
                                                     resumePos,
                                                     episodes
                                                 )
+                                            } else {
+                                                Toast.makeText(context, "⚠️ Không thể lấy luồng phát cho ${ep.name}, thử đổi server khác.", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }

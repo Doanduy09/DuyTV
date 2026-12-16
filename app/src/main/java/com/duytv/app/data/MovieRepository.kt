@@ -13,10 +13,13 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class MovieRepository {
-    private val client: OkHttpClient = com.duytv.app.util.SharedHttpClients.newClientBuilder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        com.duytv.app.util.SharedHttpClients.newClientBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
     private class SafeHttpBody(private val text: String) {
         fun string(): String = text
@@ -26,9 +29,26 @@ class MovieRepository {
         val body: SafeHttpBody? = if (bodyText != null) SafeHttpBody(bodyText) else null
     }
 
-    private fun executeSafe(req: Request): SafeHttpResponse =
-        client.newCall(req).execute().use { res ->
-            SafeHttpResponse(res.isSuccessful, if (res.isSuccessful) res.body?.string() else null)
+    private suspend fun executeSafe(req: Request): SafeHttpResponse =
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            val call = client.newCall(req)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (cont.isActive) cont.resumeWith(Result.failure(e))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val result = try {
+                        response.use { res ->
+                            SafeHttpResponse(res.isSuccessful, if (res.isSuccessful) res.body?.string() else null)
+                        }
+                    } catch (e: Exception) {
+                        if (cont.isActive) cont.resumeWith(Result.failure(e))
+                        return
+                    }
+                    if (cont.isActive) cont.resumeWith(Result.success(result))
+                }
+            })
         }
 
     private val gson = Gson()
@@ -40,8 +60,9 @@ class MovieRepository {
 
     suspend fun getTvAndSportsData(forceRefresh: Boolean = false): TvSportsData = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        if (!forceRefresh && cachedTvSports != null && (now - lastTvSportsFetchTime < 5 * 60 * 1000L)) {
-            return@withContext cachedTvSports!!
+        val cachedSnapshot = cachedTvSports
+        if (!forceRefresh && cachedSnapshot != null && (now - lastTvSportsFetchTime < 5 * 60 * 1000L)) {
+            return@withContext cachedSnapshot
         }
 
         val sportsUrl = RemoteConfigManager.DEFAULT_SPORTS_M3U
@@ -65,7 +86,8 @@ class MovieRepository {
                     if (noCache) reqB.header("Cache-Control", "no-cache")
                     val res = executeSafe(reqB.build())
                     if (res.isSuccessful) res.body?.string() else null
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     null
                 }
             }
@@ -135,15 +157,18 @@ class MovieRepository {
                             )
                         )
                     } else {
-                        val req = Request.Builder()
-                            .url(rawEntry)
-                            .header("User-Agent", "TiviMate/4.7.0")
-                            .build()
-                        val res = executeSafe(req)
-                        val body = if (res.isSuccessful) res.body?.string() else null
+                        val body = fetchLimit.withPermit {
+                            val req = Request.Builder()
+                                .url(rawEntry)
+                                .header("User-Agent", "TiviMate/4.7.0")
+                                .build()
+                            val res = executeSafe(req)
+                            if (res.isSuccessful) res.body?.string() else null
+                        }
                         if (!body.isNullOrBlank()) parseM3uData(body, "Bóng Đá") else TvSportsData()
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     TvSportsData()
                 }
             }
@@ -167,7 +192,7 @@ class MovieRepository {
         val parsedIptvOrgVn = if (!iptvOrgVnBody.isNullOrBlank()) parseM3uData(iptvOrgVnBody, "Truyền Hình") else TvSportsData()
         val parsedIptvOrgSports = if (!iptvOrgSportsBody.isNullOrBlank()) parseM3uData(iptvOrgSportsBody, "Thể Thao") else TvSportsData()
         val parsedGiangnam = if (!giangnamBody.isNullOrBlank()) parseM3uData(giangnamBody, "Bóng Đá & Truyền Hình") else TvSportsData()
-        val parsedDuytvCleanTv = if (!duytvCleanTvBody.isNullOrBlank()) {
+        val parsedDuytvCleanTv = if (!duytvCleanTvBody.isNullOrBlank() && duytvCleanTvBody.contains("#EXTM3U")) {
             AppCacheManager.saveCleanTvM3u(duytvCleanTvBody)
             parseM3uData(duytvCleanTvBody, "Truyền Hình")
         } else {
@@ -271,7 +296,7 @@ class MovieRepository {
                 compact == "htv7" || compact.startsWith("htv7") -> "htv7"
                 compact == "htv9" || compact.startsWith("htv9") -> "htv9"
                 compact.contains("sctvphim") || compact.contains("sctvpth") -> "sctvpth"
-                REGEX_SCTV_NUM.containsMatchIn(compact) -> "sctv${REGEX_SCTV_NUM.find(compact)!!.groupValues[1]}"
+                REGEX_SCTV_NUM.containsMatchIn(compact) -> "sctv${REGEX_SCTV_NUM.find(compact)?.groupValues?.getOrNull(1).orEmpty()}"
                 compact.contains("antv") || compact.contains("anninhtv") -> "antv"
                 compact.contains("qpvn") || compact.contains("quocphong") || compact.contains("qptv") -> "qpvn"
                 compact.contains("hanoi1") || compact.contains("hntv1") -> "hanoi1"
@@ -343,6 +368,7 @@ class MovieRepository {
                         ch.id, ch.name, ch.logoUrl
                     )
                     mergedMap[key] = ch.copy(
+                        id = key,
                         logoUrl = resolvedLogo,
                         streamUrl = healthyRanked.first(),
                         backupUrls = healthyRanked.drop(1)
@@ -359,6 +385,7 @@ class MovieRepository {
                         ?: ch.logoUrl?.takeUnless { com.duytv.app.util.ChannelLogoResolver.isBrokenPlaceholderUrl(it) }
                         ?: existing.logoUrl
                     mergedMap[key] = existing.copy(
+                        id = key,
                         logoUrl = bestLogo,
                         streamUrl = healthyRanked.first(),
                         backupUrls = healthyRanked.drop(1)
@@ -452,13 +479,13 @@ class MovieRepository {
 
         private fun extractEpisodeCandidates(ep: EpisodeItemDto): List<String> {
             val list = mutableListOf<String>()
-            if (isPlayableVodStreamOrToken(ep.linkM3u8)) list.add(ep.linkM3u8!!.trim())
+            ep.linkM3u8?.trim()?.takeIf { isPlayableVodStreamOrToken(it) }?.let { list.add(it) }
             if (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_")) list.add(ep.slug.trim())
             for (b in ep.backupStreams) {
                 if (isPlayableVodStreamOrToken(b)) list.add(b.trim())
             }
-            if (list.isEmpty() && isPlayableVodStreamOrToken(ep.linkEmbed)) {
-                list.add(ep.linkEmbed!!.trim())
+            if (list.isEmpty()) {
+                ep.linkEmbed?.trim()?.takeIf { isPlayableVodStreamOrToken(it) }?.let { list.add(it) }
             }
             return list.distinct()
         }
@@ -1037,6 +1064,7 @@ class MovieRepository {
                 val results = root.getAsJsonArray("results")
 
                 for (elem in results) {
+                    try {
                     if (!elem.isJsonObject) continue
                     val obj = elem.asJsonObject
                     val statusStr = if (obj.has("status") && !obj.get("status").isJsonNull) obj.get("status").asString.lowercase() else ""
@@ -1144,8 +1172,11 @@ class MovieRepository {
                             )
                         )
                     }
+                    } catch (_: Exception) {}
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
         }
         collected
     }
@@ -1291,40 +1322,48 @@ class MovieRepository {
                 if (res.isSuccessful) {
                     val body = res.body?.string() ?: continue
                     val jsonTree = JsonParser.parseString(body).asJsonObject
-                    if (jsonTree.has("data") && jsonTree.getAsJsonObject("data").has("movies")) {
+                    if (jsonTree.has("data") && jsonTree.get("data").isJsonObject &&
+                        jsonTree.getAsJsonObject("data").has("movies") &&
+                        jsonTree.getAsJsonObject("data").get("movies").isJsonArray
+                    ) {
                         val moviesArray = jsonTree.getAsJsonObject("data").getAsJsonArray("movies")
-                        return@withContext moviesArray.map { elem ->
-                            val obj = elem.asJsonObject
-                            val id = obj.get("id").asString
-                            val title = obj.get("title").asString
-                            val titleLong = if (obj.has("title_long") && !obj.get("title_long").isJsonNull) obj.get("title_long").asString else title
-                            val imdbCode = if (obj.has("imdb_code") && !obj.get("imdb_code").isJsonNull) obj.get("imdb_code").asString else ""
-                            val year = if (obj.has("year") && !obj.get("year").isJsonNull) obj.get("year").asInt else 2026
-                            val rating = if (obj.has("rating") && !obj.get("rating").isJsonNull) obj.get("rating").asDouble else 0.0
-                            val cover = if (obj.has("large_cover_image") && !obj.get("large_cover_image").isJsonNull) {
-                                obj.get("large_cover_image").asString
-                            } else if (obj.has("medium_cover_image") && !obj.get("medium_cover_image").isJsonNull) {
-                                obj.get("medium_cover_image").asString
-                            } else ""
+                        return@withContext moviesArray.mapNotNull { elem ->
+                            try {
+                                if (!elem.isJsonObject) return@mapNotNull null
+                                val obj = elem.asJsonObject
+                                val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+                                val title = obj.get("title")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+                                val titleLong = obj.get("title_long")?.takeIf { it.isJsonPrimitive }?.asString ?: title
+                                val imdbCode = obj.get("imdb_code")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                                val year = obj.get("year")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 2026
+                                val rating = obj.get("rating")?.takeIf { it.isJsonPrimitive }?.asString?.toDoubleOrNull() ?: 0.0
+                                val cover = obj.get("large_cover_image")?.takeIf { it.isJsonPrimitive }?.asString
+                                    ?: obj.get("medium_cover_image")?.takeIf { it.isJsonPrimitive }?.asString
+                                    ?: ""
 
-                            MovieItemDto(
-                                id = id,
-                                name = title,
-                                slug = "torrent_${id}_$imdbCode",
-                                originName = titleLong,
-                                posterUrl = cover,
-                                thumbUrl = cover,
-                                year = year,
-                                source = "Torrent4K",
-                                imdbCode = imdbCode,
-                                rating = rating,
-                                qualityTag = "4K UHD",
-                                badge = "💎 4K"
-                            )
-                        }
+                                MovieItemDto(
+                                    id = id,
+                                    name = title,
+                                    slug = "torrent_${id}_$imdbCode",
+                                    originName = titleLong,
+                                    posterUrl = cover,
+                                    thumbUrl = cover,
+                                    year = year,
+                                    source = "Torrent4K",
+                                    imdbCode = imdbCode,
+                                    rating = rating,
+                                    qualityTag = "4K UHD",
+                                    badge = "💎 4K"
+                                )
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }.distinctBy { it.slug }
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
         }
         emptyList()
     }
@@ -1698,9 +1737,10 @@ class MovieRepository {
                 // Check if KKPhim has this movie in Vietnamese for instant 1-click fallback
                 try {
                     val kkMatches = searchMovies(title)
-                    if (kkMatches.isNotEmpty()) {
-                        val firstMatch = kkMatches.first()
-                        val kkDetail = getMovieDetail(firstMatch.slug)
+                    val firstMatch = kkMatches.firstOrNull { !it.slug.startsWith("torrent_") }
+                    if (firstMatch != null) {
+                        val cleanMatchSlug = firstMatch.slug.removePrefix("cobe_").removePrefix("vsmov_")
+                        val kkDetail = fetchKkPhimMovieDetail(cleanMatchSlug)
                         if (kkDetail?.episodes != null && kkDetail.episodes.isNotEmpty()) {
                             val vipServer = kkDetail.episodes.first()
                             serverGroups.add(
@@ -1711,7 +1751,9 @@ class MovieRepository {
                             )
                         }
                     }
-                } catch (_: Exception) {}
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                }
 
                 val movieDetail = MovieDetailDto(
                     id = movieId,
@@ -1758,32 +1800,39 @@ class MovieRepository {
                 val jsonTree = JsonParser.parseString(json).asJsonObject
                 if (jsonTree.has("result") && jsonTree.get("result").isJsonArray) {
                     val array = jsonTree.getAsJsonArray("result")
-                    return@withContext array.map { elem ->
-                        val obj = elem.asJsonObject
-                        val name = obj.get("name").asString
-                        val slug = obj.get("slug").asString
-                        val originName = if (obj.has("origin_name") && !obj.get("origin_name").isJsonNull) obj.get("origin_name").asString else ""
-                        val thumb = if (obj.has("thumbnail") && !obj.get("thumbnail").isJsonNull) obj.get("thumbnail").asString else ""
-                        val poster = if (obj.has("poster") && !obj.get("poster").isJsonNull) obj.get("poster").asString else thumb
-                        val year = if (obj.has("publish_year") && !obj.get("publish_year").isJsonNull) obj.get("publish_year").asInt else 2001
-                        val lang = if (obj.has("language") && !obj.get("language").isJsonNull) obj.get("language").asString else "Lồng Tiếng"
+                    return@withContext array.mapNotNull { elem ->
+                        try {
+                            if (!elem.isJsonObject) return@mapNotNull null
+                            val obj = elem.asJsonObject
+                            val name = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+                            val slug = obj.get("slug")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+                            val originName = obj.get("origin_name")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                            val thumb = obj.get("thumbnail")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                            val poster = obj.get("poster")?.takeIf { it.isJsonPrimitive }?.asString ?: thumb
+                            val year = obj.get("publish_year")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 2001
+                            val lang = obj.get("language")?.takeIf { it.isJsonPrimitive }?.asString ?: "Lồng Tiếng"
 
-                        MovieItemDto(
-                            id = "cobe_$slug",
-                            name = name,
-                            slug = "cobe_$slug",
-                            originName = originName,
-                            posterUrl = poster,
-                            thumbUrl = thumb,
-                            year = year,
-                            source = "CoBePhim",
-                            qualityTag = lang,
-                            badge = "🌸 CỔ TRANG"
-                        )
-                    }
+                            MovieItemDto(
+                                id = "cobe_$slug",
+                                name = name,
+                                slug = "cobe_$slug",
+                                originName = originName,
+                                posterUrl = poster,
+                                thumbUrl = thumb,
+                                year = year,
+                                source = "CoBePhim",
+                                qualityTag = lang,
+                                badge = "🌸 CỔ TRANG"
+                            )
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }.distinctBy { it.slug }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
         emptyList()
     }
 
@@ -1995,10 +2044,12 @@ class MovieRepository {
         }
         val legacy = Regex("\"encrypted_url\"\\s*:\\s*\"([^\"]+)\"").find(html)
         if (legacy != null) {
-            val decrypted = hexXorDecrypt(legacy.groupValues[1], "mySecretKey2024").trim()
-            if (isPlayableVodStreamOrToken(decrypted) && decrypted.startsWith("http", ignoreCase = true)) {
-                out.add(decrypted)
-            }
+            try {
+                val decrypted = hexXorDecrypt(legacy.groupValues[1], "mySecretKey2024").trim()
+                if (isPlayableVodStreamOrToken(decrypted) && decrypted.startsWith("http", ignoreCase = true)) {
+                    out.add(decrypted)
+                }
+            } catch (_: Exception) {}
         }
         return out.distinct()
     }
@@ -2112,15 +2163,20 @@ class MovieRepository {
     }
 
     fun hexXorDecrypt(hex: String, key: String = "mySecretKey2024"): String {
-        val sb = StringBuilder()
-        var i = 0
-        while (i < hex.length - 1) {
-            val b = hex.substring(i, i + 2).toInt(16)
-            val k = key[(i / 2) % key.length].code
-            sb.append((b xor k).toChar())
-            i += 2
+        if (key.isEmpty() || hex.length < 2) return ""
+        return try {
+            val sb = StringBuilder()
+            var i = 0
+            while (i < hex.length - 1) {
+                val b = hex.substring(i, i + 2).toInt(16)
+                val k = key[(i / 2) % key.length].code
+                sb.append((b xor k).toChar())
+                i += 2
+            }
+            sb.toString()
+        } catch (_: Exception) {
+            ""
         }
-        return sb.toString()
     }
 
     suspend fun resolveCoBeEpisode(epId: Long): String? = withContext(Dispatchers.IO) {
@@ -2408,40 +2464,48 @@ class MovieRepository {
                 if (res.isSuccessful) {
                     val body = res.body?.string() ?: continue
                     val jsonTree = JsonParser.parseString(body).asJsonObject
-                    if (jsonTree.has("data") && jsonTree.getAsJsonObject("data").has("movies")) {
+                    if (jsonTree.has("data") && jsonTree.get("data").isJsonObject &&
+                        jsonTree.getAsJsonObject("data").has("movies") &&
+                        jsonTree.getAsJsonObject("data").get("movies").isJsonArray
+                    ) {
                         val moviesArray = jsonTree.getAsJsonObject("data").getAsJsonArray("movies")
-                        return@withContext moviesArray.map { elem ->
-                            val obj = elem.asJsonObject
-                            val id = obj.get("id").asString
-                            val title = obj.get("title").asString
-                            val titleLong = if (obj.has("title_long") && !obj.get("title_long").isJsonNull) obj.get("title_long").asString else title
-                            val imdbCode = if (obj.has("imdb_code") && !obj.get("imdb_code").isJsonNull) obj.get("imdb_code").asString else ""
-                            val year = if (obj.has("year") && !obj.get("year").isJsonNull) obj.get("year").asInt else 2026
-                            val rating = if (obj.has("rating") && !obj.get("rating").isJsonNull) obj.get("rating").asDouble else 0.0
-                            val cover = if (obj.has("large_cover_image") && !obj.get("large_cover_image").isJsonNull) {
-                                obj.get("large_cover_image").asString
-                            } else if (obj.has("medium_cover_image") && !obj.get("medium_cover_image").isJsonNull) {
-                                obj.get("medium_cover_image").asString
-                            } else ""
+                        return@withContext moviesArray.mapNotNull { elem ->
+                            try {
+                                if (!elem.isJsonObject) return@mapNotNull null
+                                val obj = elem.asJsonObject
+                                val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+                                val title = obj.get("title")?.takeIf { it.isJsonPrimitive }?.asString ?: return@mapNotNull null
+                                val titleLong = obj.get("title_long")?.takeIf { it.isJsonPrimitive }?.asString ?: title
+                                val imdbCode = obj.get("imdb_code")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                                val year = obj.get("year")?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull() ?: 2026
+                                val rating = obj.get("rating")?.takeIf { it.isJsonPrimitive }?.asString?.toDoubleOrNull() ?: 0.0
+                                val cover = obj.get("large_cover_image")?.takeIf { it.isJsonPrimitive }?.asString
+                                    ?: obj.get("medium_cover_image")?.takeIf { it.isJsonPrimitive }?.asString
+                                    ?: ""
 
-                            MovieItemDto(
-                                id = id,
-                                name = title,
-                                slug = "torrent_${id}_$imdbCode",
-                                originName = titleLong,
-                                posterUrl = cover,
-                                thumbUrl = cover,
-                                year = year,
-                                source = "Torrent4K",
-                                imdbCode = imdbCode,
-                                rating = rating,
-                                qualityTag = "4K UHD",
-                                badge = "💎 4K"
-                            )
-                        }
+                                MovieItemDto(
+                                    id = id,
+                                    name = title,
+                                    slug = "torrent_${id}_$imdbCode",
+                                    originName = titleLong,
+                                    posterUrl = cover,
+                                    thumbUrl = cover,
+                                    year = year,
+                                    source = "Torrent4K",
+                                    imdbCode = imdbCode,
+                                    rating = rating,
+                                    qualityTag = "4K UHD",
+                                    badge = "💎 4K"
+                                )
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }.distinctBy { it.slug }
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
         }
         emptyList()
     }
@@ -2599,7 +2663,7 @@ class MovieRepository {
         null
     }
 
-    private fun tryExecuteList(url: String, defaultBadge: String? = null): List<MovieItemDto> {
+    private suspend fun tryExecuteList(url: String, defaultBadge: String? = null): List<MovieItemDto> {
         try {
             val cacheBuster = System.currentTimeMillis() / 60000L
             val freshUrl = if (url.contains("?")) "$url&_t=$cacheBuster" else "$url?_t=$cacheBuster"
@@ -2621,20 +2685,26 @@ class MovieRepository {
                 val jsonTree = JsonParser.parseString(json).asJsonObject
                 if (jsonTree.has("data") && jsonTree.get("data").isJsonObject) {
                     val dataObj = jsonTree.getAsJsonObject("data")
-                    if (dataObj.has("items")) {
-                        val itemsArray = dataObj.getAsJsonArray("items")
-                        return itemsArray.map {
-                            val item = gson.fromJson(it, MovieItemDto::class.java)
-                            if (defaultBadge != null && item.badge == null) item.copy(badge = defaultBadge) else item
+                    val itemsArray = dataObj.get("items")?.takeIf { it.isJsonArray }?.asJsonArray
+                    if (itemsArray != null) {
+                        return itemsArray.mapNotNull { elem ->
+                            try {
+                                val item = gson.fromJson(elem, MovieItemDto::class.java) ?: return@mapNotNull null
+                                if (defaultBadge != null && item.badge == null) item.copy(badge = defaultBadge) else item
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
         return emptyList()
     }
 
-    private fun executeListRequest(url: String, defaultBadge: String? = null): List<MovieItemDto> {
+    private suspend fun executeListRequest(url: String, defaultBadge: String? = null): List<MovieItemDto> {
         val directResult = tryExecuteList(url, defaultBadge)
         if (directResult.isNotEmpty()) return directResult
 

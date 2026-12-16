@@ -18,6 +18,7 @@ object RemoteConfigManager {
         com.duytv.app.util.SharedHttpClients.newClientBuilder()
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
@@ -51,9 +52,55 @@ object RemoteConfigManager {
         return if (iptvCfg != null && iptvCfg.enabled) iptvCfg.url?.trim().orEmpty() else ""
     }
 
+    @Volatile
+    private var localOverrides: Map<String, String> = emptyMap()
+
+    @Suppress("USELESS_ELVIS")
+    private fun normalizeRemoteConfig(raw: RemoteConfig?): RemoteConfig? {
+        if (raw == null) return null
+        val def = RemoteConfig()
+        val defSrc = def.sources
+        val src = raw.sources ?: defSrc
+        fun safeProvider(p: SourceConfig?, d: SourceConfig): SourceConfig {
+            if (p == null) return d
+            return p.copy(
+                apiBase = (p.apiBase as String?)?.trim().orEmpty().ifBlank { d.apiBase },
+                imageCdn = p.imageCdn?.trim()?.takeIf { it.isNotBlank() } ?: d.imageCdn
+            )
+        }
+        val safeSports = raw.sportsSources.orEmpty().filterNotNull().filter {
+            !(it.url as String?).isNullOrBlank() && !(it.type as String?).isNullOrBlank()
+        }
+        return raw.copy(
+            primaryDomain = (raw.primaryDomain as String?)?.trim().orEmpty().ifBlank { def.primaryDomain },
+            imageCdn = (raw.imageCdn as String?)?.trim().orEmpty().ifBlank { def.imageCdn },
+            sources = SourcesContainer(
+                kkphim = safeProvider(src.kkphim, defSrc.kkphim),
+                vsmov = safeProvider(src.vsmov, defSrc.vsmov),
+                ophim = safeProvider(src.ophim, defSrc.ophim),
+                nguonc = safeProvider(src.nguonc, defSrc.nguonc),
+                cobephim = safeProvider(src.cobephim, defSrc.cobephim),
+                torrent4k = safeProvider(src.torrent4k, defSrc.torrent4k),
+                iptv = src.iptv ?: defSrc.iptv
+            ),
+            sportsSources = safeSports
+        )
+    }
+
+    private fun applyLocalOverrides(cfg: RemoteConfig): RemoteConfig {
+        val ov = localOverrides
+        if (ov.isEmpty()) return cfg
+        var s = cfg.sources
+        ov["ophim_url"]?.let { s = s.copy(ophim = s.ophim.copy(apiBase = it)) }
+        ov["kkphim_url"]?.let { s = s.copy(kkphim = s.kkphim.copy(apiBase = it)) }
+        ov["nguonc_url"]?.let { s = s.copy(nguonc = s.nguonc.copy(apiBase = it)) }
+        ov["cobe_url"]?.let { s = s.copy(cobephim = s.cobephim.copy(apiBase = it)) }
+        return cfg.copy(sources = s)
+    }
+
     internal fun parseRemoteConfigJson(json: String): RemoteConfig? {
         return try {
-            gson.fromJson(json, RemoteConfig::class.java)
+            normalizeRemoteConfig(gson.fromJson(json, RemoteConfig::class.java))
         } catch (_: Exception) {
             null
         }
@@ -65,7 +112,7 @@ object RemoteConfigManager {
             try {
                 val request = Request.Builder()
                     .url(cfgUrl)
-                    .header("User-Agent", "DuyTV-AndroidTV/2.8.6")
+                    .header("User-Agent", "DuyTV-AndroidTV/2.11.0")
                     .build()
 
                 val loaded = httpClient.newCall(request).execute().use { response ->
@@ -73,13 +120,17 @@ object RemoteConfigManager {
                         val json = response.body?.string()
                         val parsed = json?.let { parseRemoteConfigJson(it) }
                         if (parsed != null) {
-                            currentConfig = parsed
+                            synchronized(this@RemoteConfigManager) {
+                                currentConfig = applyLocalOverrides(parsed)
+                            }
                             true
                         } else false
                     } else false
                 }
                 if (loaded) break
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
         }
 
         // 2. Tự động đọc file .config dạng dòng đơn giản của Anh Duy (kèm jsDelivr fallback)
@@ -87,68 +138,73 @@ object RemoteConfigManager {
             try {
                 val req = Request.Builder()
                     .url(dotUrl)
-                    .header("User-Agent", "DuyTV-AndroidTV/2.8.6")
+                    .header("User-Agent", "DuyTV-AndroidTV/2.11.0")
                     .build()
                 val ok = httpClient.newCall(req).execute().use { res ->
                     if (res.isSuccessful) {
                         val text = res.body?.string() ?: ""
                         val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }
-                        for (line in lines) {
-                            var clean = line
-                            if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-                                clean = "https://$clean"
-                            }
-                            if (clean.endsWith("/")) clean = clean.dropLast(1)
-                            val lower = clean.lowercase()
+                        synchronized(this@RemoteConfigManager) {
+                            for (line in lines) {
+                                var clean = line
+                                if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+                                    clean = "https://$clean"
+                                }
+                                if (clean.endsWith("/")) clean = clean.dropLast(1)
+                                val lower = clean.lowercase()
 
-                            when {
-                                lower.contains("vsmov") -> {
-                                    val vsmovApi = if (lower.endsWith("/api")) clean else "$clean/api"
-                                    currentConfig = currentConfig.copy(
-                                        sources = currentConfig.sources.copy(
-                                            vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
+                                when {
+                                    lower.contains("vsmov") -> {
+                                        val vsmovApi = if (lower.endsWith("/api")) clean else "$clean/api"
+                                        currentConfig = currentConfig.copy(
+                                            sources = currentConfig.sources.copy(
+                                                vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
+                                            )
                                         )
-                                    )
-                                }
-                                lower.contains("ophim") -> {
-                                    currentConfig = currentConfig.copy(
-                                        sources = currentConfig.sources.copy(
-                                            ophim = currentConfig.sources.ophim.copy(apiBase = clean)
+                                    }
+                                    lower.contains("ophim") -> {
+                                        currentConfig = currentConfig.copy(
+                                            sources = currentConfig.sources.copy(
+                                                ophim = currentConfig.sources.ophim.copy(apiBase = clean)
+                                            )
                                         )
-                                    )
-                                }
-                                lower.contains("phimapi") -> {
-                                    currentConfig = currentConfig.copy(
-                                        primaryDomain = clean,
-                                        sources = currentConfig.sources.copy(
-                                            kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)
+                                    }
+                                    lower.contains("phimapi") -> {
+                                        currentConfig = currentConfig.copy(
+                                            primaryDomain = clean,
+                                            sources = currentConfig.sources.copy(
+                                                kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)
+                                            )
                                         )
-                                    )
-                                }
-                                lower.contains("nguonc") || lower.contains("phim.nguon") -> {
-                                    currentConfig = currentConfig.copy(
-                                        sources = currentConfig.sources.copy(
-                                            nguonc = currentConfig.sources.nguonc.copy(apiBase = clean)
+                                    }
+                                    lower.contains("nguonc") || lower.contains("phim.nguon") -> {
+                                        currentConfig = currentConfig.copy(
+                                            sources = currentConfig.sources.copy(
+                                                nguonc = currentConfig.sources.nguonc.copy(apiBase = clean)
+                                            )
                                         )
-                                    )
-                                }
-                                lower.contains("cobe") -> {
-                                    currentConfig = currentConfig.copy(
-                                        sources = currentConfig.sources.copy(
-                                            cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)
+                                    }
+                                    lower.contains("cobe") -> {
+                                        currentConfig = currentConfig.copy(
+                                            sources = currentConfig.sources.copy(
+                                                cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)
+                                            )
                                         )
-                                    )
-                                }
-                                lower.contains("a3iptv") || (lower.contains(".m3u") && !lower.contains("coban") && !lower.contains("coocaa")) -> {
-                                    remoteIptvUrl = clean
+                                    }
+                                    lower.contains("a3iptv") || (lower.contains(".m3u") && !lower.contains("coban") && !lower.contains("coocaa")) -> {
+                                        remoteIptvUrl = clean
+                                    }
                                 }
                             }
+                            currentConfig = applyLocalOverrides(currentConfig)
                         }
                         true
                     } else false
                 }
                 if (ok) break
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+            }
         }
 
         currentConfig
@@ -236,8 +292,9 @@ object RemoteConfigManager {
         )
     }
 
+    @Synchronized
     fun loadLocalCustomSources(context: android.content.Context) {
-        val prefs = context.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE)
         val customOphim = prefs.getString("ophim_url", null)
         val customKkphim = prefs.getString("kkphim_url", null)
         val customNguonC = prefs.getString("nguonc_url", null)
@@ -252,57 +309,62 @@ object RemoteConfigManager {
             } catch (_: Exception) {}
         }
 
-        var updatedSources = currentConfig.sources
+        val overrides = linkedMapOf<String, String>()
         if (!customOphim.isNullOrBlank() && !customOphim.contains("rapphim") && !customOphim.contains("mephim")) {
-            updatedSources = updatedSources.copy(ophim = updatedSources.ophim.copy(apiBase = customOphim))
+            overrides["ophim_url"] = customOphim
         }
         if (!customKkphim.isNullOrBlank() && !customKkphim.contains("rapphim") && !customKkphim.contains("mephim")) {
-            updatedSources = updatedSources.copy(kkphim = updatedSources.kkphim.copy(apiBase = customKkphim))
+            overrides["kkphim_url"] = customKkphim
         }
-        if (!customNguonC.isNullOrBlank()) {
-            updatedSources = updatedSources.copy(nguonc = updatedSources.nguonc.copy(apiBase = customNguonC))
-        }
-        if (!customCoBe.isNullOrBlank()) {
-            updatedSources = updatedSources.copy(cobephim = updatedSources.cobephim.copy(apiBase = customCoBe))
-        }
-        currentConfig = currentConfig.copy(sources = updatedSources)
+        if (!customNguonC.isNullOrBlank()) overrides["nguonc_url"] = customNguonC
+        if (!customCoBe.isNullOrBlank()) overrides["cobe_url"] = customCoBe
+        localOverrides = overrides
+        currentConfig = applyLocalOverrides(currentConfig)
     }
 
+    @Synchronized
     fun saveCustomSource(context: android.content.Context, inputUrl: String): String {
         var clean = inputUrl.trim()
+        if (clean.isBlank()) return "Vui lòng nhập đường dẫn hợp lệ"
         if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
             clean = "https://$clean"
         }
         if (clean.endsWith("/")) clean = clean.dropLast(1)
         val lower = clean.lowercase()
 
-        val prefs = context.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE).edit()
+        val prefs = context.applicationContext.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE).edit()
         val detectedName: String
+        val nextOverrides = localOverrides.toMutableMap()
 
         when {
             lower.contains("ophim") -> {
                 prefs.putString("ophim_url", clean).apply()
+                nextOverrides["ophim_url"] = clean
                 currentConfig = currentConfig.copy(sources = currentConfig.sources.copy(ophim = currentConfig.sources.ophim.copy(apiBase = clean)))
                 detectedName = "OPhim ($clean)"
             }
             lower.contains("phimapi") -> {
                 prefs.putString("kkphim_url", clean).apply()
+                nextOverrides["kkphim_url"] = clean
                 currentConfig = currentConfig.copy(primaryDomain = clean, sources = currentConfig.sources.copy(kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)))
                 detectedName = "KKPhim ($clean)"
             }
             lower.contains("nguon") -> {
                 prefs.putString("nguonc_url", clean).apply()
+                nextOverrides["nguonc_url"] = clean
                 currentConfig = currentConfig.copy(sources = currentConfig.sources.copy(nguonc = currentConfig.sources.nguonc.copy(apiBase = clean)))
                 detectedName = "NguonC ($clean)"
             }
             lower.contains("cobe") -> {
                 prefs.putString("cobe_url", clean).apply()
+                nextOverrides["cobe_url"] = clean
                 currentConfig = currentConfig.copy(sources = currentConfig.sources.copy(cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)))
                 detectedName = "CoBePhim ($clean)"
             }
             else -> {
                 if (!lower.contains("mephim") && !lower.contains("rapphim")) {
                     prefs.putString("kkphim_url", clean).apply()
+                    nextOverrides["kkphim_url"] = clean
                     currentConfig = currentConfig.copy(primaryDomain = clean, sources = currentConfig.sources.copy(kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)))
                     detectedName = "Nguồn tùy chỉnh ($clean)"
                 } else {
@@ -310,17 +372,20 @@ object RemoteConfigManager {
                 }
             }
         }
+        localOverrides = nextOverrides
         return detectedName
     }
 
+    @Synchronized
     fun resetToDefaults(context: android.content.Context) {
-        val prefs = context.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE)
         prefs.edit()
             .remove("ophim_url")
             .remove("kkphim_url")
             .remove("nguonc_url")
             .remove("cobe_url")
             .apply()
+        localOverrides = emptyMap()
         currentConfig = RemoteConfig()
     }
 

@@ -152,13 +152,19 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun openCastPhoto(pathOrUrl: String, title: String = "Ảnh từ điện thoại") {
+        fun openCastPhoto(
+            pathOrUrl: String,
+            title: String = "Ảnh từ điện thoại",
+            context: android.content.Context? = null
+        ) {
             val act = activeInstance?.get()
             val target = AppScreen.PhotoViewer(pathOrUrl, title)
-            if (act != null) {
+            if (act != null && isActivityInForeground && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
                     act.navigateToScreen(target)
                 }
+            } else if (context != null) {
+                openScreenFromVoiceOverlay(context, target, null)
             } else {
                 pendingExternalScreen = target
             }
@@ -183,7 +189,7 @@ class MainActivity : ComponentActivity() {
                 initialPositionMs = positionMs.coerceAtLeast(0L)
             )
             val act = activeInstance?.get()
-            if (act != null && isActivityInForeground) {
+            if (act != null && isActivityInForeground && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
                     act.navigateToScreen(target)
                 }
@@ -192,7 +198,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun openCastVideo(url: String, title: String = "Video từ điện thoại") {
+        fun openCastVideo(
+            url: String,
+            title: String = "Video từ điện thoại",
+            context: android.content.Context? = null
+        ) {
             val act = activeInstance?.get()
             val target = AppScreen.Player(
                 slug = "cast_video_${System.currentTimeMillis()}",
@@ -203,31 +213,51 @@ class MainActivity : ComponentActivity() {
                 subtitleUrl = null,
                 initialPositionMs = 0L
             )
-            if (act != null) {
+            if (act != null && isActivityInForeground && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
                     act.navigateToScreen(target)
                 }
+            } else if (context != null) {
+                openScreenFromVoiceOverlay(context, target, null)
             } else {
                 pendingExternalScreen = target
             }
         }
 
+        @Volatile
+        private var pendingRemoteCommand: String? = null
+
         fun executeRemoteCommand(text: String, context: android.content.Context) {
+            val clean = text.trim()
+            if (clean.isBlank()) return
             val mgr = globalVoiceManagerRef?.get()
             val act = activeInstance?.get()
-            if (mgr != null && isActivityInForeground && act != null) {
+            if (mgr != null && isActivityInForeground && act != null && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
-                    mgr.submitExternalResult(text)
+                    mgr.submitExternalResult(clean)
                 }
             } else {
+                pendingRemoteCommand = clean
                 val intent = android.content.Intent(context, MainActivity::class.java).apply {
                     addFlags(
                         android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
                         android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
                     )
-                    putExtra("remote_command_text", text)
+                    putExtra("use_pending_command", true)
                 }
-                context.startActivity(intent)
+                try { context.startActivity(intent) } catch (_: Exception) {}
+            }
+        }
+
+        fun triggerInAppVoice() {
+            val activity = activeInstance?.get() ?: return
+            if (activity.isFinishing || activity.isDestroyed) return
+            activity.runOnUiThread {
+                val fakeDown = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_VOICE_ASSIST)
+                if (onKeyEventListener?.invoke(fakeDown) == true) return@runOnUiThread
+                if (activity.onGlobalVoiceKeyEvent?.invoke(fakeDown) == true) return@runOnUiThread
+                pendingVoiceTrigger = true
+                activity.globalVoiceTriggerTick++
             }
         }
 
@@ -241,12 +271,27 @@ class MainActivity : ComponentActivity() {
         var lastVoiceTriggerMs: Long = 0L
 
         @Volatile
-        var lastUserInteractionMs: Long = System.currentTimeMillis()
+        var lastUserInteractionMs: Long = android.os.SystemClock.elapsedRealtime()
             private set
 
         fun notifyPlaybackState(isPlaying: Boolean) {
             isVideoActivelyPlaying = isPlaying
-            lastUserInteractionMs = System.currentTimeMillis()
+            lastUserInteractionMs = android.os.SystemClock.elapsedRealtime()
+            val act = activeInstance?.get()
+            if (act != null && !act.isFinishing && !act.isDestroyed &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                !com.duytv.app.util.HardwareOptimizer.isTvDevice(act)
+            ) {
+                act.runOnUiThread {
+                    try {
+                        val params = android.app.PictureInPictureParams.Builder()
+                            .setAspectRatio(android.util.Rational(16, 9))
+                            .setAutoEnterEnabled(isPlaying)
+                            .build()
+                        act.setPictureInPictureParams(params)
+                    } catch (_: Exception) {}
+                }
+            }
         }
 
         fun openScreenFromVoiceOverlay(
@@ -266,7 +311,7 @@ class MainActivity : ComponentActivity() {
                     putExtra("voice_tts_reply", ttsPhrase)
                 }
             }
-            context.startActivity(intent)
+            try { context.startActivity(intent) } catch (_: Exception) {}
         }
 
         fun dispatchVoiceKeyFromOverlay() {
@@ -281,19 +326,24 @@ class MainActivity : ComponentActivity() {
         }
 
         fun triggerVoiceFromService(context: android.content.Context, event: android.view.KeyEvent) {
-            val now = System.currentTimeMillis()
-            if (now - lastVoiceTriggerMs < 800L) {
-                return
-            }
-            lastVoiceTriggerMs = now
-            if (isActivityInForeground && onKeyEventListener?.invoke(event) == true) {
-                return
-            }
-            if (isActivityInForeground) {
-                val activity = activeInstance?.get()
-                if (activity != null && activity.onGlobalVoiceKeyEvent?.invoke(event) == true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                if (now - lastVoiceTriggerMs < 800L) {
                     return
                 }
+                lastVoiceTriggerMs = now
+            }
+            val activity = activeInstance?.get()
+            if (isActivityInForeground && activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                activity.runOnUiThread {
+                    if (onKeyEventListener?.invoke(event) == true) return@runOnUiThread
+                    if (activity.onGlobalVoiceKeyEvent?.invoke(event) == true) return@runOnUiThread
+                    if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        pendingVoiceTrigger = true
+                        activity.globalVoiceTriggerTick++
+                    }
+                }
+                return
             }
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val intent = android.content.Intent(context, VoiceOverlayActivity::class.java).apply {
@@ -303,12 +353,12 @@ class MainActivity : ComponentActivity() {
                         android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION
                     )
                 }
-                context.startActivity(intent)
+                try { context.startActivity(intent) } catch (_: Exception) {}
             }
         }
     }
 
-    private val repository = MovieRepository()
+    private val repository: MovieRepository by lazy { MovieRepository() }
     private var pendingScreenFromIntent by mutableStateOf<AppScreen?>(null)
 
     fun navigateToScreen(target: AppScreen) {
@@ -323,7 +373,7 @@ class MainActivity : ComponentActivity() {
     private val idleWatchdogRunnable = object : Runnable {
         override fun run() {
             if (com.duytv.app.util.HardwareOptimizer.isTvDevice(this@MainActivity)) return
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             val isBackgroundIdleExpired = backgroundedAtMs > 0L && (now - backgroundedAtMs >= IDLE_AUTO_KILL_MS)
             val isForegroundIdleExpired = backgroundedAtMs == 0L && !isVideoActivelyPlaying && (now - lastUserInteractionMs >= IDLE_AUTO_KILL_MS)
             if (isBackgroundIdleExpired || isForegroundIdleExpired) {
@@ -340,7 +390,6 @@ class MainActivity : ComponentActivity() {
             coil.Coil.imageLoader(this).memoryCache?.clear()
             finishAndRemoveTask()
         } catch (_: Exception) {}
-        kotlin.system.exitProcess(0)
     }
 
     private fun handleLauncherIntent(intent: android.content.Intent?) {
@@ -348,10 +397,13 @@ class MainActivity : ComponentActivity() {
         com.duytv.app.data.AppCacheManager.init(applicationContext, MovieRepository.getVerifiedOfficialChannels())
         val streamUrl = intent.getStringExtra("stream_url")
         val channelName = intent.getStringExtra("channel_name")
-        if (!streamUrl.isNullOrBlank() && !channelName.isNullOrBlank()) {
+        if (!streamUrl.isNullOrBlank() && !channelName.isNullOrBlank() &&
+            com.duytv.app.util.LanMediaServer.isSafeCastMediaUrl(streamUrl)
+        ) {
             val channelId = intent.getStringExtra("channel_id") ?: System.currentTimeMillis().toString()
             val logoUrl = intent.getStringExtra("logo_url")
-            val backups = intent.getStringArrayListExtra("backup_urls") ?: arrayListOf()
+            val backups = (intent.getStringArrayListExtra("backup_urls") ?: arrayListOf())
+                .filter { com.duytv.app.util.LanMediaServer.isSafeCastMediaUrl(it) }
             pendingScreenFromIntent = AppScreen.Player(
                 slug = "live_launcher_$channelId",
                 movieTitle = channelName,
@@ -383,7 +435,7 @@ class MainActivity : ComponentActivity() {
                    intent.action == "android.speech.action.VOICE_SEARCH_HANDS_FREE" ||
                    intent.action == "android.intent.action.VOICE_COMMAND" ||
                    intent.getBooleanExtra("trigger_voice", false)) {
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             if (now - lastVoiceTriggerMs < 800L) {
                 return
             }
@@ -403,14 +455,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleLauncherIntent(intent)
-        intent.getStringExtra("remote_command_text")?.let { cmd ->
-            intent.removeExtra("remote_command_text")
-            globalVoiceManagerRef?.get()?.submitExternalResult(cmd)
+        if (intent.getBooleanExtra("use_pending_command", false)) {
+            intent.removeExtra("use_pending_command")
+            val mgr = globalVoiceManagerRef?.get()
+            val cmd = pendingRemoteCommand
+            if (mgr != null && !cmd.isNullOrBlank()) {
+                pendingRemoteCommand = null
+                mgr.submitExternalResult(cmd)
+            }
         }
     }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
-        lastUserInteractionMs = System.currentTimeMillis()
+        lastUserInteractionMs = android.os.SystemClock.elapsedRealtime()
         return super.dispatchTouchEvent(ev)
     }
 
@@ -422,14 +479,14 @@ class MainActivity : ComponentActivity() {
 
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        lastUserInteractionMs = System.currentTimeMillis()
+        lastUserInteractionMs = android.os.SystemClock.elapsedRealtime()
         val keyCode = event.keyCode
         val action = event.action
 
         // 🎙️ Đánh chặn triệt để phím Micro Remote TV (KEYCODE_VOICE_ASSIST, KEYCODE_ASSIST & KEYCODE_SEARCH):
         // Luôn tiêu thụ sự kiện để ngăn Google Assistant hệ thống nhảy đè lên màn hình DuyTV!
         if (isVoiceOrAssistKey(keyCode)) {
-            val now = System.currentTimeMillis()
+            val now = android.os.SystemClock.elapsedRealtime()
             if (action == android.view.KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount > 0) return true
                 if (now - lastVoiceTriggerMs < 800L) {
@@ -511,7 +568,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         backgroundedAtMs = 0L
-        lastUserInteractionMs = System.currentTimeMillis()
+        lastUserInteractionMs = android.os.SystemClock.elapsedRealtime()
         if (!com.duytv.app.util.HardwareOptimizer.isTvDevice(this)) {
             idleHandler.removeCallbacks(idleWatchdogRunnable)
             idleHandler.postDelayed(idleWatchdogRunnable, 20_000L)
@@ -520,7 +577,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        backgroundedAtMs = System.currentTimeMillis()
+        backgroundedAtMs = android.os.SystemClock.elapsedRealtime()
         if (!com.duytv.app.util.HardwareOptimizer.isTvDevice(this)) {
             idleHandler.removeCallbacks(idleWatchdogRunnable)
             idleHandler.postDelayed(idleWatchdogRunnable, IDLE_AUTO_KILL_MS)
@@ -532,17 +589,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         idleHandler.removeCallbacksAndMessages(null)
+        if (activeInstance?.get() === this) activeInstance = null
         super.onDestroy()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // Khi người dùng chuyển sang app khác (YouTube, Netflix...) hoặc về Home:
-        // Lập tức thu hẹp bộ nhớ RAM từ ~120MB xuống dưới 30MB để tránh bị hệ điều hành Android TV (LMK) kill.
+        // Lập tức thu hẹp bộ nhớ ảnh đệm để tránh bị hệ điều hành Android TV (LMK) kill (không gọi System.gc trên Main Thread).
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             try {
                 coil.Coil.imageLoader(this).memoryCache?.clear()
-                System.gc()
             } catch (_: Exception) {}
         }
     }
@@ -622,8 +679,8 @@ class MainActivity : ComponentActivity() {
 
                 DisposableEffect(Unit) {
                     globalVoiceManagerRef = java.lang.ref.WeakReference(globalVoiceManager)
-                    intent?.getStringExtra("remote_command_text")?.let { cmd ->
-                        intent?.removeExtra("remote_command_text")
+                    pendingRemoteCommand?.takeIf { it.isNotBlank() }?.let { cmd ->
+                        pendingRemoteCommand = null
                         globalVoiceManager.submitExternalResult(cmd)
                     }
                     var globalDownAtMs = 0L
@@ -694,7 +751,10 @@ class MainActivity : ComponentActivity() {
                                 currentScreen = AppScreen.Home
                                 moveTaskToBack(true)
                             } else {
-                                currentScreen = if (screen.slug.startsWith("live_")) AppScreen.Home else AppScreen.Detail(screen.slug)
+                                val returnHome = screen.slug.startsWith("live_") ||
+                                    screen.slug.startsWith("cast_video_") ||
+                                    screen.slug.startsWith("handoff_")
+                                currentScreen = if (returnHome) AppScreen.Home else AppScreen.Detail(screen.slug)
                             }
                         }
                         is AppScreen.PhotoViewer -> {
@@ -730,6 +790,7 @@ class MainActivity : ComponentActivity() {
                         activeFamilyNotification = familyNotificationMessage
                         kotlinx.coroutines.delay(4000L)
                         activeFamilyNotification = null
+                        familyNotificationMessage = null
                     }
                 }
 
@@ -817,7 +878,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onBack = { currentScreen = AppScreen.Home },
                             onPlayLiveChannel = { ch ->
-                                val allUrls = ch.allStreamUrls()
+                                val allUrls = com.duytv.app.data.AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
                                 val primary = allUrls.firstOrNull() ?: ch.streamUrl
                                 currentScreen = AppScreen.Player(
                                     slug = "live_${ch.id}",
@@ -841,7 +902,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onBack = { currentScreen = AppScreen.Home },
                             onPlayLiveChannel = { ch ->
-                                val allUrls = ch.allStreamUrls()
+                                val allUrls = com.duytv.app.data.AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
                                 val primary = allUrls.firstOrNull() ?: ch.streamUrl
                                 currentScreen = AppScreen.Player(
                                     slug = "live_${ch.id}",
@@ -859,24 +920,26 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     is AppScreen.Detail -> {
-                        MovieDetailScreen(
-                            slug = screen.slug,
-                            repository = repository,
-                            onBack = { currentScreen = AppScreen.Home },
-                            onPlayEpisode = { slug, movieTitle, episodeName, streamUrl, posterUrl, subtitleUrl, initialPosMs, episodes ->
-                                currentScreen = AppScreen.Player(
-                                    slug = slug,
-                                    movieTitle = movieTitle,
-                                    episodeName = episodeName,
-                                    streamUrl = streamUrl,
-                                    posterUrl = posterUrl,
-                                    subtitleUrl = subtitleUrl,
-                                    initialPositionMs = initialPosMs,
-                                    episodes = episodes
-                                )
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        androidx.compose.runtime.key(screen.slug) {
+                            MovieDetailScreen(
+                                slug = screen.slug,
+                                repository = repository,
+                                onBack = { currentScreen = AppScreen.Home },
+                                onPlayEpisode = { slug, movieTitle, episodeName, streamUrl, posterUrl, subtitleUrl, initialPosMs, episodes ->
+                                    currentScreen = AppScreen.Player(
+                                        slug = slug,
+                                        movieTitle = movieTitle,
+                                        episodeName = episodeName,
+                                        streamUrl = streamUrl,
+                                        posterUrl = posterUrl,
+                                        subtitleUrl = subtitleUrl,
+                                        initialPositionMs = initialPosMs,
+                                        episodes = episodes
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                     is AppScreen.Player -> {
                         androidx.compose.runtime.key(screen.slug, screen.streamUrl) {
@@ -896,7 +959,10 @@ class MainActivity : ComponentActivity() {
                                         currentScreen = AppScreen.Home
                                         moveTaskToBack(true)
                                     } else {
-                                        currentScreen = if (screen.slug.startsWith("live_")) AppScreen.Home else AppScreen.Detail(screen.slug)
+                                        val returnHome = screen.slug.startsWith("live_") ||
+                                            screen.slug.startsWith("cast_video_") ||
+                                            screen.slug.startsWith("handoff_")
+                                        currentScreen = if (returnHome) AppScreen.Home else AppScreen.Detail(screen.slug)
                                     }
                                 },
                                 onNavigate = { targetScreen ->

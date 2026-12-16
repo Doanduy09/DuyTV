@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -28,11 +29,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duytv.app.data.MovieItemDto
@@ -79,7 +82,9 @@ fun SearchScreen(
         "Hoạt hình"
     )
     val popularKeywords = remember(recentSearches) {
-        (recentSearches.map { "🕒 $it" } + defaultKeywords).distinct()
+        val recentLower = recentSearches.map { it.trim().lowercase() }.toSet()
+        val dedupDefaults = defaultKeywords.filterNot { it.trim().lowercase() in recentLower }
+        recentSearches.map { "🕒 $it" } + dedupDefaults
     }
 
     fun stripAccents(input: String): String {
@@ -90,25 +95,34 @@ fun SearchScreen(
 
     fun performSearch(text: String) {
         val cleanText = text.removePrefix("🕒 ").trim()
+        searchJob?.cancel()
         if (cleanText.isBlank()) {
             allResults = emptyList()
             matchedChannels = emptyList()
+            selectedSourceFilter = "ALL"
             isSearching = false
             return
         }
+        selectedSourceFilter = "ALL"
         val normQuery = stripAccents(cleanText)
         matchedChannels = com.duytv.app.data.AppCacheManager.activeChannels.filter { ch ->
             stripAccents(ch.name).contains(normQuery) || stripAccents(ch.groupTitle).contains(normQuery)
         }.take(12)
-        searchJob?.cancel()
         searchJob = scope.launch {
             isSearching = true
-            delay(350)
-            com.duytv.app.data.AppCacheManager.saveRecentSearch(context, cleanText)
-            recentSearches = com.duytv.app.data.AppCacheManager.getRecentSearches(context)
-            val res = repository.searchAllSources(cleanText)
-            allResults = res
-            isSearching = false
+            try {
+                delay(350)
+                com.duytv.app.data.AppCacheManager.saveRecentSearch(context, cleanText)
+                recentSearches = com.duytv.app.data.AppCacheManager.getRecentSearches(context)
+                val res = repository.searchAllSources(cleanText)
+                allResults = res
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                allResults = emptyList()
+            } finally {
+                isSearching = false
+            }
         }
     }
 
@@ -124,6 +138,7 @@ fun SearchScreen(
             "COBEPHIM" -> allResults.filter { it.source == "CoBePhim" }
             "TORRENT" -> allResults.filter { it.source == "Torrent4K" }
             "KKPHIM" -> allResults.filter { it.source == "KKPhim" }
+            "VSMOV" -> allResults.filter { it.source == "VSMOV" }
             "NGUONC" -> allResults.filter { it.source == "NguonC" }
             else -> allResults
         }
@@ -142,6 +157,7 @@ fun SearchScreen(
             .background(DarkBg)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
             .padding(horizontal = horizontalPad, vertical = verticalPad)
     ) {
         // Top Bar: Back & Search Field
@@ -157,13 +173,12 @@ fun SearchScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(if (backFoc) AccentRed else CardBg)
-                    // 1-tap clickable
                     .clickable(interactionSource = backInter, indication = null, onClick = onBack)
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = null,
+                    contentDescription = "Quay lại",
                     tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
@@ -171,9 +186,11 @@ fun SearchScreen(
                 Text("QUAY LẠI", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
 
-            Spacer(modifier = Modifier.width(20.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
-            // Search input field
+            var isSearchFieldFocused by remember { mutableStateOf(false) }
+
+            // Search input field + 🎙️ Voice Mic button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -181,8 +198,12 @@ fun SearchScreen(
                     .height(48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(CardBg)
-                    .border(1.dp, Color(0xFF30363D), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 16.dp)
+                    .border(
+                        width = if (isSearchFieldFocused) 2.dp else 1.dp,
+                        color = if (isSearchFieldFocused) AccentRed else Color(0xFF30363D),
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .padding(horizontal = 12.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Search,
@@ -202,10 +223,18 @@ fun SearchScreen(
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { performSearch(query) }),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .onFocusChanged { isSearchFieldFocused = it.isFocused },
                     decorationBox = { innerTextField ->
                         if (query.isEmpty()) {
-                            Text("Nhập tên bộ phim bạn muốn tìm kiếm (tìm đồng thời mọi nguồn: Phim Rạp, 4K Cinema, KKPhim, Nguồn C)...", color = TextDim, fontSize = 13.sp)
+                            Text(
+                                text = "Nhập tên phim hoặc kênh TV (tìm đồng thời mọi nguồn)...",
+                                color = TextDim,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         innerTextField()
                     }
@@ -225,6 +254,27 @@ fun SearchScreen(
                     ) {
                         Text("✕", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                val micInter = remember { MutableInteractionSource() }
+                val micFoc by micInter.collectIsFocusedAsState()
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (micFoc) AccentRed else Color(0x3300E5FF))
+                        .border(1.dp, if (micFoc) Color.White else Color(0x8800E5FF), CircleShape)
+                        .clickable(interactionSource = micInter, indication = null) {
+                            com.duytv.app.MainActivity.triggerInAppVoice()
+                        }
+                        .padding(7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "Tìm bằng giọng nói",
+                        tint = if (micFoc) Color.White else Color(0xFF00E5FF),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -282,43 +332,43 @@ fun SearchScreen(
             }
         }
 
-        // Source Filters if results are found
+        // Source Filters if results are found (LazyRow chống tràn màn hình điện thoại hẹp)
         if (allResults.isNotEmpty()) {
             Spacer(modifier = Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val filters = listOf(
-                    Triple("ALL", "TẤT CẢ NGUỒN (${allResults.size})", Color(0xFF252B3B)),
-                    Triple("COBEPHIM", "🌸 COBEPHIM / CỔ TRANG (${allResults.count { it.source == "CoBePhim" }})", Color(0xFFD81B60)),
-                    Triple("TORRENT", "💎 4K TORRENT (${allResults.count { it.source == "Torrent4K" }})", Color(0xFFE50914)),
-                    Triple("KKPHIM", "⚡ KKPHIM VIP (${allResults.count { it.source == "KKPhim" }})", Color(0xFF00897B)),
-                    Triple("NGUONC", "🌐 NGUỒN C (${allResults.count { it.source == "NguonC" }})", Color(0xFF5E35B1))
-                )
-
-                for ((id, title, color) in filters) {
+            val filters = listOf(
+                Triple("ALL", "TẤT CẢ (${allResults.size})", Color(0xFF252B3B)),
+                Triple("COBEPHIM", "🌸 COBEPHIM (${allResults.count { it.source == "CoBePhim" }})", Color(0xFFD81B60)),
+                Triple("TORRENT", "💎 4K TORRENT (${allResults.count { it.source == "Torrent4K" }})", Color(0xFFE50914)),
+                Triple("KKPHIM", "⚡ KKPHIM (${allResults.count { it.source == "KKPhim" }})", Color(0xFF00897B)),
+                Triple("VSMOV", "🔥 VSMOV (${allResults.count { it.source == "VSMOV" }})", Color(0xFFEF6C00)),
+                Triple("NGUONC", "🌐 NGUỒN C (${allResults.count { it.source == "NguonC" }})", Color(0xFF5E35B1))
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filters, key = { it.first }) { (id, title, color) ->
                     val isSelected = (selectedSourceFilter == id)
                     val fInter = remember { MutableInteractionSource() }
                     val isFFoc by fInter.collectIsFocusedAsState()
 
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(if (isFFoc) AccentRed else if (isSelected) color else CardBg)
                             .border(
                                 width = if (isFFoc) 1.5.dp else if (isSelected) 1.dp else 0.dp,
                                 color = Color.White,
-                                shape = RoundedCornerShape(4.dp)
+                                shape = RoundedCornerShape(6.dp)
                             )
-                            // 1-tap clickable
                             .clickable(interactionSource = fInter, indication = null) {
                                 selectedSourceFilter = id
                             }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
                             text = title,
                             color = Color.White,
                             fontSize = 11.sp,
-                            fontWeight = if (isSelected || isFFoc) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (isSelected || isFFoc) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
                         )
                     }
                 }
@@ -361,16 +411,47 @@ fun SearchScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("Không tìm thấy kết quả cho \"$query\" trên bất kỳ nguồn phim nào.", color = TextDim, fontSize = 14.sp)
             }
+        } else if (filteredResults.isEmpty() && allResults.isNotEmpty() && selectedSourceFilter != "ALL") {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Nguồn đang chọn chưa có kết quả cho \"$query\".",
+                        color = TextDim,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    val resetInter = remember { MutableInteractionSource() }
+                    val resetFoc by resetInter.collectIsFocusedAsState()
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (resetFoc) AccentRed else Color(0xFF00897B))
+                            .border(1.5.dp, Color.White, RoundedCornerShape(8.dp))
+                            .clickable(interactionSource = resetInter, indication = null) {
+                                selectedSourceFilter = "ALL"
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "🔎 Xem tất cả (${allResults.size} kết quả)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = screenConfig.gridMinCardWidthDp.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(filteredResults, key = { it.source + "_" + it.slug + "_" + it.name }) { movie ->
                     MovieCard(
                         movie = movie,
+                        cardWidth = null,
                         onClick = { onMovieSelected(movie.slug) }
                     )
                 }

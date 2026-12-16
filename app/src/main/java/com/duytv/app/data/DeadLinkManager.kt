@@ -24,8 +24,11 @@ object DeadLinkManager {
     private val failureCounts = ConcurrentHashMap<String, Int>()
     private val workingStreamByChannel = ConcurrentHashMap<String, String>()
 
+    @Volatile
     private var deadPrefs: SharedPreferences? = null
+    @Volatile
     private var workingPrefs: SharedPreferences? = null
+    private const val MAX_DEAD_ENTRIES = 200
     private val ioScope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
             Log.w(TAG, "DeadLinkManager ioScope error: ${e.message}")
@@ -34,50 +37,54 @@ object DeadLinkManager {
     @Volatile
     private var isInitialized = false
 
+    @Synchronized
     fun init(context: Context) {
         if (isInitialized) return
-        isInitialized = true
         val appContext = context.applicationContext
-        deadPrefs = appContext.getSharedPreferences(PREFS_DEAD_LINKS, Context.MODE_PRIVATE)
-        workingPrefs = appContext.getSharedPreferences(PREFS_WORKING_STREAMS, Context.MODE_PRIVATE)
+        val dPrefs = appContext.getSharedPreferences(PREFS_DEAD_LINKS, Context.MODE_PRIVATE)
+        val wPrefs = appContext.getSharedPreferences(PREFS_WORKING_STREAMS, Context.MODE_PRIVATE)
+        deadPrefs = dPrefs
+        workingPrefs = wPrefs
 
-        ioScope.launch {
-            try {
-                // 1. Nạp danh sách link chết bền vững vào RAM
-                val now = System.currentTimeMillis()
-                val expiredKeys = mutableListOf<String>()
-                deadPrefs?.all?.forEach { (key, value) ->
-                    if (key.startsWith(KEY_DEAD_UNTIL_PREFIX) && value is Long) {
-                        val urlHash = key.removePrefix(KEY_DEAD_UNTIL_PREFIX)
-                        if (value > now) {
-                            deadUntilTimestamp[urlHash] = value
-                        } else {
-                            expiredKeys.add(urlHash)
-                        }
-                    } else if (key.startsWith(KEY_FAIL_COUNT_PREFIX) && value is Int) {
-                        val urlHash = key.removePrefix(KEY_FAIL_COUNT_PREFIX)
-                        failureCounts[urlHash] = value
+        val expiredKeys = mutableListOf<String>()
+        try {
+            val now = System.currentTimeMillis()
+            dPrefs.all.forEach { (key, value) ->
+                if (key.startsWith(KEY_DEAD_UNTIL_PREFIX) && value is Long) {
+                    val urlHash = key.removePrefix(KEY_DEAD_UNTIL_PREFIX)
+                    if (value > now) {
+                        deadUntilTimestamp.putIfAbsent(urlHash, value)
+                    } else {
+                        expiredKeys.add(urlHash)
                     }
+                } else if (key.startsWith(KEY_FAIL_COUNT_PREFIX) && value is Int) {
+                    val urlHash = key.removePrefix(KEY_FAIL_COUNT_PREFIX)
+                    failureCounts.putIfAbsent(urlHash, value)
                 }
-                if (expiredKeys.isNotEmpty()) {
-                    deadPrefs?.edit()?.apply {
+            }
+            expiredKeys.forEach { failureCounts.remove(it) }
+            wPrefs.all.forEach { (channelKey, url) ->
+                if (url is String && url.isNotBlank()) {
+                    workingStreamByChannel.putIfAbsent(channelKey, url)
+                }
+            }
+            Log.i(TAG, "Đã khởi tạo: ${deadUntilTimestamp.size} link chết được cách ly, ${workingStreamByChannel.size} link ưa thích.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Khởi tạo DeadLinkManager lỗi nhẹ: ${e.message}")
+        }
+        isInitialized = true
+
+        if (expiredKeys.isNotEmpty()) {
+            ioScope.launch {
+                try {
+                    dPrefs.edit().apply {
                         expiredKeys.forEach { u ->
                             remove(KEY_DEAD_UNTIL_PREFIX + u)
                             remove(KEY_FAIL_COUNT_PREFIX + u)
                         }
                         apply()
                     }
-                }
-
-                // 2. Nạp danh sách working streams đã ghi nhớ vào RAM
-                workingPrefs?.all?.forEach { (channelKey, url) ->
-                    if (url is String && url.isNotBlank()) {
-                        workingStreamByChannel[channelKey] = url
-                    }
-                }
-                Log.i(TAG, "Đã khởi tạo: ${deadUntilTimestamp.size} link chết được cách ly, ${workingStreamByChannel.size} link ưa thích.")
-            } catch (e: Exception) {
-                Log.w(TAG, "Khởi tạo DeadLinkManager lỗi nhẹ: ${e.message}")
+                } catch (_: Exception) {}
             }
         }
     }
@@ -91,19 +98,36 @@ object DeadLinkManager {
         val key = normalizeKey(url)
         val until = deadUntilTimestamp[key] ?: return false
         val now = System.currentTimeMillis()
-        return until > now
+        if (until <= now) {
+            deadUntilTimestamp.remove(key, until)
+            return false
+        }
+        return true
     }
 
     fun markStreamFailed(url: String, isFatal: Boolean = false) {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) return
         val key = normalizeKey(cleanUrl)
-        val currentCount = (failureCounts[key] ?: 0) + 1
-        failureCounts[key] = currentCount
+        val currentCount = failureCounts.merge(key, 1, Int::plus) ?: 1
 
         val ttlMs = StreamPolicy.cooldownMs(currentCount, isFatal)
-        val untilTimestamp = System.currentTimeMillis() + ttlMs
+        val now = System.currentTimeMillis()
+        val untilTimestamp = now + ttlMs
 
+        if (deadUntilTimestamp.size >= MAX_DEAD_ENTRIES) {
+            val expired = deadUntilTimestamp.entries.filter { it.value <= now }.map { it.key }
+            expired.forEach { k ->
+                deadUntilTimestamp.remove(k)
+                failureCounts.remove(k)
+            }
+            if (deadUntilTimestamp.size >= MAX_DEAD_ENTRIES) {
+                deadUntilTimestamp.entries.minByOrNull { it.value }?.key?.let { oldest ->
+                    deadUntilTimestamp.remove(oldest)
+                    failureCounts.remove(oldest)
+                }
+            }
+        }
         deadUntilTimestamp[key] = untilTimestamp
         Log.w(TAG, "Tạm bỏ qua nguồn trong $ttlMs ms, lần $currentCount")
 
@@ -120,6 +144,7 @@ object DeadLinkManager {
     /**
      * Ghi nhận link đã phát mượt thành công:
      * Xóa khỏi danh sách lỗi, đồng thời đặt làm link ưu tiên số 1 cho kênh/phim này.
+     * Bỏ qua ghi đĩa nếu trạng thái không đổi (chống mòn flash eMMC trên TV chạy 24/7).
      */
     fun markStreamSuccess(channelOrTitleKey: String, url: String) {
         val cleanUrl = url.trim()
@@ -127,17 +152,22 @@ object DeadLinkManager {
         if (cleanUrl.isBlank() || cleanChannel.isBlank()) return
         val key = normalizeKey(cleanUrl)
 
-        failureCounts.remove(key)
-        deadUntilTimestamp.remove(key)
-        workingStreamByChannel[cleanChannel] = cleanUrl
+        val hadDead = (failureCounts.remove(key) != null) or (deadUntilTimestamp.remove(key) != null)
+        val prevWorking = workingStreamByChannel.put(cleanChannel, cleanUrl)
+        val workingChanged = prevWorking != cleanUrl
+        if (!hadDead && !workingChanged) return
 
         ioScope.launch {
-            deadPrefs?.edit()?.apply {
-                remove(KEY_DEAD_UNTIL_PREFIX + key)
-                remove(KEY_FAIL_COUNT_PREFIX + key)
-                apply()
+            if (hadDead) {
+                deadPrefs?.edit()?.apply {
+                    remove(KEY_DEAD_UNTIL_PREFIX + key)
+                    remove(KEY_FAIL_COUNT_PREFIX + key)
+                    apply()
+                }
             }
-            workingPrefs?.edit()?.putString(cleanChannel, cleanUrl)?.apply()
+            if (workingChanged) {
+                workingPrefs?.edit()?.putString(cleanChannel, cleanUrl)?.apply()
+            }
         }
     }
 
@@ -163,14 +193,20 @@ object DeadLinkManager {
             distinctUrls.sortedBy { failureCounts[normalizeKey(it)] ?: 0 }
         }
 
-        return if (preferredUrl != null && baseList.contains(preferredUrl)) {
-            listOf(preferredUrl) + baseList.filterNot { it == preferredUrl }
-        } else {
-            baseList
+        if (preferredUrl != null) {
+            val prefKey = normalizeKey(preferredUrl)
+            val matched = baseList.firstOrNull { it == preferredUrl || normalizeKey(it) == prefKey }
+            if (matched != null) {
+                return listOf(matched) + baseList.filterNot { it == matched }
+            }
         }
+        return baseList
     }
 
-    fun getDeadLinksCount(): Int = deadUntilTimestamp.size
+    fun getDeadLinksCount(): Int {
+        val now = System.currentTimeMillis()
+        return deadUntilTimestamp.values.count { it > now }
+    }
 
     fun clearAllDeadLinks() {
         deadUntilTimestamp.clear()

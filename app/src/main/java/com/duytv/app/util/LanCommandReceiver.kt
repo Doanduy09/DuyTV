@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -45,10 +46,15 @@ object LanCommandReceiver {
     const val DISCOVERY_UDP_PORT = 8991
     internal const val MAX_COMMAND_BYTES = 8192
 
+    @Volatile
     private var serverJob: Job? = null
+    @Volatile
     private var udpJob: Job? = null
+    @Volatile
     private var beaconJob: Job? = null
+    @Volatile
     private var serverSocket: ServerSocket? = null
+    @Volatile
     private var udpSocket: DatagramSocket? = null
     private val connectionSemaphore = Semaphore(6)
     private val scope = CoroutineScope(
@@ -56,25 +62,31 @@ object LanCommandReceiver {
             Log.w(TAG, "LanCommandReceiver coroutine error (recovered): ${e.message}")
         }
     )
+    @Volatile
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
     private var wifiLock: WifiManager.WifiLock? = null
+    @Volatile
     private var screenOnReceiver: BroadcastReceiver? = null
+    @Volatile
     private var registeredAppContext: Context? = null
 
+    @Synchronized
     fun start(context: Context) {
         if (serverJob != null && serverJob?.isActive == true) return
+        val appCtx = context.applicationContext
 
         // 1. Chỉ giữ CPU & Wi-Fi thức 24/7 trên Android TV (tránh hao pin trên Điện thoại / Tablet)
-        if (HardwareOptimizer.isTvDevice(context)) {
+        if (HardwareOptimizer.isTvDevice(appCtx)) {
             try {
-                val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 if (wakeLock == null && pm != null) {
                     wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DuyTV:LanCommandWakeLock").apply {
                         setReferenceCounted(false)
                         acquire(24 * 60 * 60 * 1000L) // 24h
                     }
                 }
-                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
                 if (wifiLock == null && wm != null) {
                     val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         WifiManager.WIFI_MODE_FULL_LOW_LATENCY
@@ -95,29 +107,48 @@ object LanCommandReceiver {
         serverJob = scope.launch {
             while (isActive) {
                 try {
-                    serverSocket = ServerSocket(PORT).apply {
+                    serverSocket = ServerSocket().apply {
                         reuseAddress = true
+                        bind(InetSocketAddress(PORT))
                     }
                     Log.i(TAG, "DuyTV LAN Command Receiver đang lắng nghe tại cổng TCP $PORT (24/7 Watchdog Active)")
                     while (isActive && serverSocket?.isClosed == false) {
                         val clientSocket = serverSocket?.accept() ?: break
-                        launch {
-                            connectionSemaphore.withPermit {
-                                handleClient(context, clientSocket)
+                        if (!connectionSemaphore.tryAcquire()) {
+                            try { clientSocket.close() } catch (_: Exception) {}
+                            continue
+                        }
+                        var childJob: Job? = null
+                        try {
+                            childJob = launch {
+                                try {
+                                    handleClient(appCtx, clientSocket)
+                                } finally {
+                                    try { clientSocket.close() } catch (_: Exception) {}
+                                }
                             }
+                            childJob.invokeOnCompletion {
+                                try { clientSocket.close() } catch (_: Exception) {}
+                                connectionSemaphore.release()
+                            }
+                        } catch (t: Throwable) {
+                            try { clientSocket.close() } catch (_: Exception) {}
+                            if (childJob == null) connectionSemaphore.release()
+                            if (t is kotlinx.coroutines.CancellationException) throw t
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     Log.d(TAG, "ServerSocket exception: ${e.message}. Khởi động lại sau 2.5s...")
                 } finally {
                     try { serverSocket?.close() } catch (_: Exception) {}
+                    serverSocket = null
                 }
                 delay(2500)
             }
         }
 
-        if (HardwareOptimizer.isTvDevice(context) && (udpJob == null || udpJob?.isActive != true)) {
-            val appCtx = context.applicationContext
+        if (HardwareOptimizer.isTvDevice(appCtx) && (udpJob == null || udpJob?.isActive != true)) {
             udpJob = scope.launch {
                 val buf = ByteArray(1024) // Buffer cố định 1KB — không cấp phát lặp gây GC trên TV 1.5GB RAM
                 while (isActive) {
@@ -150,6 +181,7 @@ object LanCommandReceiver {
                             }
                         }
                     } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                         Log.d(TAG, "UDP discovery exception: ${e.message}. Thử lại sau 4s...")
                     } finally {
                         try { udpSocket?.close() } catch (_: Exception) {}
@@ -160,8 +192,7 @@ object LanCommandReceiver {
             }
         }
 
-        if (HardwareOptimizer.isTvDevice(context) && (beaconJob == null || beaconJob?.isActive != true)) {
-            val appCtx = context.applicationContext
+        if (HardwareOptimizer.isTvDevice(appCtx) && (beaconJob == null || beaconJob?.isActive != true)) {
             beaconJob = scope.launch {
                 while (isActive) {
                     sendHubRegistrationBeacon(appCtx)
@@ -180,7 +211,12 @@ object LanCommandReceiver {
                     }
                 }
                 try {
-                    appCtx.registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+                    ContextCompat.registerReceiver(
+                        appCtx,
+                        receiver,
+                        IntentFilter(Intent.ACTION_SCREEN_ON),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
                     screenOnReceiver = receiver
                     registeredAppContext = appCtx
                 } catch (_: Exception) {}
@@ -290,6 +326,7 @@ object LanCommandReceiver {
     }
 
     private fun sendHubRegistrationBeacon(context: Context) {
+        var conn: java.net.HttpURLConnection? = null
         try {
             val gw = resolveGatewayIp(context)
             val identity = HardwareOptimizer.getDeviceIdentity(context)
@@ -298,26 +335,37 @@ object LanCommandReceiver {
             val encBrand = java.net.URLEncoder.encode(identity.brand, "UTF-8")
             val encType = java.net.URLEncoder.encode(identity.formFactor, "UTF-8")
             val url = "http://$gw:8996/register?id=${identity.deviceId}&name=$encName&model=$encModel&brand=$encBrand&type=$encType&ram=${identity.totalRamMb}&port=$PORT&http_port=8888"
-            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout = 1500
-            conn.readTimeout = 1500
-            conn.requestMethod = "GET"
-            conn.responseCode
-            conn.disconnect()
-        } catch (_: Exception) {}
+            conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 1500
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            try { (if (code in 200..299) conn.inputStream else conn.errorStream)?.close() } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
     }
 
     internal fun readBoundedLine(input: InputStream, maxBytes: Int = MAX_COMMAND_BYTES): String? {
+        val bis = if (input is java.io.BufferedInputStream) input else java.io.BufferedInputStream(input, 1024)
         val baos = ByteArrayOutputStream(256)
-        while (baos.size() < maxBytes) {
-            val b = input.read()
+        var overflow = false
+        while (true) {
+            val b = bis.read()
             if (b == -1) break
             if (b == '\n'.code) break
             if (b != '\r'.code) {
+                if (baos.size() >= maxBytes) {
+                    overflow = true
+                    break
+                }
                 baos.write(b)
             }
         }
-        return if (baos.size() == 0) null else baos.toString("UTF-8")
+        if (overflow || baos.size() == 0) return null
+        return baos.toString("UTF-8")
     }
 
     internal fun shouldWakeScreenForPayload(action: String?, rawText: String): Boolean {
@@ -352,7 +400,16 @@ object LanCommandReceiver {
             val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
             val line = readBoundedLine(socket.getInputStream())
             if (!line.isNullOrBlank()) {
-                val json = try { JSONObject(line) } catch (_: Exception) { null }
+                val trimmedLine = line.trim()
+                val looksLikeHttp = trimmedLine.startsWith("GET ") || trimmedLine.startsWith("POST ") ||
+                    trimmedLine.startsWith("HEAD ") || trimmedLine.startsWith("PUT ") || trimmedLine.startsWith("OPTIONS ")
+                if (looksLikeHttp) return
+                val json = try { JSONObject(trimmedLine) } catch (_: Exception) { null }
+                if (json == null && trimmedLine.startsWith("{")) {
+                    writer.write(JSONObject().put("status", "error").put("message", "Malformed JSON").toString() + "\n")
+                    writer.flush()
+                    return
+                }
                 val action = json?.optString("action")?.lowercase()
                 val rawText = if (action in listOf(
                         "ping", "info", "discover", "rename", "cast_image", "cast_photo", "cast_video",
@@ -362,7 +419,7 @@ object LanCommandReceiver {
                 } else {
                     json?.optString("raw_text")?.takeIf { it.isNotBlank() }
                         ?: json?.optString("command")?.takeIf { it.isNotBlank() }
-                        ?: line.trim()
+                        ?: trimmedLine
                 }
 
                 // Chỉ đánh thức màn hình sau khi xác nhận nguồn LAN và lệnh hợp lệ (không tự bật màn hình khi quét ping/info hoặc lệnh tắt TV)
@@ -384,19 +441,19 @@ object LanCommandReceiver {
                         val slug = json?.optString("slug").orEmpty()
                         val poster = json?.optString("poster_url").orEmpty().ifBlank { null }
                         val posMs = json?.optLong("position_ms", 0L) ?: 0L
-                        if (url.isNotBlank()) {
+                        if (LanMediaServer.isSafeCastMediaUrl(url)) {
                             MainActivity.openHandoffPlayer(context, slug, title, episode, url, poster, posMs)
                             MainActivity.showFamilyNotification("📲 Đang chiếu tiếp: $title")
                             writer.write(JSONObject().put("status", "ok").put("action", "handoff_play").put("title", title).put("position_ms", posMs).toString() + "\n")
                         } else {
-                            writer.write(JSONObject().put("status", "error").put("message", "Missing stream_url").toString() + "\n")
+                            writer.write(JSONObject().put("status", "error").put("message", "Invalid or unsupported stream_url").toString() + "\n")
                         }
                     }
                     "private_listen_toggle" -> {
                         val enable = json?.optBoolean("enable", true) ?: true
                         try {
                             val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
-                            if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            if (am != null) {
                                 val adj = if (enable) android.media.AudioManager.ADJUST_MUTE else android.media.AudioManager.ADJUST_UNMUTE
                                 am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, adj, android.media.AudioManager.FLAG_SHOW_UI)
                             } else {
@@ -420,23 +477,23 @@ object LanCommandReceiver {
                         }
                     }
                     "cast_image", "cast_photo" -> {
-                        val url = json.optString("url")
-                        val title = json.optString("title", "Ảnh từ điện thoại")
-                        if (url.isNotBlank()) {
-                            MainActivity.openCastPhoto(url, title)
+                        val url = json?.optString("url").orEmpty()
+                        val title = json?.optString("title", "Ảnh từ điện thoại").orEmpty().ifBlank { "Ảnh từ điện thoại" }
+                        if (LanMediaServer.isSafeCastMediaUrl(url)) {
+                            MainActivity.openCastPhoto(url, title, context)
                             writer.write(JSONObject().put("status", "ok").put("action", "cast_image").put("url", url).toString() + "\n")
                         } else {
-                            writer.write(JSONObject().put("status", "error").put("message", "Missing url").toString() + "\n")
+                            writer.write(JSONObject().put("status", "error").put("message", "Invalid or unsupported url").toString() + "\n")
                         }
                     }
                     "cast_video" -> {
-                        val url = json.optString("url")
-                        val title = json.optString("title", "Video từ điện thoại")
-                        if (url.isNotBlank()) {
-                            MainActivity.openCastVideo(url, title)
+                        val url = json?.optString("url").orEmpty()
+                        val title = json?.optString("title", "Video từ điện thoại").orEmpty().ifBlank { "Video từ điện thoại" }
+                        if (LanMediaServer.isSafeCastMediaUrl(url)) {
+                            MainActivity.openCastVideo(url, title, context)
                             writer.write(JSONObject().put("status", "ok").put("action", "cast_video").put("url", url).toString() + "\n")
                         } else {
-                            writer.write(JSONObject().put("status", "error").put("message", "Missing url").toString() + "\n")
+                            writer.write(JSONObject().put("status", "error").put("message", "Invalid or unsupported url").toString() + "\n")
                         }
                     }
                     "notify", "family_hud" -> {
@@ -521,6 +578,7 @@ object LanCommandReceiver {
         }
     }
 
+    @Synchronized
     fun stop() {
         beaconJob?.cancel()
         beaconJob = null
@@ -538,11 +596,14 @@ object LanCommandReceiver {
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
+        serverSocket = null
         serverJob?.cancel()
         serverJob = null
         try {
             wakeLock?.let { if (it.isHeld) it.release() }
             wifiLock?.let { if (it.isHeld) it.release() }
         } catch (_: Exception) {}
+        wakeLock = null
+        wifiLock = null
     }
 }

@@ -139,6 +139,7 @@ object GeminiVoiceClient {
         SharedHttpClients.newClientBuilder()
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
             .readTimeout(8000, TimeUnit.MILLISECONDS)
+            .callTimeout(10_000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -202,19 +203,19 @@ object GeminiVoiceClient {
             val jsonStr = extractJsonString(rawContent)
             val parsedObj = gson.fromJson(jsonStr, JsonObject::class.java)
             if (parsedObj != null) {
-                val action = parsedObj.get("action")?.takeIf { !it.isJsonNull }?.asString ?: "chat"
-                val query = parsedObj.get("query")?.takeIf { !it.isJsonNull }?.asString
-                val target = parsedObj.get("target")?.takeIf { !it.isJsonNull }?.asString
-                val ttsReply = parsedObj.get("tts_reply")?.takeIf { !it.isJsonNull }?.asString
+                val action = parsedObj.get("action")?.takeIf { it.isJsonPrimitive }?.asString ?: "chat"
+                val query = parsedObj.get("query")?.takeIf { it.isJsonPrimitive }?.asString
+                val target = parsedObj.get("target")?.takeIf { it.isJsonPrimitive }?.asString
+                val ttsReply = parsedObj.get("tts_reply")?.takeIf { it.isJsonPrimitive }?.asString
                 val subActions = mutableListOf<GeminiVoiceAction>()
-                val arr = parsedObj.getAsJsonArray("actions")
+                val arr = parsedObj.get("actions")?.takeIf { it.isJsonArray }?.asJsonArray
                 if (arr != null) {
                     for (el in arr) {
                         if (!el.isJsonObject) continue
                         val obj = el.asJsonObject
-                        val subAct = obj.get("action")?.takeIf { !it.isJsonNull }?.asString ?: continue
-                        val subQuery = obj.get("query")?.takeIf { !it.isJsonNull }?.asString
-                        val subTarget = obj.get("target")?.takeIf { !it.isJsonNull }?.asString
+                        val subAct = obj.get("action")?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+                        val subQuery = obj.get("query")?.takeIf { it.isJsonPrimitive }?.asString
+                        val subTarget = obj.get("target")?.takeIf { it.isJsonPrimitive }?.asString
                         subActions.add(GeminiVoiceAction(action = subAct, query = subQuery, target = subTarget))
                     }
                 }
@@ -226,10 +227,12 @@ object GeminiVoiceClient {
                     actions = subActions
                 )
             }
-            GeminiVoiceAction(action = "chat", ttsReply = rawContent.trim())
+            val cleanRaw = rawContent.trim()
+            if (cleanRaw.startsWith("{")) null else GeminiVoiceAction(action = "chat", ttsReply = cleanRaw)
         } catch (e: Exception) {
-            Log.w(TAG, "parseResponseJson fallback to chat: ${e.message}")
-            GeminiVoiceAction(action = "chat", ttsReply = rawContent.trim())
+            Log.w(TAG, "parseResponseJson fallback: ${e.message}")
+            val cleanRaw = rawContent.trim()
+            if (cleanRaw.startsWith("{")) null else GeminiVoiceAction(action = "chat", ttsReply = cleanRaw)
         }
     }
 
@@ -278,10 +281,11 @@ object GeminiVoiceClient {
                     val bodyStr = response.body?.string()
                     if (!bodyStr.isNullOrBlank()) {
                         val rootObj = gson.fromJson(bodyStr, JsonObject::class.java)
-                        val content = rootObj.getAsJsonArray("choices")
-                            ?.get(0)?.asJsonObject
-                            ?.getAsJsonObject("message")
-                            ?.get("content")?.asString
+                        val choicesArr = rootObj?.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray
+                        val content = choicesArr?.takeIf { it.size() > 0 }
+                            ?.get(0)?.takeIf { it.isJsonObject }?.asJsonObject
+                            ?.get("message")?.takeIf { it.isJsonObject }?.asJsonObject
+                            ?.get("content")?.takeIf { it.isJsonPrimitive }?.asString
 
                         if (!content.isNullOrBlank()) {
                             val parsed = parseResponseJson(content)
@@ -354,12 +358,14 @@ object GeminiVoiceClient {
                 if (response.isSuccessful) {
                     val bodyStr = response.body?.string() ?: return null
                     val root = gson.fromJson(bodyStr, JsonObject::class.java)
-                    val text = root.getAsJsonArray("candidates")
-                        ?.get(0)?.asJsonObject
-                        ?.getAsJsonObject("content")
-                        ?.getAsJsonArray("parts")
-                        ?.get(0)?.asJsonObject
-                        ?.get("text")?.asString ?: return null
+                    val candidatesArr = root?.get("candidates")?.takeIf { it.isJsonArray }?.asJsonArray
+                    val partsArr = candidatesArr?.takeIf { it.size() > 0 }
+                        ?.get(0)?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.get("content")?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.get("parts")?.takeIf { it.isJsonArray }?.asJsonArray
+                    val text = partsArr?.takeIf { it.size() > 0 }
+                        ?.get(0)?.takeIf { it.isJsonObject }?.asJsonObject
+                        ?.get("text")?.takeIf { it.isJsonPrimitive }?.asString ?: return null
 
                     val parsed = parseResponseJson(text)
                     if (parsed != null) {

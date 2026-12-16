@@ -27,9 +27,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duytv.app.util.VoiceState
+import kotlinx.coroutines.delay
+
+private val VOICE_LISTENING_HINTS = listOf(
+    "💡 Thử nói: \"Mở VTV3\" · \"Nhỏ xuống 30\" · \"Hẹn giờ tắt 30 phút\"",
+    "💡 Thử nói: \"Mở tiếp phim đang xem\" · \"Đổi sang thuyết minh\"",
+    "💡 Thử nói: \"Tua tới 5 phút\" · \"Tập tiếp theo\" · \"Chế độ ban đêm\"",
+    "💡 Thử nói: \"Hôm nay có bóng đá không\" · \"Mở YouTube nhạc bolero\""
+)
 
 @Composable
 fun VoiceOverlay(
@@ -45,21 +54,31 @@ fun VoiceOverlay(
         exit = fadeOut(tween(250)) + slideOutVertically(targetOffsetY = { it / 2 }, animationSpec = tween(250)),
         modifier = modifier
     ) {
-        val infiniteTransition = rememberInfiniteTransition(label = "VoicePulse")
-        val breathScale by infiniteTransition.animateFloat(
-            initialValue = 0.95f,
-            targetValue = 1.12f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "breathScale"
-        )
-
         val animatedScale = if (state is VoiceState.Listening) {
+            val infiniteTransition = rememberInfiniteTransition(label = "VoicePulse")
+            val breathScale by infiniteTransition.animateFloat(
+                initialValue = 0.95f,
+                targetValue = 1.12f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "breathScale"
+            )
             breathScale
         } else {
             1.0f
+        }
+
+        var hintIndex by remember { mutableIntStateOf(0) }
+        LaunchedEffect(state is VoiceState.Listening) {
+            if (state is VoiceState.Listening) {
+                hintIndex = 0
+                while (true) {
+                    delay(2800L)
+                    hintIndex = (hintIndex + 1) % VOICE_LISTENING_HINTS.size
+                }
+            }
         }
 
         val primaryColor = when (state) {
@@ -75,14 +94,16 @@ fun VoiceOverlay(
                 .fillMaxSize()
                 .background(Color(0x40000000))
                 .clickable { onDismiss() }
-                .padding(bottom = 54.dp),
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 40.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
             Row(
                 modifier = Modifier
-                    .widthIn(min = 360.dp, max = 600.dp)
-                    .clip(RoundedCornerShape(32.dp))
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 580.dp)
                     .shadow(16.dp, RoundedCornerShape(32.dp))
+                    .clip(RoundedCornerShape(32.dp))
                     .background(Color(0xEE10141E))
                     .border(
                         width = 1.5.dp,
@@ -92,7 +113,7 @@ fun VoiceOverlay(
                         shape = RoundedCornerShape(32.dp)
                     )
                     .clickable { onDismiss() }
-                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
@@ -135,7 +156,7 @@ fun VoiceOverlay(
 
                 // Text Feedback Block: Rõ ràng, êm dịu, không giật màn hình
                 Column(
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.Center
                 ) {
                     val title = when (state) {
@@ -147,7 +168,7 @@ fun VoiceOverlay(
                     }
 
                     val desc = when (state) {
-                        is VoiceState.Listening -> "Nói tự nhiên với Trợ lý DuyTV AI (Gemini Pro Brain)..."
+                        is VoiceState.Listening -> VOICE_LISTENING_HINTS[hintIndex]
                         is VoiceState.Processing -> if (state.partialText.isNotBlank()) "Đang nghe: \"${state.partialText}\"" else "Đang nhận diện giọng nói..."
                         is VoiceState.Success -> state.message
                         is VoiceState.Error -> state.message
@@ -159,7 +180,9 @@ fun VoiceOverlay(
                         color = primaryColor,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (desc.isNotBlank()) {
                         Spacer(modifier = Modifier.height(2.dp))
@@ -168,7 +191,9 @@ fun VoiceOverlay(
                             color = Color.White,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Start
+                            textAlign = TextAlign.Start,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

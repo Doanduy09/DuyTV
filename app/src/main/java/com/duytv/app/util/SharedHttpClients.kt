@@ -69,6 +69,7 @@ object SharedHttpClients {
             .connectionSpecs(buildConnectionSpecs())
             .connectTimeout(6, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
 
