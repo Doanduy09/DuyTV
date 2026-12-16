@@ -32,16 +32,32 @@ import com.duytv.app.util.VoiceTtsFeedback
  */
 class VoiceOverlayActivity : ComponentActivity() {
 
+    companion object {
+        @Volatile
+        var isOverlayActive: Boolean = false
+    }
+
     private val repository = MovieRepository()
     private var voiceManagerRef: VoiceAssistantManager? = null
     private var downAtMs: Long = 0L
 
     private fun finishWithoutAnim() {
+        isOverlayActive = false
         if (!isFinishing) {
             finish()
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isOverlayActive = true
+    }
+
+    override fun onDestroy() {
+        isOverlayActive = false
+        super.onDestroy()
     }
 
     private fun isVoiceOrAssistKey(keyCode: Int): Boolean {
@@ -79,6 +95,7 @@ class VoiceOverlayActivity : ComponentActivity() {
             finishWithoutAnim()
             return
         }
+        isOverlayActive = true
         if (voiceManagerRef?.state?.value is VoiceState.Idle) {
             voiceManagerRef?.startListening()
         }
@@ -93,6 +110,7 @@ class VoiceOverlayActivity : ComponentActivity() {
             finishWithoutAnim()
             return
         }
+        isOverlayActive = true
 
         AppCacheManager.init(applicationContext, MovieRepository.getVerifiedOfficialChannels())
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
