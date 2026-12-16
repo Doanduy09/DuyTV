@@ -675,32 +675,17 @@ fun HomeScreen(
                 // 0. Thẻ tự nhận dạng thiết bị lần đầu (1-Time Smart Onboarding Banner theo loại máy)
                 if (showDeviceOnboardingBanner) {
                     item(key = "device_onboarding_v1") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xDD132238))
-                                .border(1.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "✨ Đã tự nhận dạng: ${deviceIdentity.displayName} (${deviceIdentity.totalRamMb}MB RAM)",
-                                    color = Color(0xFF00E5FF),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "${capabilityProfile.autoTuneSummary} • ${deviceIdentity.socName}",
-                                    color = Color(0xFFD1D5DB),
-                                    fontSize = 11.sp
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val dismissInter = remember { MutableInteractionSource() }
+                        val dismissFoc by dismissInter.collectIsFocusedAsState()
+                        val onboardingButtons: @Composable () -> Unit = {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = if (isMobileBottomShell) {
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                } else {
+                                    Modifier
+                                }
+                            ) {
                                 if (!isDefaultVoiceAssistant) {
                                     Box(
                                         modifier = Modifier
@@ -715,7 +700,13 @@ fun HomeScreen(
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text("🎙️ Đặt Giọng Nói DuyTV Mặc Định", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (isMobileBottomShell) "🎙️ Giọng Nói DuyTV" else "🎙️ Đặt Giọng Nói DuyTV Mặc Định",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                                 if (!isTvDeviceCheck) {
@@ -726,7 +717,7 @@ fun HomeScreen(
                                             .clickable { showTvCompanionDialog = true }
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text("📡 Điều khiển TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text("📡 Điều khiển TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                     }
                                 }
                                 Box(
@@ -736,10 +727,8 @@ fun HomeScreen(
                                         .clickable { showSystemDiagDialog = true }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("🩺 Hệ thống", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("🩺 Hệ thống", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
-                                val dismissInter = remember { MutableInteractionSource() }
-                                val dismissFoc by dismissInter.collectIsFocusedAsState()
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
@@ -752,8 +741,60 @@ fun HomeScreen(
                                         }
                                         .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
-                                    Text("Đã hiểu ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("Đã hiểu ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
+                            }
+                        }
+                        val bannerContainerMod = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xDD132238))
+                            .border(1.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                        if (isMobileBottomShell) {
+                            Column(
+                                modifier = bannerContainerMod,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "✨ Đã tự nhận dạng: ${deviceIdentity.displayName} (${deviceIdentity.totalRamMb}MB RAM)",
+                                    color = Color(0xFF00E5FF),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${capabilityProfile.autoTuneSummary} • ${deviceIdentity.socName}",
+                                    color = Color(0xFFD1D5DB),
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                onboardingButtons()
+                            }
+                        } else {
+                            Row(
+                                modifier = bannerContainerMod,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "✨ Đã tự nhận dạng: ${deviceIdentity.displayName} (${deviceIdentity.totalRamMb}MB RAM)",
+                                        color = Color(0xFF00E5FF),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "${capabilityProfile.autoTuneSummary} • ${deviceIdentity.socName}",
+                                        color = Color(0xFFD1D5DB),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                                onboardingButtons()
                             }
                         }
                     }

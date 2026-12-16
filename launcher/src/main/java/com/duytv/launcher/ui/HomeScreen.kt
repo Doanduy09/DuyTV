@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -74,6 +75,8 @@ import androidx.compose.ui.text.style.TextAlign
 import com.duytv.launcher.utils.AmbientSpotlightSpec
 import com.duytv.launcher.utils.LauncherDesignEngine
 import com.duytv.launcher.utils.LauncherLayoutMode
+import com.duytv.launcher.utils.SmartWallpaperEngine
+import com.duytv.launcher.utils.WallpaperRotateInterval
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +110,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil.imageLoader
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -798,8 +802,12 @@ fun HomeScreen() {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Wallpaper & Seasonal theme state (downsampled RGB_565 to save ~35MB GPU TextureCache on MediaTek TV)
+    // Smart Seasonal 4K Wallpaper Engine + Offline RGB_565 Fallback
     val wallpapers = remember { listOf(R.drawable.wallpaper_default, R.drawable.wallpaper_alt) }
+    var wallpaperCatalog by remember { mutableStateOf(SmartWallpaperEngine.loadCachedCatalog(context)) }
+    var rotateInterval by remember { mutableStateOf(SmartWallpaperEngine.getRotateInterval(context)) }
+    var currentHour by remember { mutableIntStateOf(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) }
+    var isLauncherResumed by remember { mutableStateOf(true) }
     var currentWallpaperIndex by remember { mutableIntStateOf(0) }
     var seasonalMode by remember {
         mutableStateOf(
@@ -810,6 +818,16 @@ fun HomeScreen() {
         )
     }
     val seasonalTheme = remember(seasonalMode) { LunarCalendar.getSeasonalTheme(seasonalMode) }
+    val activeWallpaperPlaylist = remember(seasonalTheme.effectiveSeason, currentHour, wallpaperCatalog) {
+        SmartWallpaperEngine.resolveActivePlaylist(
+            effectiveSeason = seasonalTheme.effectiveSeason,
+            hourOfDay = currentHour,
+            catalog = wallpaperCatalog
+        )
+    }
+    LaunchedEffect(seasonalTheme.effectiveSeason) {
+        currentWallpaperIndex = 0
+    }
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -959,16 +977,46 @@ fun HomeScreen() {
         }
     }
 
-    // Tự động đồng bộ danh sách kênh TV sạch từ GitHub khi Launcher khởi động + kiểm tra OTA
+    // Tự động đồng bộ danh sách kênh TV sạch + Bộ sưu tập hình nền 4K theo mùa từ GitHub + kiểm tra OTA
     LaunchedEffect(Unit) {
         val synced = withContext(Dispatchers.IO) { fetchAndCacheLauncherChannels(context) }
         if (!synced.isNullOrEmpty()) {
             tvChannels = synced
             if (focusedChannel == null) focusedChannel = synced.firstOrNull()
         }
+        val remoteWallpapers = withContext(Dispatchers.IO) { SmartWallpaperEngine.fetchRemoteCatalog(context) }
+        if (!remoteWallpapers.isNullOrEmpty()) {
+            wallpaperCatalog = remoteWallpapers
+        }
         val remoteVer = LauncherUpdateManager.checkForUpdate()
         if (remoteVer != null && remoteVer.versionCode > LauncherUpdateManager.getCurrentVersionCode(context)) {
             launcherUpdateInfo = remoteVer
+        }
+    }
+
+    // Tự động xoay đổi hình nền 4K theo mùa + preload sẵn ảnh tiếp theo (tạm dừng khi TV nghỉ hoặc mở app khác)
+    LaunchedEffect(activeWallpaperPlaylist, rotateInterval, isNightScreenOff, isLauncherResumed) {
+        if (!isLauncherResumed || isNightScreenOff || rotateInterval == WallpaperRotateInterval.OFF || activeWallpaperPlaylist.size <= 1) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            val nextIdx = (currentWallpaperIndex + 1) % activeWallpaperPlaylist.size
+            val nextItem = activeWallpaperPlaylist[nextIdx]
+            try {
+                context.imageLoader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(nextItem.url)
+                        .size(Size(1280, 720))
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .allowHardware(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                )
+            } catch (_: Exception) {}
+            delay(rotateInterval.intervalMs)
+            currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            currentWallpaperIndex = (currentWallpaperIndex + 1) % activeWallpaperPlaylist.size
         }
     }
 
@@ -999,11 +1047,15 @@ fun HomeScreen() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                isLauncherResumed = true
+                currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
                 lastWatchedId = getLastWatchedId(context)
                 lastWatchedName = getLastWatchedName(context)
                 triggerRamCleanup(showToast = false)
                 reloadAppsAsync()
                 reloadSportsAsync(showToast = false)
+            } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                isLauncherResumed = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1029,10 +1081,17 @@ fun HomeScreen() {
 
         val powerFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         val powerReceiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    isLauncherResumed = false
+                    return
+                }
+                isLauncherResumed = true
+                currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
                 reloadSportsAsync(showToast = false)
                 reloadAppsAsync()
             }
@@ -1073,15 +1132,11 @@ fun HomeScreen() {
         } catch (_: Exception) {}
     }
 
-    val wallpaperRequest = remember(currentWallpaperIndex, context) {
-        ImageRequest.Builder(context)
-            .data(wallpapers[currentWallpaperIndex])
-            .size(Size(960, 540))
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .allowHardware(false)
-            .crossfade(false)
-            .build()
-    }
+    val safeWallpaperIndex = if (activeWallpaperPlaylist.isNotEmpty()) {
+        currentWallpaperIndex % activeWallpaperPlaylist.size
+    } else 0
+    val activeWallpaperItem = activeWallpaperPlaylist.getOrNull(safeWallpaperIndex)
+    val offlineFallbackRes = wallpapers[safeWallpaperIndex % wallpapers.size]
 
     Box(
         modifier = Modifier
@@ -1125,13 +1180,33 @@ fun HomeScreen() {
                 false
             }
     ) {
-        // === FULLSCREEN WALLPAPER (RGB_565 Optimized) ===
-        AsyncImage(
-            model = wallpaperRequest,
-            contentDescription = "Wallpaper",
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // === FULLSCREEN SMART SEASONAL 4K WALLPAPER (CROSSFADE 1100ms + RGB_565 + OFFLINE SAFE) ===
+        Crossfade(
+            targetState = activeWallpaperItem,
+            animationSpec = tween(durationMillis = 1100),
+            label = "smartSeasonalWallpaper"
+        ) { wpItem ->
+            val req = remember(wpItem?.url, offlineFallbackRes, context) {
+                ImageRequest.Builder(context)
+                    .data(wpItem?.url ?: offlineFallbackRes)
+                    .placeholder(offlineFallbackRes)
+                    .error(offlineFallbackRes)
+                    .fallback(offlineFallbackRes)
+                    .size(Size(1280, 720))
+                    .bitmapConfig(Bitmap.Config.RGB_565)
+                    .allowHardware(false)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = req,
+                contentDescription = wpItem?.title ?: "Wallpaper",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         val spotlightSpec: AmbientSpotlightSpec = remember(focusedRowType, focusedChannel, focusedMatch, focusedApp, tvChannels, matches, apps) {
             when (focusedRowType) {
@@ -1304,13 +1379,24 @@ fun HomeScreen() {
                 icon = {
                     Icon(
                         imageVector = Icons.Default.Image,
-                        contentDescription = "Đổi hình nền",
+                        contentDescription = "Đổi hình nền thông minh theo mùa",
                         tint = Color.White,
                         modifier = Modifier.size(18.dp)
                     )
                 },
                 onClick = {
-                    currentWallpaperIndex = (currentWallpaperIndex + 1) % wallpapers.size
+                    if (activeWallpaperPlaylist.isNotEmpty()) {
+                        val nextIdx = (safeWallpaperIndex + 1) % activeWallpaperPlaylist.size
+                        currentWallpaperIndex = nextIdx
+                        val nextWp = activeWallpaperPlaylist[nextIdx]
+                        Toast.makeText(
+                            context,
+                            "🖼️ ${nextWp.title} (${nextIdx + 1}/${activeWallpaperPlaylist.size}) · ${rotateInterval.shortLabel}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        currentWallpaperIndex = (currentWallpaperIndex + 1) % wallpapers.size
+                    }
                 }
             )
 
@@ -1347,6 +1433,62 @@ fun HomeScreen() {
                     }
                 }
             )
+        }
+
+        // === SMART WALLPAPER CAPTION & AUTO-ROTATE PILL (CHẠM HOẶC BẤM OK ĐỂ ĐỔI CHU KỲ 1p/3p/10p/Tắt) ===
+        if (activeWallpaperItem != null && layoutMode != LauncherLayoutMode.FAMILY_SENIOR) {
+            val wpPillInteraction = remember { MutableInteractionSource() }
+            val wpPillFocused by wpPillInteraction.collectIsFocusedAsState()
+            val wpPillShape = RoundedCornerShape(16.dp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 44.dp, top = 70.dp)
+                    .clip(wpPillShape)
+                    .background(if (wpPillFocused) Color(0xCC1E3A8A) else Color(0x520B1324))
+                    .border(
+                        width = if (wpPillFocused) 1.5.dp else 0.8.dp,
+                        color = if (wpPillFocused) Color(0xFF7DD3FC) else Color(0x44FFFFFF),
+                        shape = wpPillShape
+                    )
+                    .onPreviewKeyEvent { ev ->
+                        if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
+                            if (ev.type == KeyEventType.KeyUp) {
+                                val nextInt = rotateInterval.next()
+                                rotateInterval = nextInt
+                                SmartWallpaperEngine.saveRotateInterval(context, nextInt)
+                                Toast.makeText(context, "⏱️ Tự đổi hình nền theo mùa: ${nextInt.shortLabel}", Toast.LENGTH_SHORT).show()
+                            }
+                            true
+                        } else false
+                    }
+                    .clickable(interactionSource = wpPillInteraction, indication = null) {
+                        val nextInt = rotateInterval.next()
+                        rotateInterval = nextInt
+                        SmartWallpaperEngine.saveRotateInterval(context, nextInt)
+                        Toast.makeText(context, "⏱️ Tự đổi hình nền theo mùa: ${nextInt.shortLabel}", Toast.LENGTH_SHORT).show()
+                    }
+                    .focusable(interactionSource = wpPillInteraction)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "🖼️ ${activeWallpaperItem.title}",
+                    color = Color.White.copy(alpha = 0.86f),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "· ⏱ ${rotateInterval.shortLabel}",
+                    color = Color(seasonalTheme.accentHex),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
 
         // =========================================================================
