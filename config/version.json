@@ -1,7 +1,7 @@
 {
-  "versionCode": 123,
+  "versionCode": 125,
   "versionName": "2.8.1",
-  "sha256": "F8B7160762ACFE0AD53B27EF77B982A6864DECBCD159D808853ACC31B8758812",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.1-build-123/DuyTV-Full-Latest.apk",
-  "releaseNotes": "Cải thiện phục hồi khi mạng chập chờn và chuyển nguồn dự phòng. Sửa lịch phát sóng dự kiến và nhận diện tập mới theo mùa phim."
+  "sha256": "7F44331B9EAC6F31A765F6EAA3E642747D82BDB05A53918EEBDD0A493C60C93F",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.1-build-125/DuyTV-Full-Latest.apk",
+  "releaseNotes": "Bản cập nhật mới nhất"
 }
