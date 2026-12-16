@@ -28,6 +28,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ComponentName
 import android.media.AudioManager
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -459,8 +460,37 @@ private fun PlayerScreenContent(
     }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     val currentConfig = LocalConfiguration.current
+    val activityRef = context as? Activity
+    val isInMultiWindow = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+        activityRef?.isInMultiWindowMode == true
+    } else false
     val screenConfig = remember(context, currentConfig.screenWidthDp, currentConfig.screenHeightDp, currentConfig.orientation) {
         com.duytv.app.util.HardwareOptimizer.detectScreenConfig(context, currentConfig.screenWidthDp, currentConfig.screenHeightDp)
+    }
+    val capabilityProfile = remember(context, currentConfig.screenWidthDp, currentConfig.screenHeightDp, isInMultiWindow) {
+        com.duytv.app.util.HardwareOptimizer.getCapabilityProfile(
+            context = context,
+            screenWidthDp = currentConfig.screenWidthDp,
+            screenHeightDp = currentConfig.screenHeightDp,
+            isInMultiWindow = isInMultiWindow
+        )
+    }
+
+    // Tự động xoay ngang (SENSOR_LANDSCAPE) khi xem phim/TV trên Điện thoại cầm dọc và trả lại tự do khi thoát
+    DisposableEffect(capabilityProfile.shouldAutoLandscapePlayer) {
+        val act = context as? Activity
+        if (act != null && capabilityProfile.shouldAutoLandscapePlayer) {
+            try {
+                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } catch (_: Exception) {}
+        }
+        onDispose {
+            if (act != null && capabilityProfile.shouldAutoLandscapePlayer) {
+                try {
+                    act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     // Tự động nhận diện mọi thay đổi kích thước/tỷ lệ màn hình (xoay ngang/dọc, gập/mở Z Fold, Tablet, TV)
@@ -1127,6 +1157,26 @@ private fun PlayerScreenContent(
                     width >= 1920 || height >= 1080 -> "1080p FHD"
                     width >= 1280 || height >= 720 -> "720p HD"
                     else -> if (width > 0) "${width}x${height}" else "Auto HD"
+                }
+                // Đồng bộ tần số quét Seamless (Android 11+ / API 30+) khớp 24fps/50fps/60fps giảm giật khung mà không chớp đen
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    val fps = exoPlayer.videoFormat?.frameRate ?: 0f
+                    if (fps in 23.5f..120f) {
+                        try {
+                            val surface = (playerViewRef?.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
+                            if (surface != null && surface.isValid) {
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                    surface.setFrameRate(
+                                        fps,
+                                        android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                                        android.view.Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+                                    )
+                                } else {
+                                    surface.setFrameRate(fps, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
                 }
             }
 
@@ -2519,9 +2569,9 @@ private fun PlayerScreenContent(
             .background(Color.Black)
             .focusRequester(focusRequester)
             .focusable()
-            .pointerInput(isTouchLocked, isLive) {
+            .pointerInput(isTouchLocked, isLive, capabilityProfile.allowPlayerTouchGestures) {
                 detectTapGestures(
-                    onDoubleTap = { offset ->
+                    onDoubleTap = if (capabilityProfile.allowPlayerTouchGestures) { offset ->
                         if (isTouchLocked) {
                             showUnlockPill = true
                             return@detectTapGestures
@@ -2529,7 +2579,6 @@ private fun PlayerScreenContent(
                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
                         val ratioX = offset.x / widthPx
                         if (isLive) {
-                            // #6 Chạm đúp thông minh khi xem Live TV / Bóng đá trên Tablet Xiaomi
                             if (ratioX < 0.32f) previousChannel()
                             else if (ratioX > 0.68f) nextChannel()
                             else cycleAspectMode()
@@ -2538,7 +2587,7 @@ private fun PlayerScreenContent(
                             else if (ratioX > 0.68f) triggerSeek(10)
                             else cycleAspectMode()
                         }
-                    },
+                    } else null,
                     onTap = {
                         if (isTouchLocked) {
                             showUnlockPill = !showUnlockPill
@@ -2548,8 +2597,9 @@ private fun PlayerScreenContent(
                     }
                 )
             }
-            .pointerInput(isTouchLocked) {
-                if (!isTouchLocked) {
+            .pointerInput(isTouchLocked, capabilityProfile.allowPlayerTouchGestures) {
+                // Chỉ bật cử chỉ vuốt sáng/âm lượng trên Điện thoại & Tablet; tắt trên TV/Box để chuột bay Air Mouse không vuốt nhầm!
+                if (capabilityProfile.allowPlayerTouchGestures && !isTouchLocked) {
                     var dragStartX = 0f
                     detectVerticalDragGestures(
                         onDragStart = { startOffset -> dragStartX = startOffset.x },
@@ -2570,6 +2620,44 @@ private fun PlayerScreenContent(
                                 delay(1200)
                                 aspectBadgeText = null
                             }
+                        }
+                    )
+                }
+            }
+            .pointerInput(isTouchLocked, isLive, capabilityProfile.allowPlayerTouchGestures) {
+                // Vuốt ngang tua phim chính xác trên Điện thoại / Máy tính bảng / Fold
+                if (capabilityProfile.allowPlayerTouchGestures && !isTouchLocked && !isLive) {
+                    var scrubBaseMs = 0L
+                    var accumulatedDx = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            scrubBaseMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            accumulatedDx = 0f
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (kotlin.math.abs(dragAmount) > 2f) {
+                                change.consume()
+                                accumulatedDx += dragAmount
+                                val widthPx = size.width.toFloat().coerceAtLeast(360f)
+                                val deltaMs = ((accumulatedDx / widthPx) * 90_000L).toLong()
+                                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                                val target = (scrubBaseMs + deltaMs).coerceIn(0L, if (dur > 0L) dur else Long.MAX_VALUE)
+                                pendingSeekPosMs = target
+                                val deltaSec = (deltaMs / 1000L).toInt()
+                                seekDeltaText = if (deltaSec >= 0) "+${deltaSec}s (${formatTime(target)})" else "${deltaSec}s (${formatTime(target)})"
+                            }
+                        },
+                        onDragEnd = {
+                            pendingSeekPosMs?.let { exoPlayer.seekTo(it) }
+                            pendingSeekPosMs = null
+                            scope.launch {
+                                delay(800)
+                                seekDeltaText = ""
+                            }
+                        },
+                        onDragCancel = {
+                            pendingSeekPosMs = null
+                            seekDeltaText = ""
                         }
                     )
                 }
@@ -2702,35 +2790,46 @@ private fun PlayerScreenContent(
                 false
             }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = currentAspectMode.mode
-                    isFocusable = false
-                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    playerViewRef = this
-                }
-            },
-            update = { pv ->
-                pv.player = exoPlayer
-                pv.resizeMode = currentAspectMode.mode
-                pv.subtitleView?.let { subView ->
-                    subView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, subtitleSizeSp)
-                    if (currentAspectMode == VideoAspectMode.ZOOM) {
-                        subView.setBottomPaddingFraction(0.12f)
+        key(capabilityProfile.surfaceMode) {
+            AndroidView(
+                factory = { ctx ->
+                    val pv = if (capabilityProfile.surfaceMode == com.duytv.app.util.HardwareOptimizer.SurfaceMode.TEXTURE_VIEW) {
+                        android.view.LayoutInflater.from(ctx)
+                            .inflate(com.duytv.app.R.layout.player_view_texture, null) as PlayerView
                     } else {
-                        subView.setBottomPaddingFraction(0.04f)
+                        PlayerView(ctx)
                     }
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+                    pv.apply {
+                        player = exoPlayer
+                        useController = false
+                        resizeMode = currentAspectMode.mode
+                        isFocusable = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        playerViewRef = this
+                    }
+                },
+                update = { pv ->
+                    pv.player = exoPlayer
+                    pv.resizeMode = currentAspectMode.mode
+                    pv.subtitleView?.let { subView ->
+                        subView.setFixedTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, subtitleSizeSp)
+                        if (currentAspectMode == VideoAspectMode.ZOOM) {
+                            subView.setBottomPaddingFraction(0.12f)
+                        } else {
+                            subView.setBottomPaddingFraction(0.04f)
+                        }
+                    }
+                },
+                onRelease = { pv ->
+                    pv.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // 🌌 Ánh Sáng Viền Vô Cực (Virtual Ambilight Glow)
         if (isAmbilightEnabled && !isScreenOffAudioMode) {
@@ -4369,6 +4468,12 @@ private fun createConfiguredExoPlayer(
     initialPositionMs: Long
 ): ExoPlayer {
     val hwProfile = com.duytv.app.util.HardwareOptimizer.getProfile(context)
+    val cfg = context.resources.configuration
+    val capProfile = com.duytv.app.util.HardwareOptimizer.getCapabilityProfile(
+        context = context,
+        screenWidthDp = cfg.screenWidthDp.coerceAtLeast(320),
+        screenHeightDp = cfg.screenHeightDp.coerceAtLeast(320)
+    )
     val loadControl = com.duytv.app.util.HardwareOptimizer.buildLoadControl(context, isLive)
     val renderersFactory = com.duytv.app.util.HardwareOptimizer.buildRenderersFactory(context)
     val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
@@ -4376,19 +4481,12 @@ private fun createConfiguredExoPlayer(
             .clearVideoSizeConstraints()
             .setAllowVideoMixedMimeTypeAdaptiveness(true)
             .setAllowVideoNonSeamlessAdaptiveness(true)
-        if (hwProfile.isLowRamDevice) {
-            // TV RAM yếu (Sharp 1.5-2GB): giới hạn 1080p / 8Mbps & bật ABR tự thích nghi để vào hình tức thì, không đứng hình
-            paramsBuilder
-                .setMaxVideoSize(1920, 1080)
-                .setMaxVideoBitrate(8_000_000)
-                .setForceHighestSupportedBitrate(false)
-        } else {
-            // Shield TV / Box mạnh: bung tối đa 4K & bitrate cao nhất
-            paramsBuilder
-                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                .setMaxVideoBitrate(Int.MAX_VALUE)
-                .setMaxAudioBitrate(Int.MAX_VALUE)
-                .setForceHighestSupportedBitrate(true)
+            .setPreferredVideoMimeTypes(*capProfile.preferredVideoMimeTypes.toTypedArray())
+            .setMaxVideoSize(capProfile.maxVideoWidth, capProfile.maxVideoHeight)
+            .setMaxVideoBitrate(capProfile.maxVideoBitrate)
+            .setForceHighestSupportedBitrate(!hwProfile.isLowRamDevice && !capProfile.isMeteredNetwork)
+        if (!hwProfile.isLowRamDevice && !capProfile.isMeteredNetwork) {
+            paramsBuilder.setMaxAudioBitrate(Int.MAX_VALUE)
         }
         setParameters(paramsBuilder)
     }
