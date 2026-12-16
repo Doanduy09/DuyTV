@@ -388,5 +388,24 @@ class VoiceCommandParserTest {
             channels
         )
         assertEquals(VoiceCommand.SwitchEpisode(23), VoiceCommandParser.parse(bestLattice, channels))
+
+        // 7. Benchmark chống treo Main Thread trên playlist 1000 kênh (sửa lỗi Davey 11.6s khi nói "YouTube")
+        val hugePlaylist = channels + (1..1000).map { i ->
+            com.duytv.app.data.TvChannel(
+                id = "ext_$i",
+                name = "Kênh Quốc Tế HD $i - Broadcast Live",
+                streamUrl = "https://example.com/$i.m3u8"
+            )
+        }
+        val t0 = System.nanoTime()
+        val ytBest = VoiceCommandParser.selectBestCandidate(
+            listOf("YouTube", "YouTube YouTube", "du tu be", "mở youtube", "iu túp"),
+            hugePlaylist
+        )
+        val ytCmd = VoiceCommandParser.parse(ytBest, hugePlaylist)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertEquals(VoiceCommand.OpenApp("youtube"), ytCmd)
+        assertTrue("Expected < 200ms on 1000 channels, took ${elapsedMs}ms", elapsedMs < 200L)
+        assertTrue(VoiceCommandParser.isQuickTriggerCommand("YouTube"))
     }
 }

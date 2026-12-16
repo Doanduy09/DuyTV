@@ -76,7 +76,7 @@ class VoiceAssistantManager(
 
     private val silenceWatchdog = Runnable {
         if (isListening) {
-            Log.d(TAG, "Silence watchdog triggered (1300ms sau khi nói) -> gọi stopListening()")
+            Log.d(TAG, "Silence watchdog triggered -> gọi stopListening()")
             stopListening()
         }
     }
@@ -346,7 +346,7 @@ class VoiceAssistantManager(
                     // - Lệnh có thể nói tiếp tham số ("tăng âm" -> "...lượng lên 70%", "mở youtube" -> "...nhạc bolero") -> chờ 420ms tránh cắt cụt câu!
                     if (VoiceCommandParser.isQuickTriggerCommand(partial)) {
                         val normP = VoiceCommandParser.normalizeQuery(partial)
-                        val mayContinue = normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube" ||
+                        val mayContinue = normP == "youtube" || normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube" ||
                             normP.startsWith("tăng âm") || normP.startsWith("giảm âm") ||
                             normP.startsWith("tăng loa") || normP.startsWith("giảm loa")
                         if (mayContinue) {
