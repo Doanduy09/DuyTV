@@ -63,11 +63,50 @@ sealed class VoiceCommand {
 
 object VoiceCommandParser {
 
+    private val VIETNAMESE_SINGLE_DIGITS = mapOf(
+        "chín" to 9, "tám" to 8, "bảy" to 7, "bẩy" to 7,
+        "sáu" to 6, "năm" to 5, "lăm" to 5, "bốn" to 4, "tư" to 4,
+        "ba" to 3, "hai" to 2, "một" to 1, "mốt" to 1
+    )
+
     private val VIETNAMESE_NUMBERS = mapOf(
         "mười" to "10", "chín" to "9", "tám" to "8", "bảy" to "7", "bẩy" to "7",
         "sáu" to "6", "năm" to "5", "bốn" to "4", "tư" to "4", "ba" to "3",
-        "hai" to "2", "một" to "1", "mốt" to "1", "không" to "0"
+        "hai" to "2", "một" to "1", "mốt" to "1"
     )
+
+    // Chuyển số ghép tiếng Việt chuẩn ("mười lăm" -> "15", "hai mươi ba" -> "23", "năm mươi" -> "50", "một trăm" -> "100")
+    // Giữ nguyên từ "không" trong câu phủ định ("không xem nữa", "nghe không rõ"), chỉ đổi sang "0" trong ngữ cảnh số!
+    private fun convertVietnameseNumbers(input: String): String {
+        var text = input
+        val unitPattern = "(một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín)"
+        val tensPattern = "(hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)"
+
+        // 1. "một trăm" -> "100"
+        text = text.replace(Regex("(?<!\\p{L})một\\s+trăm(?!\\p{L})"), "100")
+
+        // 2. "hai mươi ba" / "hai mươi mốt" / "năm mươi" -> 23 / 21 / 50
+        text = Regex("(?<!\\p{L})$tensPattern\\s+mươi(?:\\s+$unitPattern)?(?!\\p{L})").replace(text) { m ->
+            val tens = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
+            val unit = VIETNAMESE_SINGLE_DIGITS[m.groupValues[2]] ?: 0
+            (tens * 10 + unit).toString()
+        }
+
+        // 3. "mười một" .. "mười chín" / "mười lăm" -> 11..19
+        text = Regex("(?<!\\p{L})mười\\s+$unitPattern(?!\\p{L})").replace(text) { m ->
+            val unit = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
+            (10 + unit).toString()
+        }
+
+        // 4. Số đơn 1..10
+        for ((word, digit) in VIETNAMESE_NUMBERS) {
+            text = text.replace(Regex("(?<!\\p{L})$word(?!\\p{L})"), digit)
+        }
+
+        // 5. Chỉ đổi "không" -> "0" khi đi sau từ khóa số/âm lượng (tránh phá "không xem nữa", "nghe không rõ")
+        text = text.replace(Regex("(?<!\\p{L})(âm lượng|loa|tiếng|volume|mức|về|còn|số|tập|phút|giây)\\s+không(?!\\p{L})"), "$1 0")
+        return text
+    }
 
     private val PHONETIC_ALIASES = listOf(
         // HTV TP.HCM (mở rộng đầy đủ mọi cách phát âm tự nhiên)
@@ -89,13 +128,31 @@ object VoiceCommandParser {
         "hát te ve" to "htv",
         "hát ti vi" to "htv",
         "hát tôi vô" to "htv",
+        "hắc tê vê" to "htv",
+        "át tê vê" to "htv",
 
         // VTV Đài Truyền hình Việt Nam
         "vê tê vê" to "vtv",
         "ve te ve" to "vtv",
         "vê tivi" to "vtv",
+        "vê ti vi" to "vtv",
+        "vi ti vi" to "vtv",
         "vê tv" to "vtv",
+        "v tv" to "vtv",
         "v t v" to "vtv",
+
+        // ANTV & QPVN & Đài tỉnh hay đọc nhầm
+        "an ninh tivi" to "antv",
+        "an ninh tv" to "antv",
+        "ăn ti vi" to "antv",
+        "an ti vi" to "antv",
+        "quốc phòng việt nam" to "qpvn",
+        "quốc phòng tv" to "qpvn",
+        "cu bê vê en" to "qpvn",
+        "quy phê vê en" to "qpvn",
+        "tê hát đê tê" to "thdt",
+        "t h d t" to "thdt",
+        "thtpct" to "cần thơ",
 
         // VTC Kỹ thuật số
         "vê tê xê" to "vtc",
@@ -279,17 +336,22 @@ object VoiceCommandParser {
             text = text.replace(phonetic, standard)
         }
 
-        // 3. Chuyển đổi chữ số tiếng Việt sang số (chín -> 9, một -> 1, hai -> 2...)
-        for ((word, digit) in VIETNAMESE_NUMBERS) {
-            text = text.replace(Regex("(?<!\\p{L})$word(?!\\p{L})"), digit)
-        }
+        // 3. Chuyển đổi chữ số & số ghép tiếng Việt sang số (mười lăm -> 15, hai mươi ba -> 23, chín -> 9...)
+        text = convertVietnameseNumbers(text)
 
         // 4. Gom chữ viết tắt đài với chữ số liền nhau ("htv 9" -> "htv9", "vtv 1" -> "vtv1") — không gom chữ tiếng Việt như "tập 12"
         text = text.replace(Regex("(?<!\\p{L})(vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s+(\\d+)"), "$1$2")
 
-        // 5. Chuẩn hóa tên ứng dụng thông dụng
+        // 5. Chuẩn hóa tên ứng dụng thông dụng (kể cả lỗi phát âm STT phổ biến trên remote TV)
         text = text.replace("you tube", "youtube")
             .replace("du tu be", "youtube")
+            .replace("du tu bi", "youtube")
+            .replace("du tu bơ", "youtube")
+            .replace("iu túp", "youtube")
+            .replace("du túp", "youtube")
+            .replace("diu túp", "youtube")
+            .replace("dootube", "youtube")
+            .replace("u tube", "youtube")
             .replace("chplay", "ch play")
             .replace("x plore", "xplore")
 
@@ -304,6 +366,12 @@ object VoiceCommandParser {
     fun isQuickTriggerCommand(raw: String): Boolean {
         val t = normalizeQuery(raw).trim()
         if (t.isBlank()) return false
+
+        // Không ngắt sớm nếu người dùng đang nói lệnh tìm/mở phim hoặc tìm trên YouTube
+        val isSearchPhrase = t.startsWith("mở phim ") || t.startsWith("tìm phim ") ||
+            t.startsWith("xem phim ") || t.startsWith("tìm kiếm ") ||
+            (t.startsWith("phim ") && !t.contains("miền tây") && !t.contains("vĩnh long"))
+        if (isSearchPhrase) return false
 
         // 1. Kênh truyền hình đã có đủ tiền tố + số kênh xác định rõ ràng (vtv1..9, htv7, htv9, thvl1..4, kênh 5...)
         val hasNumberedChannel = Regex("(?:\\b|(?<=\\D))(?:vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s*\\d+\\b").containsMatchIn(t) ||
@@ -353,20 +421,57 @@ object VoiceCommandParser {
         var bestCandidate = candidates[0].trim()
         var bestScore = -100
 
-        for (cand in candidates) {
+        for ((idx, cand) in candidates.withIndex()) {
             val raw = cand.trim()
             if (raw.isBlank()) continue
             val norm = normalizeQuery(raw)
-            var score = 0
+            val parsed = parse(raw, channels)
+            // Ưu tiên nhẹ theo thứ hạng âm học từ Google STT (candidate #0 được +18, giảm dần)
+            var score = (18 - idx * 4).coerceAtLeast(0)
 
-            // 0. Khớp chuẩn kênh truyền hình (Ưu tiên tối cao)
-            if (matchTvChannel(norm, channels) != null) {
-                score += 250
+            // 0. Chấm điểm toàn diện theo cấu trúc lệnh đã parse thành công
+            score += when (parsed) {
+                is VoiceCommand.SwitchChannel -> 260
+                is VoiceCommand.SetVolumePercent,
+                is VoiceCommand.SwitchEpisode,
+                is VoiceCommand.SeekTo,
+                is VoiceCommand.SeekDelta,
+                is VoiceCommand.SetSleepTimer,
+                is VoiceCommand.SwitchHdmiInput,
+                is VoiceCommand.SwitchDubbingMode -> 210
+                is VoiceCommand.YouTubeSearch,
+                is VoiceCommand.OpenApp,
+                is VoiceCommand.BrowseCategory,
+                is VoiceCommand.OpenSetting,
+                is VoiceCommand.ContinueWatching,
+                is VoiceCommand.AskFootballAdvisor -> 165
+                is VoiceCommand.AdjustVolume,
+                is VoiceCommand.ToggleMute,
+                is VoiceCommand.Pause,
+                is VoiceCommand.Resume,
+                is VoiceCommand.SystemAction,
+                is VoiceCommand.NextChannel,
+                is VoiceCommand.PreviousChannel,
+                is VoiceCommand.NextEpisode,
+                is VoiceCommand.PreviousEpisode,
+                is VoiceCommand.SkipIntro,
+                is VoiceCommand.ToggleSubtitle,
+                is VoiceCommand.ToggleClearDialog,
+                is VoiceCommand.SwitchBackupSource,
+                is VoiceCommand.ToggleStretch,
+                is VoiceCommand.SetPlaybackSpeed,
+                is VoiceCommand.GlobalMediaControl,
+                is VoiceCommand.UiClickText,
+                is VoiceCommand.UiScroll -> 145
+                is VoiceCommand.OpenMovie,
+                is VoiceCommand.SearchMovie -> 125
+                is VoiceCommand.Unknown -> -50
+                else -> 110
             }
 
-            // 1. Khẩu lệnh nhanh 0ms (Ưu tiên tuyệt đối)
+            // 1. Khẩu lệnh nhanh 0ms (Ưu tiên thêm cho lệnh TV / điều khiển rõ ràng)
             if (isQuickTriggerCommand(norm)) {
-                score += 150
+                score += 80
             }
 
             // 2. Khớp kênh truyền hình theo tên
@@ -375,24 +480,19 @@ object VoiceCommandParser {
                 norm == chNorm || norm.startsWith("mở $chNorm") || norm.startsWith("bật $chNorm") || norm.contains(chNorm)
             }
             if (matchesChannel) {
-                score += 100
+                score += 60
             }
 
             // 3. Chứa động từ hành động điều khiển chuẩn
             val actionVerbs = listOf("mở", "bật", "xem", "tăng", "giảm", "dừng", "phát", "tua", "tập", "kênh", "tìm", "chiếu")
             for (verb in actionVerbs) {
                 if (norm.startsWith("$verb ") || norm.contains(" $verb ")) {
-                    score += 15
+                    score += 12
                 }
             }
 
-            // 4. Khớp ý định YouTube / Âm nhạc / Karaoke
-            if (norm.contains("nhạc") || norm.contains("karaoke") || norm.contains("ca sĩ") || norm.contains("bài hát")) {
-                score += 25
-            }
-
-            // 5. Trừ điểm nếu bị Google STT nhét từ rác đầu câu
-            if (raw.startsWith("tải ") || raw.startsWith("hải ") || raw.startsWith("thử ")) {
+            // 4. Trừ điểm nếu bị Google STT nhét từ rác đầu câu
+            if (raw.lowercase().startsWith("tải ") || raw.lowercase().startsWith("hải ") || raw.lowercase().startsWith("thử ")) {
                 score -= 10
             }
 
@@ -1047,7 +1147,14 @@ object VoiceCommandParser {
             val idx = channels.indexOfFirst { it.name.startsWith("VTC1", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
-        if (cleanedTarget == "thvl" || targetNoAccent == "thvl" || cleanedTarget.contains("thvl") || targetNoAccent.contains("thvl") ||
+        // Chỉ mặc định THVL1 khi người dùng KHÔNG đọc rõ số kênh 2, 3 hoặc 4 (sửa lỗi "Vĩnh Long 2/3/4" bị nhảy về THVL1!)
+        val specificThvlMatch = Regex("(?:thvl|vinh\\s*long)\\s*([1-4])").find(targetNoAccent)
+        if (specificThvlMatch != null) {
+            val num = specificThvlMatch.groupValues[1]
+            val idx = channels.indexOfFirst { it.name.startsWith("THVL$num", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (cleanedTarget == "thvl" || targetNoAccent == "thvl" ||
             cleanedTarget == "vinh long" || targetNoAccent == "vinh long" || cleanedTarget == "vĩnh long" ||
             cleanedTarget.contains("vĩnh long") || targetNoAccent.contains("vinh long") ||
             cleanedTarget.contains("miền tây") || targetNoAccent.contains("mientay") || targetNoAccent.contains("mien tay")) {
@@ -1060,6 +1167,31 @@ object VoiceCommandParser {
         }
         if (cleanedTarget.contains("đồng tháp") || targetNoAccent.contains("dong thap") || targetNoAccent.contains("thdt") || targetNoAccent.contains("dongthap")) {
             val idx = channels.indexOfFirst { it.name.contains("Đồng Tháp", ignoreCase = true) || it.name.contains("THĐT", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (targetNoAccent == "antv" || targetNoAccent.startsWith("antv ") || targetNoAccent.contains("an ninh")) {
+            val idx = channels.indexOfFirst { it.name.contains("ANTV", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (targetNoAccent.contains("qpvn") || targetNoAccent.contains("quoc phong")) {
+            val idx = channels.indexOfFirst { it.name.contains("QPVN", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (targetNoAccent.contains("ha noi") || targetNoAccent.contains("hanoi")) {
+            val targetName = if (targetNoAccent.contains("2")) "Hà Nội 2" else "Hà Nội 1"
+            val idx = channels.indexOfFirst { it.name.contains(targetName, ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (targetNoAccent.contains("da nang") || targetNoAccent.contains("danang") || targetNoAccent == "drt") {
+            val idx = channels.indexOfFirst { it.name.contains("Đà Nẵng", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (targetNoAccent.contains("can tho") && !targetNoAccent.contains("vtv")) {
+            val idx = channels.indexOfFirst { it.name.startsWith("Cần Thơ", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (targetNoAccent.contains("an giang")) {
+            val idx = channels.indexOfFirst { it.name.contains("An Giang", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
 

@@ -321,7 +321,11 @@ class MovieRepository {
                     if (rawUrls.isEmpty()) continue
                     val sortedUrls = rawUrls.sortedByDescending { rankStreamQuality(it) }
                     val healthyRanked = DeadLinkManager.rankHealthyStreams(ch.name, sortedUrls)
+                    val resolvedLogo = com.duytv.app.util.ChannelLogoResolver.resolveEffectiveLogo(
+                        ch.id, ch.name, ch.logoUrl
+                    )
                     mergedMap[key] = ch.copy(
+                        logoUrl = resolvedLogo,
                         streamUrl = healthyRanked.first(),
                         backupUrls = healthyRanked.drop(1)
                     )
@@ -331,17 +335,11 @@ class MovieRepository {
                     if (combinedUrls.isEmpty()) continue
                     val sortedUrls = combinedUrls.sortedByDescending { rankStreamQuality(it) }
                     val healthyRanked = DeadLinkManager.rankHealthyStreams(existing.name, sortedUrls)
-                    val bestLogo = if (!existing.logoUrl.isNullOrBlank() &&
-                        !existing.logoUrl.contains("vZYlGIW") &&
-                        !existing.logoUrl.contains("qWWpYRR") &&
-                        !existing.logoUrl.contains("wikimedia.org")
-                    ) {
-                        existing.logoUrl
-                    } else if (!ch.logoUrl.isNullOrBlank() && !ch.logoUrl.contains("wikimedia.org")) {
-                        ch.logoUrl
-                    } else {
-                        existing.logoUrl
-                    }
+                    val bestLogo = com.duytv.app.util.ChannelLogoResolver.resolveBundledLogoUri(existing.id, existing.name)
+                        ?: com.duytv.app.util.ChannelLogoResolver.resolveBundledLogoUri(ch.id, ch.name)
+                        ?: existing.logoUrl?.takeUnless { com.duytv.app.util.ChannelLogoResolver.isBrokenPlaceholderUrl(it) }
+                        ?: ch.logoUrl?.takeUnless { com.duytv.app.util.ChannelLogoResolver.isBrokenPlaceholderUrl(it) }
+                        ?: existing.logoUrl
                     mergedMap[key] = existing.copy(
                         logoUrl = bestLogo,
                         streamUrl = healthyRanked.first(),
@@ -502,7 +500,7 @@ class MovieRepository {
             TvChannel(
                 id = "thvl1_hd",
                 name = "THVL1 HD",
-                logoUrl = "https://i.imgur.com/q3fjpYc.png",
+                logoUrl = "file:///android_asset/logos/thvl1.png",
                 streamUrl = "https://dethich.pw/thvl1/index.m3u8",
                 groupTitle = "THVL Vĩnh Long",
                 backupUrls = listOf("https://dethich.pw/thvl1/index.m3u8")
@@ -510,7 +508,7 @@ class MovieRepository {
             TvChannel(
                 id = "thvl2_hd",
                 name = "THVL2 HD",
-                logoUrl = "https://i.imgur.com/zGv54Ed.png",
+                logoUrl = "file:///android_asset/logos/thvl2.png",
                 streamUrl = "https://dethich.pw/thvl2/index.m3u8",
                 groupTitle = "THVL Vĩnh Long",
                 backupUrls = listOf("https://dethich.pw/thvl2/index.m3u8")
@@ -518,14 +516,14 @@ class MovieRepository {
             TvChannel(
                 id = "thvl3_hd",
                 name = "THVL3 HD",
-                logoUrl = "https://i.imgur.com/44c1Yoz.png",
+                logoUrl = "file:///android_asset/logos/thvl3.png",
                 streamUrl = "https://dethich.pw/thvl3/index.m3u8",
                 groupTitle = "THVL Vĩnh Long"
             ),
             TvChannel(
                 id = "thvl4_hd",
                 name = "THVL4 HD",
-                logoUrl = "https://i.imgur.com/JWDsJxB.png",
+                logoUrl = "file:///android_asset/logos/thvl4.png",
                 streamUrl = "https://dethich.pw/thvl4/index.m3u8",
                 groupTitle = "THVL Vĩnh Long"
             ),
@@ -534,7 +532,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv1_hd",
                 name = "VTV1 HD",
-                logoUrl = "https://i.postimg.cc/F1FvzstX/V1.png",
+                logoUrl = "file:///android_asset/logos/vtv1.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf(
@@ -544,7 +542,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv2_hd",
                 name = "VTV2 HD",
-                logoUrl = "https://i.postimg.cc/yDR4tDRm/V2.png",
+                logoUrl = "file:///android_asset/logos/vtv2.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv2/index.m3u8")
@@ -552,7 +550,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv3_hd",
                 name = "VTV3 HD",
-                logoUrl = "https://i.postimg.cc/B8cWZRM0/V3.png",
+                logoUrl = "file:///android_asset/logos/vtv3.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv3/index.m3u8")
@@ -560,7 +558,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv4_hd",
                 name = "VTV4 HD",
-                logoUrl = "https://i.postimg.cc/Wqzxnzj0/V4.png",
+                logoUrl = "file:///android_asset/logos/vtv4.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv4/index.m3u8")
@@ -568,7 +566,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv5_tnb",
                 name = "VTV5 Tây Nam Bộ",
-                logoUrl = "https://i.postimg.cc/68ngzDsM/V5TNB.png",
+                logoUrl = "file:///android_asset/logos/vtv5.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5tnb/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv5tnb/index.m3u8")
@@ -576,7 +574,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv6_hd",
                 name = "VTV6 HD (VTV Cần Thơ)",
-                logoUrl = "https://i.postimg.cc/t7Jc81QZ/V6.png",
+                logoUrl = "file:///android_asset/logos/vtv6.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv6/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf(
@@ -587,7 +585,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv7_hd",
                 name = "VTV7 HD",
-                logoUrl = "https://i.postimg.cc/ykSbYwN8/V7.png",
+                logoUrl = "file:///android_asset/logos/vtv7.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv7/index.m3u8")
@@ -595,7 +593,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv8_hd",
                 name = "VTV8 HD",
-                logoUrl = "https://i.postimg.cc/k2QYWK8w/V8.png",
+                logoUrl = "file:///android_asset/logos/vtv8.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv8/index.m3u8")
@@ -603,7 +601,7 @@ class MovieRepository {
             TvChannel(
                 id = "vtv9_hd",
                 name = "VTV9 HD",
-                logoUrl = "https://i.postimg.cc/phT0NSS6/V9.png",
+                logoUrl = "file:///android_asset/logos/vtv9.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
                 backupUrls = listOf("https://dethich.pw/vtv9/index.m3u8")
@@ -611,14 +609,14 @@ class MovieRepository {
             TvChannel(
                 id = "antv_hd",
                 name = "ANTV HD",
-                logoUrl = "https://i.imgur.com/39xKjU9.png",
+                logoUrl = "file:///android_asset/logos/antv.png",
                 streamUrl = "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8",
                 groupTitle = "VTV Quốc Gia"
             ),
             TvChannel(
                 id = "qpvn_hd",
                 name = "QPVN HD",
-                logoUrl = "https://i.imgur.com/qWWpYRR.png",
+                logoUrl = "file:///android_asset/logos/qpvn.png",
                 streamUrl = "https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8",
                 groupTitle = "VTV Quốc Gia"
             ),
@@ -627,35 +625,35 @@ class MovieRepository {
             TvChannel(
                 id = "htv1_hd_fpt",
                 name = "HTV1 HD - Thông Tin Công Cộng",
-                logoUrl = "https://i.imgur.com/KEMSBD3.png",
+                logoUrl = "file:///android_asset/logos/htv1.png",
                 streamUrl = "https://dethich.pw/htv1/index.m3u8",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv2_hd_fpt",
                 name = "HTV2 HD - Vie Channel",
-                logoUrl = "https://i.imgur.com/2npoF3Q.png",
+                logoUrl = "file:///android_asset/logos/htv2.png",
                 streamUrl = "https://dethich.pw/htv2/index.m3u8",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv3_sd_fpt",
                 name = "HTV3 - Thiếu Nhi & Gia Đình",
-                logoUrl = "https://i.imgur.com/TCoIsVF.png",
+                logoUrl = "file:///android_asset/logos/htv3.png",
                 streamUrl = "https://dethich.pw/htv3/index.m3u8",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv7_hd_fpt",
                 name = "HTV7 HD - Giải Trí Đặc Sắc",
-                logoUrl = "https://i.imgur.com/n2PEK28.png",
+                logoUrl = "file:///android_asset/logos/htv7.png",
                 streamUrl = "https://dethich.pw/htv7/index.m3u8",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv9_hd_fpt",
                 name = "HTV9 HD - Tin Tức & Thời Sự",
-                logoUrl = "https://i.imgur.com/6GSN524.png",
+                logoUrl = "file:///android_asset/logos/htv9.png",
                 streamUrl = "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
                 groupTitle = "HTV TP.HCM",
                 backupUrls = listOf("https://dethich.pw/htv9/index.m3u8")
@@ -665,35 +663,35 @@ class MovieRepository {
             TvChannel(
                 id = "hanoi1_hd_prime",
                 name = "Hà Nội 1 HD",
-                logoUrl = "https://i.postimg.cc/hvL15x02/Hanoi-TV1.png",
+                logoUrl = "file:///android_asset/logos/hanoi1.png",
                 streamUrl = "https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "hanoi2_hd_prime",
                 name = "Hà Nội 2 HD",
-                logoUrl = "https://i.postimg.cc/Nft4rJgS/Hanoi-TV2.png",
+                logoUrl = "file:///android_asset/logos/hanoi2.png",
                 streamUrl = "https://liveh34.vtvprime.vn/hls/HANOI2/index.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "danang1_sd_fpt",
                 name = "Đà Nẵng 1 TV",
-                logoUrl = "https://i.imgur.com/vZYlGIW.png",
+                logoUrl = "file:///android_asset/logos/danang1.png",
                 streamUrl = "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "cantho_tv_cdn",
                 name = "Cần Thơ TV",
-                logoUrl = "https://i.imgur.com/qWWpYRR.png",
+                logoUrl = "file:///android_asset/logos/cantho.png",
                 streamUrl = "https://live.canthotv.vn/live/tv/chunklist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "dongthap_hd_prime",
                 name = "Đồng Tháp TV (THĐT1)",
-                logoUrl = "https://i.imgur.com/vZYlGIW.png",
+                logoUrl = "file:///android_asset/logos/dongthap.png",
                 streamUrl = "https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8",
                 groupTitle = "Đài Tỉnh Thành",
                 backupUrls = listOf("https://618b88f69e53b.streamlock.net/THDT2/thdttv2/chunklist.m3u8")
@@ -701,49 +699,49 @@ class MovieRepository {
             TvChannel(
                 id = "camau_hd_cdn",
                 name = "Cà Mau TV (CTV)",
-                logoUrl = "https://i.imgur.com/qWWpYRR.png",
+                logoUrl = "file:///android_asset/logos/camau.png",
                 streamUrl = "https://tv.ctvcamau.vn/live/tv/tv.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "nghean_tv_cdn",
                 name = "Nghệ An TV (NTV)",
-                logoUrl = "https://i.imgur.com/qWWpYRR.png",
+                logoUrl = "file:///android_asset/logos/nghean.png",
                 streamUrl = "https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "thainguyen_tv_cdn",
                 name = "Thái Nguyên TV (TNTV)",
-                logoUrl = "https://i.imgur.com/vZYlGIW.png",
+                logoUrl = "file:///android_asset/logos/thainguyen.png",
                 streamUrl = "https://streaming.thainguyentv.vn/hls/livestream.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "tayninh_tv_cdn",
                 name = "Tây Ninh TV (TTV11)",
-                logoUrl = "https://i.imgur.com/qWWpYRR.png",
+                logoUrl = "file:///android_asset/logos/tayninh.png",
                 streamUrl = "https://live-hq.evgcdn.net/live/2851dd3d9016ac74d84b0c4a7a659f76891/chunklist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "langson_tv_cdn",
                 name = "Lạng Sơn TV",
-                logoUrl = "https://i.imgur.com/vZYlGIW.png",
+                logoUrl = "file:///android_asset/logos/langson.png",
                 streamUrl = "https://stream.langsontv.vn/live/285c78da0c246524c90917842f8de03bd21/playlist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "bacninh_tv_cdn",
                 name = "Bắc Ninh TV (BTV)",
-                logoUrl = "https://i.imgur.com/qWWpYRR.png",
+                logoUrl = "file:///android_asset/logos/bacninh.png",
                 streamUrl = "https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
                 id = "hue_tv_cdn",
                 name = "Huế TRT",
-                logoUrl = "https://i.imgur.com/vZYlGIW.png",
+                logoUrl = "file:///android_asset/logos/hue.png",
                 streamUrl = "http://live.huetv.com.vn/TRT-Online/playlist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             )
@@ -846,11 +844,12 @@ class MovieRepository {
                             }
                         }
 
+                        val resolvedName = if (cleanName.isNotBlank()) cleanName else "Kênh TV"
                         channels.add(
                             TvChannel(
                                 id = "chan_${channels.size}",
-                                name = if (cleanName.isNotBlank()) cleanName else "Kênh TV",
-                                logoUrl = logo,
+                                name = resolvedName,
+                                logoUrl = com.duytv.app.util.ChannelLogoResolver.resolveEffectiveLogo(null, resolvedName, logo),
                                 streamUrl = trimmed,
                                 groupTitle = group
                             )

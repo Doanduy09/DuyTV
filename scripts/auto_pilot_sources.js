@@ -418,7 +418,7 @@ async function harvestCommunityIptvStreams(extraPlaylistUrl) {
 const MASTER_CHANNELS = [
     {
         name: "VTV1 HD",
-        logo: "https://i.imgur.com/8QdY2kH.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv1.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
@@ -427,7 +427,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV2 HD",
-        logo: "https://i.imgur.com/uGz8x2M.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv2.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
@@ -436,7 +436,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV3 HD",
-        logo: "https://i.imgur.com/3N4w1bY.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv3.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
@@ -445,7 +445,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV4 HD",
-        logo: "https://i.imgur.com/4N3yLzG.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv4.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
@@ -454,7 +454,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV5 HD",
-        logo: "https://i.imgur.com/5O4wMzH.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv5.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8",
@@ -463,7 +463,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV7 HD",
-        logo: "https://i.imgur.com/7P5wNzI.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv7.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
@@ -472,7 +472,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV8 HD",
-        logo: "https://i.imgur.com/8Q6wOzJ.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv8.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
@@ -481,7 +481,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "VTV9 HD",
-        logo: "https://i.imgur.com/9R7wPzK.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv9.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
@@ -490,7 +490,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "THVL1 HD",
-        logo: "https://i.imgur.com/q3fjpYc.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl1.png",
         group: "THVL Vĩnh Long",
         streams: [
             "https://dethich.pw/thvl1/index.m3u8"
@@ -498,7 +498,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "THVL2 HD",
-        logo: "https://i.imgur.com/zGv54Ed.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl2.png",
         group: "THVL Vĩnh Long",
         streams: [
             "https://dethich.pw/thvl2/index.m3u8"
@@ -506,7 +506,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "THVL3 HD",
-        logo: "https://i.imgur.com/44c1Yoz.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl3.png",
         group: "THVL Vĩnh Long",
         streams: [
             "https://dethich.pw/thvl3/index.m3u8"
@@ -514,7 +514,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "THVL4 HD",
-        logo: "https://i.imgur.com/JWDsJxB.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl4.png",
         group: "THVL Vĩnh Long",
         streams: [
             "https://dethich.pw/thvl4/index.m3u8"
@@ -522,7 +522,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "HTV7 HD",
-        logo: "https://i.imgur.com/8T4q4pY.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv7.png",
         group: "HTV TP.HCM",
         streams: [
             "https://dethich.pw/htv7/index.m3u8"
@@ -530,7 +530,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "HTV9 HD",
-        logo: "https://i.imgur.com/8M2qNpE.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv9.png",
         group: "HTV TP.HCM",
         streams: [
             "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
@@ -539,7 +539,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "ANTV HD",
-        logo: "https://i.imgur.com/39xKjU9.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8"
@@ -547,7 +547,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "QPVN HD",
-        logo: "https://i.imgur.com/qWWpYRR.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/qpvn.png",
         group: "VTV Quốc Gia",
         streams: [
             "https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8"
@@ -555,7 +555,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "Đồng Tháp 1 HD",
-        logo: "https://i.imgur.com/U8cW2xJ.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/dongthap.png",
         group: "Đài Tỉnh Thành",
         streams: [
             "https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8",
@@ -564,7 +564,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "Hà Nội 1 HD",
-        logo: "https://i.imgur.com/H1tN9qP.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi1.png",
         group: "Đài Tỉnh Thành",
         streams: [
             "https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8",
@@ -573,7 +573,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "Đà Nẵng 1 HD",
-        logo: "https://i.imgur.com/D1nW8xK.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/danang1.png",
         group: "Đài Tỉnh Thành",
         streams: [
             "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8"
@@ -581,7 +581,7 @@ const MASTER_CHANNELS = [
     },
     {
         name: "Cần Thơ HD",
-        logo: "https://i.imgur.com/CTnW7xL.png",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/cantho.png",
         group: "Đài Tỉnh Thành",
         streams: [
             "https://live.canthotv.vn/live/tv/chunklist.m3u8",

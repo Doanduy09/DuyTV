@@ -39,6 +39,7 @@ class VoiceAssistantManager(
     private var hasDispatchedResult = false
     private var lastPartialMatches: List<String> = emptyList()
     private var resetRunnable: Runnable? = null
+    private var quickTriggerConfirmRunnable: Runnable? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
     private var audioFocusRequest: android.media.AudioFocusRequest? = null
 
@@ -94,6 +95,8 @@ class VoiceAssistantManager(
 
             // Hủy lịch reset và silence watchdog trước đó
             resetRunnable?.let { mainHandler.removeCallbacks(it) }
+            quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+            quickTriggerConfirmRunnable = null
             mainHandler.removeCallbacks(silenceWatchdog)
             lastPartialMatches = emptyList()
             hasDispatchedResult = false
@@ -122,9 +125,10 @@ class VoiceAssistantManager(
                     putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "vi-VN")
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500)
                 }
 
                 requestAudioDucking()
@@ -145,6 +149,8 @@ class VoiceAssistantManager(
     fun stopListening() {
         mainHandler.post {
             mainHandler.removeCallbacks(silenceWatchdog)
+            quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+            quickTriggerConfirmRunnable = null
             if (isListening) {
                 try {
                     speechRecognizer?.stopListening()
@@ -160,6 +166,8 @@ class VoiceAssistantManager(
         mainHandler.post {
             abandonAudioDucking()
             resetRunnable?.let { mainHandler.removeCallbacks(it) }
+            quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+            quickTriggerConfirmRunnable = null
             mainHandler.removeCallbacks(silenceWatchdog)
             isListening = false
             try {
@@ -295,16 +303,28 @@ class VoiceAssistantManager(
 
             override fun onResults(results: Bundle?) {
                 mainHandler.removeCallbacks(silenceWatchdog)
+                quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+                quickTriggerConfirmRunnable = null
                 isListening = false
                 if (hasDispatchedResult) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-                val effectiveMatches = if (matches.firstOrNull()?.isNotBlank() == true) matches else lastPartialMatches
-                val bestMatch = effectiveMatches.firstOrNull()?.trim()
-                Log.d(TAG, "onResults: bestMatch=$bestMatch, matches=$matches, partialFallback=$lastPartialMatches")
+                // Kết hợp kết quả cuối + partial tốt nhất để lattice rescoring chọn chuẩn kể cả khi STT cuối rơi từ
+                val mergedCandidates = buildList<String> {
+                    for (m in matches) {
+                        val t = m.trim()
+                        if (t.isNotBlank() && none { it.equals(t, ignoreCase = true) }) add(t)
+                    }
+                    for (p in lastPartialMatches) {
+                        val t = p.trim()
+                        if (t.isNotBlank() && none { it.equals(t, ignoreCase = true) }) add(t)
+                    }
+                }
+                val bestMatch = mergedCandidates.firstOrNull()
+                Log.d(TAG, "onResults: bestMatch=$bestMatch, merged=$mergedCandidates")
                 lastPartialMatches = emptyList()
                 if (!bestMatch.isNullOrBlank()) {
                     hasDispatchedResult = true
-                    this@VoiceAssistantManager.onResult(bestMatch, effectiveMatches)
+                    this@VoiceAssistantManager.onResult(bestMatch, mergedCandidates)
                 } else {
                     _state.value = VoiceState.Error("Chưa nghe rõ khẩu lệnh. Hãy thử lại!")
                     scheduleReset(2200)
@@ -318,9 +338,31 @@ class VoiceAssistantManager(
                 if (!partial.isNullOrBlank()) {
                     lastPartialMatches = partialMatches
                     _state.value = VoiceState.Processing(partial)
+                    quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+                    quickTriggerConfirmRunnable = null
 
-                    // Zero-Latency Ear-Trigger: Khớp khẩu lệnh nhanh dứt khoát -> Kích hoạt ngay 0ms!
+                    // Zero-Latency Ear-Trigger thông minh:
+                    // - Lệnh dứt khoát không nối tiếp ("dừng", "vtv3", "htv7", "tắt tiếng"...) -> kích hoạt ngay 0ms.
+                    // - Lệnh có thể nói tiếp tham số ("tăng âm" -> "...lượng lên 70%", "mở youtube" -> "...nhạc bolero") -> chờ 420ms tránh cắt cụt câu!
                     if (VoiceCommandParser.isQuickTriggerCommand(partial)) {
+                        val normP = VoiceCommandParser.normalizeQuery(partial)
+                        val mayContinue = normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube" ||
+                            normP.startsWith("tăng âm") || normP.startsWith("giảm âm") ||
+                            normP.startsWith("tăng loa") || normP.startsWith("giảm loa")
+                        if (mayContinue) {
+                            val confirm = Runnable {
+                                if (!hasDispatchedResult && isListening) {
+                                    mainHandler.removeCallbacks(silenceWatchdog)
+                                    isListening = false
+                                    hasDispatchedResult = true
+                                    try { speechRecognizer?.stopListening() } catch (_: Exception) {}
+                                    this@VoiceAssistantManager.onResult(partial, partialMatches)
+                                }
+                            }
+                            quickTriggerConfirmRunnable = confirm
+                            mainHandler.postDelayed(confirm, 420L)
+                            return
+                        }
                         Log.d(TAG, "Quick command matched onPartialResults: $partial -> Fast execute 0ms!")
                         mainHandler.removeCallbacks(silenceWatchdog)
                         isListening = false
@@ -332,14 +374,18 @@ class VoiceAssistantManager(
                         return
                     }
 
-                    // Tự động chốt lệnh nhanh (900ms cho lệnh ngắn rõ nghĩa, 1300ms cho câu tìm phim dài)
+                    // Tự động chốt lệnh (1150ms cho lệnh ngắn, 1750ms cho câu tìm phim/nhạc dài để remote Bluetooth không cắt giữa chừng)
                     val lowPartial = partial.trim().lowercase()
                     val wordCount = lowPartial.split(Regex("\\s+")).count { it.isNotBlank() }
-                    val isMovieSearchPrefix = lowPartial.startsWith("mở phim") ||
+                    val isLongSearchPrefix = lowPartial.startsWith("mở phim") ||
                         lowPartial.startsWith("tìm phim") ||
                         lowPartial.startsWith("xem phim") ||
-                        lowPartial.startsWith("bật phim")
-                    val silenceDelayMs = if (!isMovieSearchPrefix && wordCount in 1..4) 900L else 1300L
+                        lowPartial.startsWith("bật phim") ||
+                        lowPartial.startsWith("mở nhạc") ||
+                        lowPartial.startsWith("tìm ") ||
+                        lowPartial.contains("youtube") ||
+                        lowPartial.contains("karaoke")
+                    val silenceDelayMs = if (!isLongSearchPrefix && wordCount in 1..4) 1150L else 1750L
                     mainHandler.removeCallbacks(silenceWatchdog)
                     mainHandler.postDelayed(silenceWatchdog, silenceDelayMs)
                 }

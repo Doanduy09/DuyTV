@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -39,6 +40,12 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         try {
+            // Dọn sạch Coil disk cache cũ (1 lần duy nhất khi nâng cấp logo bundled) để không còn ảnh removed.png của Imgur
+            val cachePrefs = getSharedPreferences("duytv_launcher_prefs", Context.MODE_PRIVATE)
+            if (cachePrefs.getInt("logo_cache_epoch", 0) < 2) {
+                java.io.File(cacheDir, "image_cache").deleteRecursively()
+                cachePrefs.edit().putInt("logo_cache_epoch", 2).apply()
+            }
             val imageLoader = coil.ImageLoader.Builder(applicationContext)
                 .allowHardware(false)
                 .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
@@ -51,6 +58,13 @@ class MainActivity : ComponentActivity() {
                 .build()
             coil.Coil.setImageLoader(imageLoader)
         } catch (_: Exception) {}
+
+        // Chỉ chặn phím BACK ở tầng gốc (khi không còn Dialog/Overlay nào mở) để Compose Dialog & BackHandler luôn thoát được bằng nút BACK!
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // Giữ DuyLauncher làm màn hình chính TV, không thoát ứng dụng
+            }
+        })
 
         setContent {
             Surface(
@@ -143,10 +157,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (isVoiceOrAssistKey(keyCode)) {
-            return true
-        }
-        // Prevent Back key from closing the launcher
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
             return true
         }
         return super.onKeyDown(keyCode, event)
