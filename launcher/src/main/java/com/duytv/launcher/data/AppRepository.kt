@@ -43,6 +43,9 @@ object AppRepository {
     private val PRESET_APPS = listOf(
         AppConfig("com.duytv.app", "DuyTV", 0xFF0F172A, "4K CINEMA"),
         AppConfig("com.google.android.youtube.tv", "YouTube", 0xFFFFFFFF, null),
+        AppConfig("com.liskovsoft.videomanager", "SmartTube", 0xFF991B1B, "NO ADS"),
+        AppConfig("com.netflix.ninja", "Netflix", 0xFF141414, "4K HDR"),
+        AppConfig("com.spotify.tv.android", "Spotify", 0xFF052E16, "MUSIC"),
         AppConfig("com.quang.monstertv", "VietMiTV", 0xFF090D16, "TRUYỀN HÌNH"),
         AppConfig("com.sports.tv", "Sport Stream", 0xFF0D1B2A, "LIVE"),
         AppConfig("studio.scillarium.ottnavigator", "OTT Navigator", 0xFF1E293B, null),
@@ -68,8 +71,13 @@ object AppRepository {
         return (DEFAULT_HIDDEN_SYSTEM_PACKAGES - explicitUnhidden) + explicitHidden
     }
 
-    fun isAppHidden(context: Context, packageName: String): Boolean {
-        return getHiddenApps(context).contains(packageName)
+    fun isAppHidden(context: Context, packageName: String, label: String = ""): Boolean {
+        val explicitHidden = getExplicitHiddenApps(context)
+        if (explicitHidden.contains(packageName)) return true
+        val explicitUnhidden = getExplicitUnhiddenSystemApps(context)
+        if (explicitUnhidden.contains(packageName)) return false
+        return DEFAULT_HIDDEN_SYSTEM_PACKAGES.contains(packageName) ||
+            com.duytv.launcher.utils.SystemJunkAppFilter.isJunkSystemApp(packageName, label)
     }
 
     fun hideApp(context: Context, packageName: String) {
@@ -89,9 +97,7 @@ object AppRepository {
         val hidden = getExplicitHiddenApps(context).toMutableSet()
         val unhidden = getExplicitUnhiddenSystemApps(context).toMutableSet()
         hidden.remove(packageName)
-        if (DEFAULT_HIDDEN_SYSTEM_PACKAGES.contains(packageName)) {
-            unhidden.add(packageName)
-        }
+        unhidden.add(packageName)
         prefs.edit()
             .putStringSet(KEY_HIDDEN_PACKAGES, HashSet(hidden))
             .putStringSet(KEY_UNHIDDEN_SYSTEM_PACKAGES, HashSet(unhidden))
@@ -262,8 +268,7 @@ object AppRepository {
     }
 
     fun getInstalledApps(context: Context): List<AppItem> {
-        val hiddenApps = getHiddenApps(context)
-        return queryAllCandidateApps(context).filter { !hiddenApps.contains(it.packageName) }
+        return queryAllCandidateApps(context).filter { !isAppHidden(context, it.packageName, it.label) }
     }
 
     /**
@@ -271,9 +276,8 @@ object AppRepository {
      * để người dùng tùy ý bật/tắt ẩn hiện từng app.
      */
     fun getAllAppsForManagement(context: Context): List<Pair<AppItem, Boolean>> {
-        val hiddenApps = getHiddenApps(context)
         return queryAllCandidateApps(context).map { app ->
-            app to !hiddenApps.contains(app.packageName)
+            app to !isAppHidden(context, app.packageName, app.label)
         }
     }
 }
