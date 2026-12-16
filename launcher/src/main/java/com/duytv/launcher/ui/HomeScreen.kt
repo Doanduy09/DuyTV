@@ -1060,6 +1060,12 @@ fun HomeScreen() {
 
     val initialFocusRequester = remember { FocusRequester() }
 
+    LaunchedEffect(apps.size) {
+        if (apps.isNotEmpty() && focusedRowType != FocusedRowType.APP) {
+            try { appsListState.scrollToItem(0) } catch (_: Exception) {}
+        }
+    }
+
     LaunchedEffect(Unit) {
         delay(180)
         try {
@@ -1618,19 +1624,27 @@ fun HomeScreen() {
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .padding(start = 52.dp, bottom = 74.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "KHÔNG GIAN PHÒNG KHÁCH · ${seasonalTheme.badgeText}",
-                        color = Color(seasonalTheme.accentHex),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 1.4.sp
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Color(0x990B1324))
+                            .border(1.dp, Color(0x66FDE047), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "✨ KHÔNG GIAN PHÒNG KHÁCH · ${seasonalTheme.badgeText}",
+                            color = Color(0xFFFDE047),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.2.sp
+                        )
+                    }
                     Text(
                         text = LunarCalendar.getGreetingString(),
                         color = Color.White,
-                        fontSize = 36.sp,
+                        fontSize = 38.sp,
                         fontWeight = FontWeight.Black,
                         letterSpacing = (-0.8).sp
                     )
@@ -1639,19 +1653,19 @@ fun HomeScreen() {
                         Text(
                             text = "⚽ Trận nổi bật: ${topMatch.homeTeam} vs ${topMatch.awayTeam} (${topMatch.kickoffTime})",
                             color = Color(0xFFFDE68A),
-                            fontSize = 13.sp,
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     } else {
                         Text(
                             text = "📺 Kênh gần nhất: $lastWatchedName · Bấm số 1–9 hoặc Mic để mở ngay",
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 13.sp
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 13.5.sp
                         )
                     }
                 }
 
-                // Thanh Floating Liquid Glass Dock duy nhất sát đáy
+                // Thanh Floating Liquid Glass Dock duy nhất sát đáy (4 App chính + Quản lý -> cân đối tuyệt đối)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -1663,11 +1677,11 @@ fun HomeScreen() {
                             Brush.verticalGradient(listOf(Color(0x99FFFFFF), Color(0x22FFFFFF))),
                             RoundedCornerShape(24.dp)
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val zenDockApps = apps.take(5)
+                    val zenDockApps = apps.take(4)
                     zenDockApps.forEachIndexed { idx, app ->
                         AppCardItem(
                             app = app,
@@ -1701,7 +1715,7 @@ fun HomeScreen() {
                     Triple("📺 ${famChannels.getOrNull(0)?.name ?: "VTV1 HD"}", "Thời Sự & Tin Tức", {
                         famChannels.getOrNull(0)?.let { launchTvChannel(context, it) } ?: resumeLastWatched(context)
                     }),
-                    Triple("🎞️ ${famChannels.getOrNull(1)?.name ?: "SCTV Phim"}", "Phim Truyện Hấp Dẫn", {
+                    Triple("🎞️ ${(famChannels.getOrNull(1)?.name ?: "SCTV Phim").replace(" HD", "")}", "Phim Truyện Hấp Dẫn", {
                         famChannels.getOrNull(1)?.let { launchTvChannel(context, it) } ?: resumeLastWatched(context)
                     }),
                     Triple("⚽ BÓNG ĐÁ LIVE", matches.firstOrNull()?.let { "${it.homeTeam} vs ${it.awayTeam}" } ?: "Xem Trực Tiếp Bóng Đá", {
@@ -1769,10 +1783,10 @@ fun HomeScreen() {
                                     Text(
                                         text = title,
                                         color = Color.White,
-                                        fontSize = 21.sp,
+                                        fontSize = 19.sp,
                                         fontWeight = FontWeight.Black,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
