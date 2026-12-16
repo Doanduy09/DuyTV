@@ -1001,6 +1001,7 @@ object VoiceIntentHelper {
                 }
                 "chat" -> {
                     val reply = aiAction.ttsReply ?: "Dạ, em nghe đây anh Duy"
+                    com.duytv.app.MainActivity.showFamilyNotification("🤖 $reply")
                     speak(reply, reply) {
                         onExternalActionDone()
                     }
@@ -1026,6 +1027,14 @@ object VoiceIntentHelper {
             GeminiVoiceClient.recordTurn(rawQuery, localCmd::class.simpleName ?: "Executed")
             runAppCommand(localCmd)
         } else {
+            val instantAnswer = QuickAiAnswerResolver.tryLocalAnswer(rawQuery)
+            if (instantAnswer != null) {
+                com.duytv.app.MainActivity.showFamilyNotification(instantAnswer)
+                speak(instantAnswer, instantAnswer) {
+                    onExternalActionDone()
+                }
+                return
+            }
             voiceManager.reportProcessing("🤖 Đang hỏi Trợ lý AI DuyTV...")
             scope.launch {
                 val screenSnap = DuyVoiceAccessibilityService.captureScreenContext()

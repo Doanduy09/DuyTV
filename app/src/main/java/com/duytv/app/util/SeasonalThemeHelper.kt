@@ -102,6 +102,8 @@ object SeasonalThemeHelper {
         return floor(theta / 30.0).toInt()
     }
 
+    fun solarToLunar(dd: Int, mm: Int, yy: Int): Pair<Int, Int> = convertSolar2Lunar(dd, mm, yy)
+
     private fun convertSolar2Lunar(dd: Int, mm: Int, yy: Int, tz: Double = 7.0): Pair<Int, Int> {
         val dayNumber = jdFromDate(dd, mm, yy)
         val k = floor((dayNumber - 2415021.0769986) / 29.530588853).toInt()

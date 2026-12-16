@@ -245,6 +245,23 @@ object LanCommandReceiver {
             put("udp_discovery_port", DISCOVERY_UDP_PORT)
             put("http_port", 8888)
             put("volume_percent", VoiceIntentHelper.getSystemVolumePercent(context))
+            put("default_assistant", com.duytv.app.service.AssistantRoleHelper.isDefaultAssistant(context))
+            put("accessibility_connected", DuyVoiceAccessibilityService.isServiceConnected())
+        }
+    }
+
+    internal fun buildPlaybackStateJson(): JSONObject {
+        return JSONObject().apply {
+            put("status", "ok")
+            put("is_playing", MainActivity.isVideoActivelyPlaying)
+            put("slug", MainActivity.activePlaybackSlug)
+            put("title", MainActivity.activePlaybackTitle)
+            put("episode", MainActivity.activePlaybackEpisode)
+            put("stream_url", MainActivity.activePlaybackStreamUrl)
+            put("poster_url", MainActivity.activePlaybackPosterUrl.orEmpty())
+            put("is_live", MainActivity.activePlaybackIsLive)
+            put("position_ms", MainActivity.activePlaybackPositionMs)
+            put("duration_ms", MainActivity.activePlaybackDurationMs)
         }
     }
 
@@ -305,10 +322,14 @@ object LanCommandReceiver {
 
     internal fun shouldWakeScreenForPayload(action: String?, rawText: String): Boolean {
         val act = action?.lowercase().orEmpty()
-        if (act == "ping" || act == "info" || act == "discover" || act == "rename") {
+        if (act == "ping" || act == "info" || act == "discover" || act == "rename" ||
+            act == "playback_state" || act == "system_diag" || act == "private_listen_toggle"
+        ) {
             return false
         }
-        if (act == "cast_image" || act == "cast_photo" || act == "cast_video" || act == "notify" || act == "family_hud") {
+        if (act == "cast_image" || act == "cast_photo" || act == "cast_video" ||
+            act == "handoff_play" || act == "notify" || act == "family_hud"
+        ) {
             return true
         }
         val clean = rawText.trim().lowercase()
@@ -333,7 +354,10 @@ object LanCommandReceiver {
             if (!line.isNullOrBlank()) {
                 val json = try { JSONObject(line) } catch (_: Exception) { null }
                 val action = json?.optString("action")?.lowercase()
-                val rawText = if (action in listOf("ping", "info", "discover", "rename", "cast_image", "cast_photo", "cast_video", "notify", "family_hud")) {
+                val rawText = if (action in listOf(
+                        "ping", "info", "discover", "rename", "cast_image", "cast_photo", "cast_video",
+                        "handoff_play", "playback_state", "private_listen_toggle", "system_diag", "notify", "family_hud"
+                    )) {
                     ""
                 } else {
                     json?.optString("raw_text")?.takeIf { it.isNotBlank() }
@@ -347,8 +371,43 @@ object LanCommandReceiver {
                 }
 
                 when (action) {
-                    "ping", "info", "discover" -> {
+                    "ping", "info", "discover", "system_diag" -> {
                         writer.write(buildDeviceInfoJson(context).toString() + "\n")
+                    }
+                    "playback_state" -> {
+                        writer.write(buildPlaybackStateJson().toString() + "\n")
+                    }
+                    "handoff_play" -> {
+                        val url = json?.optString("stream_url").orEmpty().ifBlank { json?.optString("url").orEmpty() }
+                        val title = json?.optString("title").orEmpty().ifBlank { "Tiếp tục xem từ Điện thoại" }
+                        val episode = json?.optString("episode").orEmpty().ifBlank { "TIẾP TỤC XEM" }
+                        val slug = json?.optString("slug").orEmpty()
+                        val poster = json?.optString("poster_url").orEmpty().ifBlank { null }
+                        val posMs = json?.optLong("position_ms", 0L) ?: 0L
+                        if (url.isNotBlank()) {
+                            MainActivity.openHandoffPlayer(context, slug, title, episode, url, poster, posMs)
+                            MainActivity.showFamilyNotification("📲 Đang chiếu tiếp: $title")
+                            writer.write(JSONObject().put("status", "ok").put("action", "handoff_play").put("title", title).put("position_ms", posMs).toString() + "\n")
+                        } else {
+                            writer.write(JSONObject().put("status", "error").put("message", "Missing stream_url").toString() + "\n")
+                        }
+                    }
+                    "private_listen_toggle" -> {
+                        val enable = json?.optBoolean("enable", true) ?: true
+                        try {
+                            val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                            if (am != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                val adj = if (enable) android.media.AudioManager.ADJUST_MUTE else android.media.AudioManager.ADJUST_UNMUTE
+                                am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, adj, android.media.AudioManager.FLAG_SHOW_UI)
+                            } else {
+                                VoiceIntentHelper.toggleSystemMute(context)
+                            }
+                        } catch (_: Exception) {}
+                        MainActivity.showFamilyNotification(
+                            if (enable) "🎧 Đã tắt loa TV — đang phát sang tai nghe Điện thoại"
+                            else "🔊 Đã bật lại âm thanh loa TV"
+                        )
+                        writer.write(buildPlaybackStateJson().put("action", "private_listen_toggle").put("tv_muted", enable).toString() + "\n")
                     }
                     "rename" -> {
                         val newName = json?.optString("name")?.trim().orEmpty()

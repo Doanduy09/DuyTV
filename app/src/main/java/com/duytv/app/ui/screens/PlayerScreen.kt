@@ -434,7 +434,10 @@ private fun PlayerScreenContent(
             server = activeSrv,
             servers = srvNames,
             positionMs = currentPosMs,
-            durationMs = totalDurationMs
+            durationMs = totalDurationMs,
+            slug = slug,
+            streamUrl = currentStreamUrl,
+            posterUrl = currentPosterUrl
         )
     }
 
@@ -3564,6 +3567,42 @@ private fun PlayerScreenContent(
                                     onClick = { switchBackupSource() }
                                 )
                             }
+                            if (capabilityProfile.inputMode == com.duytv.app.util.HardwareOptimizer.InputMode.TOUCH_MOBILE) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                QuickSeekPill(
+                                    text = "📺 ĐẨY LÊN TV",
+                                    highlight = true,
+                                    onClick = {
+                                        val handoffPos = if (isLive) 0L else exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        scope.launch {
+                                            val savedIps = com.duytv.app.util.TvCompanionClient.getRememberedIps(context)
+                                            val tvs = com.duytv.app.util.TvCompanionClient.discoverLanTvs(knownIps = savedIps, timeoutMs = 700)
+                                            val targetTv = tvs.firstOrNull()
+                                            if (targetTv == null) {
+                                                android.widget.Toast.makeText(context, "Chưa thấy TV đang mở DuyTV cùng Wi-Fi", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                com.duytv.app.util.TvCompanionClient.rememberIp(context, targetTv.ip)
+                                                val ok = com.duytv.app.util.TvCompanionClient.sendHandoffPlay(
+                                                    ip = targetTv.ip,
+                                                    slug = slug,
+                                                    title = currentTitle,
+                                                    episode = currentEpisodeName,
+                                                    streamUrl = currentStreamUrl,
+                                                    posterUrl = currentPosterUrl,
+                                                    positionMs = handoffPos,
+                                                    port = targetTv.port
+                                                )
+                                                if (ok) {
+                                                    exoPlayer.pause()
+                                                    android.widget.Toast.makeText(context, "✅ Đã đẩy sang ${targetTv.name}!", android.widget.Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    android.widget.Toast.makeText(context, "❌ Không đẩy được sang ${targetTv.ip}", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                             Spacer(modifier = Modifier.width(12.dp))
                             QuickSeekPill(
                                 text = when (currentAspectMode) {
@@ -3644,6 +3683,42 @@ private fun PlayerScreenContent(
                                     text = "🔄 ĐỔI NGUỒN (${currentBackupIndex + 1}/$activeChannelTotalSources)",
                                     highlight = true,
                                     onClick = { switchBackupSource() }
+                                )
+                            }
+                            if (capabilityProfile.inputMode == com.duytv.app.util.HardwareOptimizer.InputMode.TOUCH_MOBILE) {
+                                Spacer(modifier = Modifier.width(10.dp))
+                                QuickSeekPill(
+                                    text = "📺 ĐẨY LÊN TV",
+                                    highlight = true,
+                                    onClick = {
+                                        val handoffPos = if (isLive) 0L else exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        scope.launch {
+                                            val savedIps = com.duytv.app.util.TvCompanionClient.getRememberedIps(context)
+                                            val tvs = com.duytv.app.util.TvCompanionClient.discoverLanTvs(knownIps = savedIps, timeoutMs = 700)
+                                            val targetTv = tvs.firstOrNull()
+                                            if (targetTv == null) {
+                                                android.widget.Toast.makeText(context, "Chưa thấy TV đang mở DuyTV cùng Wi-Fi", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                com.duytv.app.util.TvCompanionClient.rememberIp(context, targetTv.ip)
+                                                val ok = com.duytv.app.util.TvCompanionClient.sendHandoffPlay(
+                                                    ip = targetTv.ip,
+                                                    slug = slug,
+                                                    title = currentTitle,
+                                                    episode = currentEpisodeName,
+                                                    streamUrl = currentStreamUrl,
+                                                    posterUrl = currentPosterUrl,
+                                                    positionMs = handoffPos,
+                                                    port = targetTv.port
+                                                )
+                                                if (ok) {
+                                                    exoPlayer.pause()
+                                                    android.widget.Toast.makeText(context, "✅ Đã đẩy sang ${targetTv.name}!", android.widget.Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    android.widget.Toast.makeText(context, "❌ Không đẩy được sang ${targetTv.ip}", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
                                 )
                             }
                             Spacer(modifier = Modifier.width(16.dp))

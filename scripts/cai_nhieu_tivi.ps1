@@ -193,8 +193,9 @@ function Install-And-OptimizeDevice([string]$adb, [string]$ip, [string]$appPath,
         & $adb -s $serial install -r $launcherPath
     }
 
-    # Cap quyen giong noi, OTA, Accessibility & toi uu da thiet bi (an toan cho moi TV/Box)
+    # Cap quyen giong noi, OTA, Accessibility, DAT DUYTV LAM TRO LY MAC DINH (triet tieu Google Voice) & toi uu da thiet bi
     & $adb -s $serial shell "pm grant com.duytv.app android.permission.RECORD_AUDIO 2>/dev/null; appops set com.duytv.app REQUEST_INSTALL_PACKAGES allow 2>/dev/null; appops set com.duytv.launcher REQUEST_INSTALL_PACKAGES allow 2>/dev/null"
+    & $adb -s $serial shell "cmd role add-role-holder android.app.role.ASSISTANT com.duytv.app 2>/dev/null; settings put secure voice_interaction_service com.duytv.app/com.duytv.app.service.DuyVoiceInteractionService; settings put secure assistant com.duytv.app/com.duytv.app.service.DuyVoiceInteractionService"
     & $adb -s $serial shell "settings put secure enabled_accessibility_services com.duytv.app/com.duytv.app.service.DuyVoiceAccessibilityService; settings put secure accessibility_enabled 1"
     & $adb -s $serial shell "dumpsys deviceidle whitelist +com.duytv.app >/dev/null 2>&1; dumpsys deviceidle whitelist +com.duytv.launcher >/dev/null 2>&1"
     & $adb -s $serial shell "settings put global window_animation_scale 0.5; settings put global transition_animation_scale 0.5; settings put global animator_duration_scale 0.5"

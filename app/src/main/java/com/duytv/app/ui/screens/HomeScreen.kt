@@ -469,6 +469,26 @@ fun HomeScreen(
         com.duytv.app.util.HardwareOptimizer.getDeviceIdentity(context)
     }
     var showTvCompanionDialog by remember { mutableStateOf(false) }
+    var showSystemDiagDialog by remember { mutableStateOf(false) }
+    var isSeniorModeActive by remember { mutableStateOf(com.duytv.app.util.SeniorModeManager.isSeniorMode(context)) }
+    val isDefaultVoiceAssistant = remember(currentHeartbeatMillis, showSystemDiagDialog) {
+        com.duytv.app.service.AssistantRoleHelper.isDefaultAssistant(context)
+    }
+    var bootChannelTriggered by remember { mutableStateOf(false) }
+    LaunchedEffect(tvSportsData) {
+        if (!bootChannelTriggered && screenConfig.isTv) {
+            val bootId = com.duytv.app.util.SeniorModeManager.getBootChannelId(context)
+            if (bootId.isNotBlank()) {
+                val ch = (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels)
+                    .firstOrNull { it.id == bootId || it.name.equals(bootId, ignoreCase = true) }
+                if (ch != null) {
+                    bootChannelTriggered = true
+                    val ranked = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
+                    onPlayLiveStream(ch.name, ranked.firstOrNull() ?: ch.streamUrl, ch.logoUrl, ranked.drop(1))
+                }
+            }
+        }
+    }
     var showDeviceOnboardingBanner by remember {
         val prefs = context.getSharedPreferences("duytv_app_prefs", android.content.Context.MODE_PRIVATE)
         mutableStateOf(!prefs.getBoolean("onboarding_device_v1_seen", false))
@@ -593,6 +613,9 @@ fun HomeScreen(
         }
         val isMobileBottomShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.MOBILE_BOTTOM_BAR
         val isTabletRailShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.TABLET_NAV_RAIL
+        val hotMatchAlert = remember(tvSportsData) {
+            com.duytv.app.util.MatchAlertEngine.findHotMatchAlert(tvSportsData?.matches.orEmpty())
+        }
         Row(modifier = Modifier.fillMaxSize()) {
             if (isTabletRailShell) {
                 Column(
@@ -678,6 +701,23 @@ fun HomeScreen(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!isDefaultVoiceAssistant) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF059669))
+                                            .clickable {
+                                                try {
+                                                    context.startActivity(com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context))
+                                                } catch (_: Exception) {
+                                                    showSystemDiagDialog = true
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("🎙️ Đặt Giọng Nói DuyTV Mặc Định", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                                 if (!isTvDeviceCheck) {
                                     Box(
                                         modifier = Modifier
@@ -688,6 +728,15 @@ fun HomeScreen(
                                     ) {
                                         Text("📡 Điều khiển TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF334155))
+                                        .clickable { showSystemDiagDialog = true }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text("🩺 Hệ thống", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                                 val dismissInter = remember { MutableInteractionSource() }
                                 val dismissFoc by dismissInter.collectIsFocusedAsState()
@@ -706,6 +755,46 @@ fun HomeScreen(
                                     Text("Đã hiểu ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // 1B. Thẻ Nhắc Trận Cầu Đinh Thông Minh (Smart Match Alert)
+                if (hotMatchAlert != null && !isSeniorModeActive) {
+                    item(key = "smart_hot_match_alert") {
+                        val alertInter = remember { MutableInteractionSource() }
+                        val alertFoc by alertInter.collectIsFocusedAsState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (alertFoc) AccentRed else Color(0xCC1E293B))
+                                .border(1.dp, if (alertFoc) Color.White else Color(0xFFEF4444), RoundedCornerShape(10.dp))
+                                .clickable(interactionSource = alertInter, indication = null) {
+                                    selectedMatchForStreams = hotMatchAlert.match
+                                }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = hotMatchAlert.badgeText,
+                                    color = Color(0xFFFDE047),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = hotMatchAlert.headline,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text("XEM NGAY ▶", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Black)
                         }
                     }
                 }
@@ -810,6 +899,27 @@ fun HomeScreen(
                                     text = "TÌM KIẾM",
                                     color = Color.White,
                                     fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            // Nút 🩺 Chẩn Đoán, Trợ Lý Giọng Nói Mặc Định & Chế Độ Ông Bà
+                            val diagInter = remember { MutableInteractionSource() }
+                            val diagFoc by diagInter.collectIsFocusedAsState()
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (diagFoc) AccentRed else if (isDefaultVoiceAssistant) Color(0xFF1E293B) else Color(0xFF065F46))
+                                    .border(1.dp, if (diagFoc) Color.White else Color(0xFF38BDF8), RoundedCornerShape(6.dp))
+                                    .clickable(interactionSource = diagInter, indication = null) { showSystemDiagDialog = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (isDefaultVoiceAssistant) "🩺 HỆ THỐNG" else "🎙️ ĐẶT VOICE",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -1911,8 +2021,139 @@ fun HomeScreen(
             }
         }
 
+        if (isSeniorModeActive) {
+            val seniorChannels = remember(tvSportsData) {
+                com.duytv.app.util.SeniorModeManager.selectSeniorChannels(
+                    (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels).distinctBy { it.id },
+                    limit = 6
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xF50B101D))
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("👴 CHẾ ĐỘ XEM NHANH GIA ĐÌNH", color = Color(0xFFFDE047), fontSize = 22.sp, fontWeight = FontWeight.Black)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val voiceInter = remember { MutableInteractionSource() }
+                        val voiceFoc by voiceInter.collectIsFocusedAsState()
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (voiceFoc) AccentRed else Color(0xFF059669))
+                                .border(if (voiceFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
+                                .clickable(interactionSource = voiceInter, indication = null) {
+                                    com.duytv.app.MainActivity.dispatchVoiceKeyFromOverlay()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Text("🎙️ NÓI ĐỂ MỞ KÊNH", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                        }
+                        val exitInter = remember { MutableInteractionSource() }
+                        val exitFoc by exitInter.collectIsFocusedAsState()
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (exitFoc) AccentRed else Color(0xFF334155))
+                                .border(if (exitFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
+                                .clickable(interactionSource = exitInter, indication = null) {
+                                    isSeniorModeActive = false
+                                    com.duytv.app.util.SeniorModeManager.setSeniorMode(context, false)
+                                }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text("Thoát chế độ đơn giản", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    for (row in seniorChannels.chunked(3)) {
+                        Row(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            for (ch in row) {
+                                val tileInter = remember { MutableInteractionSource() }
+                                val tileFoc by tileInter.collectIsFocusedAsState()
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(if (tileFoc) AccentRed else Color(0xFF1E293B))
+                                        .border(if (tileFoc) 3.dp else 1.dp, if (tileFoc) Color.White else Color(0xFF475569), RoundedCornerShape(16.dp))
+                                        .clickable(interactionSource = tileInter, indication = null) {
+                                            val ranked = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
+                                            onPlayLiveStream(ch.name, ranked.firstOrNull() ?: ch.streamUrl, ch.logoUrl, ranked.drop(1))
+                                        }
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text("📺", fontSize = 32.sp)
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(
+                                        text = ch.name,
+                                        color = Color.White,
+                                        fontSize = 20.sp,
+                                        fontWeight = FontWeight.Black,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2
+                                    )
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showSystemDiagDialog) {
+            SystemDiagnosticsAndAssistantDialog(
+                deviceIdentity = deviceIdentity,
+                capabilityProfile = capabilityProfile,
+                isDefaultAssistant = isDefaultVoiceAssistant,
+                isSeniorMode = isSeniorModeActive,
+                channels = (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels).distinctBy { it.id },
+                onToggleSeniorMode = { enabled ->
+                    isSeniorModeActive = enabled
+                    com.duytv.app.util.SeniorModeManager.setSeniorMode(context, enabled)
+                },
+                onOpenCompanion = {
+                    showSystemDiagDialog = false
+                    showTvCompanionDialog = true
+                },
+                onDismiss = { showSystemDiagDialog = false }
+            )
+        }
+
         if (showTvCompanionDialog) {
-            TvCompanionRemoteDialog(onDismiss = { showTvCompanionDialog = false })
+            TvCompanionRemoteDialog(
+                onDismiss = { showTvCompanionDialog = false },
+                onPlayHandoffLocally = { handoff ->
+                    showTvCompanionDialog = false
+                    com.duytv.app.MainActivity.openHandoffPlayer(
+                        context = context,
+                        slug = handoff.slug,
+                        title = handoff.title,
+                        episodeName = handoff.episode,
+                        streamUrl = handoff.streamUrl,
+                        posterUrl = handoff.posterUrl.ifBlank { null },
+                        positionMs = if (handoff.isLive) 0L else handoff.positionMs
+                    )
+                }
+            )
         }
 
         if (showSourceSettingsDialog) {
@@ -3387,7 +3628,159 @@ fun SportsSourceSettingsDialog(
 }
 
 @Composable
-private fun TvCompanionRemoteDialog(onDismiss: () -> Unit) {
+private fun SystemDiagnosticsAndAssistantDialog(
+    deviceIdentity: com.duytv.app.util.HardwareOptimizer.TvDeviceIdentity,
+    capabilityProfile: com.duytv.app.util.HardwareOptimizer.DeviceCapabilityProfile,
+    isDefaultAssistant: Boolean,
+    isSeniorMode: Boolean,
+    channels: List<TvChannel>,
+    onToggleSeniorMode: (Boolean) -> Unit,
+    onOpenCompanion: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val accessibilityOk = remember { com.duytv.app.service.DuyVoiceAccessibilityService.isServiceConnected() }
+    var bootChannelId by remember { mutableStateOf(com.duytv.app.util.SeniorModeManager.getBootChannelId(context)) }
+    val defaultBootCh = remember(channels) {
+        channels.firstOrNull { it.name.contains("VTV1", ignoreCase = true) } ?: channels.firstOrNull()
+    }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0F172A), RoundedCornerShape(16.dp))
+                .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("🩺 CHẨN ĐOÁN & GIỌNG NÓI MẶC ĐỊNH", color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Black)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF334155))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text("Đóng", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("Thiết bị: ${deviceIdentity.displayName} (${deviceIdentity.formFactor})", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Phần cứng: ${deviceIdentity.socName} • ${deviceIdentity.totalRamMb}MB RAM", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Text("Tự tối ưu: ${capabilityProfile.autoTuneSummary} • ${capabilityProfile.surfaceMode.name}", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                Text(
+                    text = "Trợ lý giọng nói mặc định: " + if (isDefaultAssistant) "✅ Độc quyền DuyTV (0 chớp Google)" else "⚠️ Chưa đặt mặc định (Google Voice có thể giành nút Mic)",
+                    color = if (isDefaultAssistant) Color(0xFF34D399) else Color(0xFFFBBF24),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Bộ chặn phím OEM (Accessibility): " + if (accessibilityOk) "✅ Đang hoạt động" else "ℹ️ Chưa bật (dùng dự phòng cho remote hãng)",
+                    color = if (accessibilityOk) Color(0xFF34D399) else Color(0xFF94A3B8),
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF059669))
+                        .clickable {
+                            try {
+                                context.startActivity(com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context))
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Vào Cài đặt -> Ứng dụng mặc định -> Trợ lý kỹ thuật số -> Chọn DuyTV", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("🎙️ Đặt DuyTV làm Trợ Lý Mặc Định", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSeniorMode) AccentRed else Color(0xFF1D4ED8))
+                        .clickable {
+                            onToggleSeniorMode(!isSeniorMode)
+                            onDismiss()
+                        }
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (isSeniorMode) "👴 Tắt Chế Độ Ông Bà" else "👴 Bật Chế Độ Ông Bà",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (bootChannelId.isNotBlank()) Color(0xFF0F766E) else Color(0xFF334155))
+                        .clickable {
+                            val nextId = if (bootChannelId.isNotBlank()) "" else (defaultBootCh?.id ?: "vtv1")
+                            bootChannelId = nextId
+                            com.duytv.app.util.SeniorModeManager.setBootChannelId(context, nextId)
+                            Toast.makeText(
+                                context,
+                                if (nextId.isNotBlank()) "✅ Bật TV sẽ tự mở thẳng ${defaultBootCh?.name ?: "VTV1"}" else "Đã tắt tự mở kênh khi khởi động",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        .padding(vertical = 9.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (bootChannelId.isNotBlank()) "📺 Tự bật kênh: ĐANG BẬT" else "📺 Bật TV tự mở VTV1",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0284C7))
+                        .clickable { onOpenCompanion() }
+                        .padding(vertical = 9.dp, horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("📡 Điều khiển đa TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvCompanionRemoteDialog(
+    onDismiss: () -> Unit,
+    onPlayHandoffLocally: (com.duytv.app.util.TvPlaybackHandoff) -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var discovered by remember { mutableStateOf<List<com.duytv.app.util.DiscoveredTvDevice>>(emptyList()) }
@@ -3397,6 +3790,23 @@ private fun TvCompanionRemoteDialog(onDismiss: () -> Unit) {
     var commandInput by remember { mutableStateOf("") }
     var manualIpInput by remember { mutableStateOf("") }
     var showManualIpRow by remember { mutableStateOf(false) }
+    var isPrivateListening by remember { mutableStateOf(false) }
+
+    val phoneMicManager = remember {
+        com.duytv.app.util.VoiceAssistantManager(context.applicationContext) { spoken, _ ->
+            val target = selectedTv
+            if (target != null && spoken.isNotBlank()) {
+                scope.launch {
+                    val ok = com.duytv.app.util.TvCompanionClient.sendVoiceCommand(target.ip, spoken, target.port)
+                    statusText = if (ok) "🎙️ Đã nói tới ${target.name}: \"$spoken\"" else "❌ Không gửi được giọng nói tới ${target.ip}"
+                }
+            }
+        }
+    }
+    DisposableEffect(phoneMicManager) {
+        onDispose { phoneMicManager.destroy() }
+    }
+    val phoneMicState by phoneMicManager.state.collectAsState()
 
     val darkFieldColors = TextFieldDefaults.colors(
         focusedTextColor = Color.White,
@@ -3531,6 +3941,81 @@ private fun TvCompanionRemoteDialog(onDismiss: () -> Unit) {
             }
 
             selectedTv?.let { target ->
+                // Hàng điều khiển đặc biệt: Phone-as-TV-Mic + Kéo TV về Điện thoại + Nghe Tai Nghe Riêng
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val isMicListening = phoneMicState is com.duytv.app.util.VoiceState.Listening
+                    Box(
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isMicListening) AccentRed else Color(0xFF059669))
+                            .clickable {
+                                if (isMicListening) {
+                                    phoneMicManager.stopListening()
+                                } else {
+                                    statusText = "🎙️ Hãy nói lệnh cho ${target.name}..."
+                                    phoneMicManager.startListening()
+                                }
+                            }
+                            .padding(vertical = 9.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (isMicListening) "⏹ Đang nghe..." else "🎙️ Nói cho TV",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF0284C7))
+                            .clickable {
+                                scope.launch {
+                                    val st = com.duytv.app.util.TvCompanionClient.fetchTvPlaybackState(target.ip, target.port)
+                                    if (st != null) {
+                                        onPlayHandoffLocally(st)
+                                    } else {
+                                        statusText = "ℹ️ ${target.name} hiện chưa phát video để kéo về"
+                                    }
+                                }
+                            }
+                            .padding(vertical = 9.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("📱 Kéo về ĐT", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isPrivateListening) Color(0xFF7C3AED) else Color(0xFF334155))
+                            .clickable {
+                                scope.launch {
+                                    val nextEnable = !isPrivateListening
+                                    val st = com.duytv.app.util.TvCompanionClient.toggleTvPrivateListening(target.ip, nextEnable, target.port)
+                                    isPrivateListening = nextEnable
+                                    if (nextEnable && st != null) {
+                                        statusText = "🎧 Đã tắt loa ${target.name} — đang phát ra tai nghe ĐT"
+                                        onPlayHandoffLocally(st)
+                                    } else {
+                                        statusText = if (nextEnable) "🎧 Đã tắt loa ${target.name}" else "🔊 Đã bật lại loa ${target.name}"
+                                    }
+                                }
+                            }
+                            .padding(vertical = 9.dp, horizontal = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(if (isPrivateListening) "🔊 Mở loa TV" else "🎧 Tai nghe", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

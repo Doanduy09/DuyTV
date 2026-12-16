@@ -30,7 +30,20 @@ data class DiscoveredTvDevice(
     val ip: String,
     val port: Int = LanCommandReceiver.PORT,
     val volumePercent: Int = -1,
-    val version: String = ""
+    val version: String = "",
+    val isDefaultAssistant: Boolean = false
+)
+
+data class TvPlaybackHandoff(
+    val isPlaying: Boolean,
+    val slug: String,
+    val title: String,
+    val episode: String,
+    val streamUrl: String,
+    val posterUrl: String,
+    val isLive: Boolean,
+    val positionMs: Long,
+    val durationMs: Long
 )
 
 /**
@@ -71,7 +84,32 @@ object TvCompanionClient {
                 ip = ip,
                 port = obj.intVal("port", LanCommandReceiver.PORT),
                 volumePercent = obj.intVal("volume_percent", -1),
-                version = obj.str("version")
+                version = obj.str("version"),
+                isDefaultAssistant = try { obj.get("default_assistant")?.takeIf { !it.isJsonNull }?.asBoolean ?: false } catch (_: Exception) { false }
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parsePlaybackHandoffJson(rawJson: String): TvPlaybackHandoff? {
+        return try {
+            val elem = JsonParser.parseString(rawJson.trim())
+            if (!elem.isJsonObject) return null
+            val obj = elem.asJsonObject
+            if (obj.str("status") != "ok") return null
+            val url = obj.str("stream_url")
+            if (url.isBlank()) return null
+            TvPlaybackHandoff(
+                isPlaying = try { obj.get("is_playing")?.takeIf { !it.isJsonNull }?.asBoolean ?: false } catch (_: Exception) { false },
+                slug = obj.str("slug"),
+                title = obj.str("title").ifBlank { "Đang phát trên TV" },
+                episode = obj.str("episode").ifBlank { "TIẾP TỤC XEM" },
+                streamUrl = url,
+                posterUrl = obj.str("poster_url"),
+                isLive = try { obj.get("is_live")?.takeIf { !it.isJsonNull }?.asBoolean ?: false } catch (_: Exception) { false },
+                positionMs = obj.longVal("position_ms", 0L),
+                durationMs = obj.longVal("duration_ms", 0L)
             )
         } catch (_: Exception) {
             null
@@ -207,6 +245,55 @@ object TvCompanionClient {
             }
         }
         sendRawJsonLine(ip, port, obj.toString(), 1200)
+    }
+
+    suspend fun sendHandoffPlay(
+        ip: String,
+        slug: String,
+        title: String,
+        episode: String,
+        streamUrl: String,
+        posterUrl: String? = null,
+        positionMs: Long = 0L,
+        port: Int = LanCommandReceiver.PORT
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (streamUrl.isBlank()) return@withContext false
+        val reply = sendAction(
+            ip = ip,
+            action = "handoff_play",
+            extra = mapOf(
+                "slug" to slug,
+                "title" to title,
+                "episode" to episode,
+                "stream_url" to streamUrl,
+                "poster_url" to posterUrl.orEmpty(),
+                "position_ms" to positionMs.coerceAtLeast(0L)
+            ),
+            port = port
+        )
+        reply?.contains("\"ok\"") == true
+    }
+
+    suspend fun fetchTvPlaybackState(
+        ip: String,
+        port: Int = LanCommandReceiver.PORT
+    ): TvPlaybackHandoff? = withContext(Dispatchers.IO) {
+        val reply = sendAction(ip = ip, action = "playback_state", port = port)
+        reply?.let { parsePlaybackHandoffJson(it) }
+    }
+
+    suspend fun toggleTvPrivateListening(
+        ip: String,
+        enable: Boolean,
+        port: Int = LanCommandReceiver.PORT
+    ): TvPlaybackHandoff? = withContext(Dispatchers.IO) {
+        val reply = sendAction(
+            ip = ip,
+            action = "private_listen_toggle",
+            extra = mapOf("enable" to enable),
+            port = port
+        )
+        reply?.let { parsePlaybackHandoffJson(it) }
     }
 
     private fun sendRawJsonLine(ip: String, port: Int, jsonLine: String, timeoutMs: Int): String? {

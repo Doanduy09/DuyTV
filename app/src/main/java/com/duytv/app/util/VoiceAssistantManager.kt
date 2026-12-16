@@ -109,7 +109,14 @@ class VoiceAssistantManager(
 
             try {
                 if (speechRecognizer == null) {
-                    speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+                    // Ưu tiên chọn RecognitionService nền khác DuyTV (Google/Katniss STT) để tránh tự đệ quy
+                    // khi DuyTV đã thay thế Google Voice làm VoiceInteractionService (ROLE_ASSISTANT) mặc định!
+                    val externalStt = com.duytv.app.service.AssistantRoleHelper.resolveExternalRecognitionComponent(context)
+                    speechRecognizer = (if (externalStt != null) {
+                        SpeechRecognizer.createSpeechRecognizer(context, externalStt)
+                    } else {
+                        SpeechRecognizer.createSpeechRecognizer(context)
+                    }).apply {
                         setRecognitionListener(createListener())
                     }
                 } else {
