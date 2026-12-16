@@ -39,9 +39,9 @@
       "name": "YTS 4K Ultra HD Cinema",
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
-        "https://yts.gg",
-        "https://yts.bz",
-        "https://movies-api.accel.li"
+        "https://yts.lt",
+        "https://movies-api.accel.li",
+        "https://yts.bz"
       ],
       "enabled": true
     },
