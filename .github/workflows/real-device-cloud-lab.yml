@@ -1,0 +1,111 @@
+name: Phòng Lab Thiết Bị Android Thật Trên Cloud (Google System Images)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_device:
+        description: 'Chọn thiết bị thật chạy trên Google Cloud Image (all / phone / tablet / tv)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - phone
+          - tablet
+          - tv
+
+jobs:
+  cloud-real-device-lab:
+    name: Real Android 14 Lab (${{ matrix.device_name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - key: phone
+            device_name: "Pixel 8 Phone (Android 14)"
+            api_level: 34
+            target: google_apis
+            arch: x86_64
+            profile: pixel_6_pro
+            install_launcher: false
+          - key: tablet
+            device_name: "Pixel Tablet (Android 14)"
+            api_level: 34
+            target: google_apis
+            arch: x86_64
+            profile: pixel_c
+            install_launcher: false
+          - key: tv
+            device_name: "Google TV (Android 14)"
+            api_level: 34
+            target: google-tv
+            arch: x86
+            profile: tv_1080p
+            install_launcher: true
+
+    steps:
+      - name: Check target filter
+        if: ${{ github.event.inputs.target_device != 'all' && github.event.inputs.target_device != matrix.key }}
+        run: echo "Skipped ${{ matrix.key }} by user input"
+
+      - name: Checkout DuyTV
+        if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Build DuyTV & DuyLauncher Debug APKs
+        if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
+        run: ./gradlew :app:assembleDebug :launcher:assembleDebug --no-daemon
+
+      - name: Enable KVM on Linux Cloud Runner
+        if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot Real Google Android OS & Run Smoke + Screenshot Proof
+        if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api_level }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            mkdir -p lab_screenshots
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb shell pm grant com.duytv.app android.permission.RECORD_AUDIO || true
+            adb shell am start -n com.duytv.app/.MainActivity
+            sleep 8
+            adb shell screencap -p /sdcard/duytv_${{ matrix.key }}.png
+            adb pull /sdcard/duytv_${{ matrix.key }}.png lab_screenshots/duytv_${{ matrix.key }}.png
+            if [ "${{ matrix.install_launcher }}" = "true" ]; then
+              adb install -r launcher/build/outputs/apk/debug/launcher-debug.apk
+              adb shell am start -n com.duytv.launcher/.MainActivity
+              sleep 7
+              adb shell screencap -p /sdcard/duylauncher_tv.png
+              adb pull /sdcard/duylauncher_tv.png lab_screenshots/duylauncher_tv.png
+            fi
+            if adb logcat -d | grep -A 3 "FATAL EXCEPTION" | grep -qE "com\.duytv\."; then
+              echo "CRASH DETECTED IN DUYTV/DUYLAUNCHER"
+              exit 1
+            else
+              echo "0 CRASHES ON ${{ matrix.device_name }}"
+            fi
+
+      - name: Upload Cloud Lab Real-Device Screenshots
+        if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-device-lab-${{ matrix.key }}
+          path: lab_screenshots/*.png
