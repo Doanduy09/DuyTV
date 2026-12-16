@@ -1,10 +1,15 @@
 package com.duytv.app.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.duytv.app.MainActivity
+import com.duytv.app.VoiceOverlayActivity
 import com.duytv.app.util.LanCommandReceiver
 import com.duytv.app.util.LanMediaServer
 import java.lang.ref.WeakReference
@@ -190,13 +195,54 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var lastKatnissInterceptAt: Long = 0L
+
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         instanceRef = null
         super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Không xử lý nặng trong callback để tiết kiệm tối đa tài nguyên TV
+        // Bắt nút Google Assistant cứng trên remote Casper/Realtek/TCL/Sharp/Xiaomi:
+        // Khi firmware gọi trực tiếp overlay Google Assistant (com.google.android.katniss) vượt qua onKeyEvent,
+        // đóng nhanh overlay đó (nhả micro sau ~240ms) và bật ngay DuyTV Voice AI thay thế mà vẫn giữ Katniss STT!
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg != "com.google.android.katniss") return
+        val cls = event.className?.toString().orEmpty()
+        if (cls.contains("Settings", ignoreCase = true) ||
+            cls.contains("Setup", ignoreCase = true) ||
+            cls.contains("Onboarding", ignoreCase = true)
+        ) return
+        if (VoiceOverlayActivity.isOverlayActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastKatnissInterceptAt < 2500L) return
+        lastKatnissInterceptAt = now
+
+        try {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+        } catch (_: Exception) {}
+
+        mainHandler.postDelayed({
+            if (VoiceOverlayActivity.isOverlayActive) return@postDelayed
+            try {
+                if (MainActivity.isActivityInForeground) {
+                    MainActivity.dispatchVoiceKeyFromOverlay()
+                } else {
+                    val intent = Intent(applicationContext, VoiceOverlayActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_NO_ANIMATION
+                        )
+                    }
+                    applicationContext.startActivity(intent)
+                }
+            } catch (_: Exception) {}
+        }, 240L)
     }
 
     override fun onInterrupt() {}
