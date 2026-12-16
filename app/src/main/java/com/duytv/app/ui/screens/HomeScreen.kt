@@ -451,8 +451,27 @@ fun HomeScreen(
     val config = LocalConfiguration.current
     val screenWidthDp = config.screenWidthDp
     val screenHeightDp = config.screenHeightDp
+    val isInMultiWindow = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+        (context as? android.app.Activity)?.isInMultiWindowMode == true
+    } else false
     val screenConfig = remember(context, screenWidthDp, screenHeightDp, config.orientation) {
         com.duytv.app.util.HardwareOptimizer.detectScreenConfig(context, screenWidthDp, screenHeightDp)
+    }
+    val capabilityProfile = remember(context, screenWidthDp, screenHeightDp, isInMultiWindow) {
+        com.duytv.app.util.HardwareOptimizer.getCapabilityProfile(
+            context = context,
+            screenWidthDp = screenWidthDp,
+            screenHeightDp = screenHeightDp,
+            isInMultiWindow = isInMultiWindow
+        )
+    }
+    val deviceIdentity = remember(context) {
+        com.duytv.app.util.HardwareOptimizer.getDeviceIdentity(context)
+    }
+    var showTvCompanionDialog by remember { mutableStateOf(false) }
+    var showDeviceOnboardingBanner by remember {
+        val prefs = context.getSharedPreferences("duytv_app_prefs", android.content.Context.MODE_PRIVATE)
+        mutableStateOf(!prefs.getBoolean("onboarding_device_v1_seen", false))
     }
     val isCompactScreen = screenWidthDp < 960
     val horizontalPad = screenConfig.horizontalPaddingDp.dp
@@ -534,6 +553,7 @@ fun HomeScreen(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
+            .displayCutoutPadding()
     ) {
         if (!isLowRamSeasonal && seasonalTheme.particleKind != SeasonalThemeHelper.ParticleKind.NONE) {
             val trans = rememberInfiniteTransition(label = "app_seasonal_particles")
@@ -571,12 +591,125 @@ fun HomeScreen(
                 }
             }
         }
-        LazyColumn(
+        val isMobileBottomShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.MOBILE_BOTTOM_BAR
+        val isTabletRailShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.TABLET_NAV_RAIL
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isTabletRailShell) {
+                Column(
+                    modifier = Modifier
+                        .width(74.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xCC0D1322))
+                        .border(1.dp, Color(0x22FFFFFF))
+                        .padding(vertical = 14.dp, horizontal = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    val railItems = listOf(
+                        Triple("Trang\nChủ", "🏠", selectedCategory.id == "all") to { switchCategory(NAV_CATEGORIES.first()) },
+                        Triple("TV &\nBóng", "⚽", selectedCategory.id == "tv-live") to {
+                            NAV_CATEGORIES.firstOrNull { it.id == "tv-live" }?.let { switchCategory(it) }
+                        },
+                        Triple("Tìm\nKiếm", "🔍", false) to { onOpenSearch() },
+                        Triple("Nguồn\nPhim", "⚙", false) to { showSourceSettingsDialog = true },
+                        Triple("TV\nRemote", "📡", showTvCompanionDialog) to { showTvCompanionDialog = true }
+                    )
+                    for ((meta, action) in railItems) {
+                        val (lbl, iconEmoji, active) = meta
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) AccentRed.copy(alpha = 0.85f) else Color.Transparent)
+                                .clickable { action() }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(text = iconEmoji, fontSize = 18.sp)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = lbl,
+                                color = if (active) Color.White else TextDim,
+                                fontSize = 10.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                lineHeight = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+            LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = horizontalPad, vertical = verticalPad),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                contentPadding = PaddingValues(
+                    start = horizontalPad,
+                    end = horizontalPad,
+                    top = verticalPad,
+                    bottom = if (isMobileBottomShell) 78.dp else verticalPad
+                ),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
+                // 0. Thẻ tự nhận dạng thiết bị lần đầu (1-Time Smart Onboarding Banner theo loại máy)
+                if (showDeviceOnboardingBanner) {
+                    item(key = "device_onboarding_v1") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xDD132238))
+                                .border(1.dp, Color(0xFF00E5FF), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "✨ Đã tự nhận dạng: ${deviceIdentity.displayName} (${deviceIdentity.totalRamMb}MB RAM)",
+                                    color = Color(0xFF00E5FF),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${capabilityProfile.autoTuneSummary} • ${deviceIdentity.socName}",
+                                    color = Color(0xFFD1D5DB),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (!isTvDeviceCheck) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF0284C7))
+                                            .clickable { showTvCompanionDialog = true }
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("📡 Điều khiển TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                val dismissInter = remember { MutableInteractionSource() }
+                                val dismissFoc by dismissInter.collectIsFocusedAsState()
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (dismissFoc) AccentRed else Color(0xFF26334D))
+                                        .border(if (dismissFoc) 1.5.dp else 0.dp, Color.White, RoundedCornerShape(8.dp))
+                                        .clickable(interactionSource = dismissInter, indication = null) {
+                                            showDeviceOnboardingBanner = false
+                                            context.getSharedPreferences("duytv_app_prefs", android.content.Context.MODE_PRIVATE)
+                                                .edit().putBoolean("onboarding_device_v1_seen", true).apply()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Đã hiểu ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 1. Top TV Header (Brand, Status, Search, Clock)
                 item {
                     Row(
@@ -1734,6 +1867,53 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(20.dp))
                 }
             }
+        }
+
+        // Thanh điều hướng đáy cho Điện thoại cầm dọc (< 600dp) — tối ưu thao tác 1 tay
+        if (isMobileBottomShell) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xEE0B101D))
+                    .border(1.dp, Color(0x22FFFFFF))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val navTabs = listOf(
+                    Triple("Trang Chủ", "🏠", selectedCategory.id == "all") to { switchCategory(NAV_CATEGORIES.first()) },
+                    Triple("TV & Bóng", "⚽", selectedCategory.id == "tv-live") to {
+                        NAV_CATEGORIES.firstOrNull { it.id == "tv-live" }?.let { switchCategory(it) }
+                    },
+                    Triple("Tìm Kiếm", "🔍", false) to { onOpenSearch() },
+                    Triple("TV Remote", "📡", showTvCompanionDialog) to { showTvCompanionDialog = true }
+                )
+                for ((meta, action) in navTabs) {
+                    val (label, emoji, active) = meta
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) AccentRed.copy(alpha = 0.25f) else Color.Transparent)
+                            .clickable { action() }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(text = emoji, fontSize = 16.sp)
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else TextDim,
+                            fontSize = 10.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showTvCompanionDialog) {
+            TvCompanionRemoteDialog(onDismiss = { showTvCompanionDialog = false })
+        }
 
         if (showSourceSettingsDialog) {
             SourceSettingsDialog(
@@ -3196,6 +3376,226 @@ fun SportsSourceSettingsDialog(
                                     ) {
                                         Text("✕ XÓA", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvCompanionRemoteDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var discovered by remember { mutableStateOf<List<com.duytv.app.util.DiscoveredTvDevice>>(emptyList()) }
+    var selectedTv by remember { mutableStateOf<com.duytv.app.util.DiscoveredTvDevice?>(null) }
+    var isScanning by remember { mutableStateOf(true) }
+    var statusText by remember { mutableStateOf("Đang tự quét các TV & TV Box trong Wi-Fi...") }
+    var commandInput by remember { mutableStateOf("") }
+    var manualIpInput by remember { mutableStateOf("") }
+    var showManualIpRow by remember { mutableStateOf(false) }
+
+    val darkFieldColors = TextFieldDefaults.colors(
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+        focusedContainerColor = Color(0xFF0F172A),
+        unfocusedContainerColor = Color(0xFF0F172A),
+        focusedIndicatorColor = Color(0xFF00E5FF),
+        unfocusedIndicatorColor = Color(0xFF334155),
+        cursorColor = Color(0xFF00E5FF)
+    )
+
+    fun scanNow() {
+        scope.launch {
+            isScanning = true
+            statusText = "Đang quét UDP 8991 & TCP 8990..."
+            val saved = com.duytv.app.util.TvCompanionClient.getRememberedIps(context)
+            val list = com.duytv.app.util.TvCompanionClient.discoverLanTvs(knownIps = saved)
+            list.forEach { com.duytv.app.util.TvCompanionClient.rememberIp(context, it.ip) }
+            discovered = list
+            if (selectedTv == null || list.none { it.ip == selectedTv?.ip }) {
+                selectedTv = list.firstOrNull()
+            }
+            isScanning = false
+            statusText = if (list.isEmpty()) {
+                "Chưa thấy TV đang mở DuyTV. Nhập IP TV hoặc bấm Quét lại."
+            } else {
+                "Đã tự nhận dạng ${list.size} thiết bị TV/Box trong nhà."
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { scanNow() }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF111827), RoundedCornerShape(16.dp))
+                .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(16.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("📡 ĐIỀU KHIỂN ĐA TV / BOX", color = Color(0xFF00E5FF), fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E3A5F))
+                            .clickable { showManualIpRow = !showManualIpRow }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text("+ IP", color = Color(0xFF7DD3FC), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF1E3A5F))
+                            .clickable { scanNow() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(if (isScanning) "Đang quét..." else "🔄 Quét lại", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF374151))
+                            .clickable { onDismiss() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("Đóng", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Text(statusText, color = Color(0xFFA0AAB8), fontSize = 11.sp)
+
+            if (discovered.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(discovered, key = { it.ip }) { tv ->
+                        val isSel = selectedTv?.ip == tv.ip
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) Color(0xFF0284C7) else Color(0xFF1F2937))
+                                .border(1.dp, if (isSel) Color.White else Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+                                .clickable { selectedTv = tv }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(tv.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("${tv.deviceType} • ${tv.ip}", color = Color(0xFFD1D5DB), fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+            if (discovered.isEmpty() || showManualIpRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = manualIpInput,
+                        onValueChange = { manualIpInput = it },
+                        placeholder = { Text("Nhập IP TV (VD: 192.168.1.164)", color = Color(0xFF94A3B8), fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = darkFieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AccentRed)
+                            .clickable {
+                                val ip = manualIpInput.trim()
+                                if (ip.isNotBlank()) {
+                                    com.duytv.app.util.TvCompanionClient.rememberIp(context, ip)
+                                    manualIpInput = ""
+                                    showManualIpRow = false
+                                    scanNow()
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
+                        Text("Kết nối", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            selectedTv?.let { target ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = commandInput,
+                        onValueChange = { commandInput = it },
+                        placeholder = { Text("VD: mở SCTV 9 / nhỏ xuống 25", color = Color(0xFF94A3B8), fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = darkFieldColors,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF059669))
+                            .clickable {
+                                val cmd = commandInput.trim()
+                                if (cmd.isNotBlank()) {
+                                    scope.launch {
+                                        val ok = com.duytv.app.util.TvCompanionClient.sendVoiceCommand(target.ip, cmd, target.port)
+                                        statusText = if (ok) "✅ Đã gửi tới ${target.name}: \"$cmd\"" else "❌ Không gửi được tới ${target.ip}"
+                                        if (ok) commandInput = ""
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text("Gửi", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                val quickCmds = listOf(
+                    "🏠 Home" to "về trang chủ",
+                    "↩ Back" to "quay lại",
+                    "🔉 -10%" to "giảm bớt 10",
+                    "🔇 Mute" to "tắt tiếng",
+                    "🔊 +10%" to "tăng thêm 10",
+                    "⏮ Kênh -" to "kênh trước",
+                    "⏭ Kênh +" to "kênh tiếp",
+                    "🌙 Tắt TV" to "tắt tivi"
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (rowChunk in quickCmds.chunked(4)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for ((btnLabel, voicePhrase) in rowChunk) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF1F2937))
+                                        .clickable {
+                                            scope.launch {
+                                                val ok = com.duytv.app.util.TvCompanionClient.sendVoiceCommand(target.ip, voicePhrase, target.port)
+                                                statusText = if (ok) "✅ ${target.name}: $btnLabel" else "❌ Mất kết nối ${target.ip}"
+                                            }
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(btnLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                             }
                         }

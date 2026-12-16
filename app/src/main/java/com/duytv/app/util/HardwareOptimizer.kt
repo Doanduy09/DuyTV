@@ -578,4 +578,225 @@ object HardwareOptimizer {
         )
     }
     // [/VERIFIED-GOLDEN]
+
+    // [VERIFIED-GOLDEN: universal-android-capability-matrix | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+    enum class UiShellMode {
+        TV_TOP_BAR,
+        MOBILE_BOTTOM_BAR,
+        TABLET_NAV_RAIL
+    }
+
+    enum class InputMode {
+        TV_REMOTE,
+        TOUCH_MOBILE
+    }
+
+    enum class SurfaceMode {
+        SURFACE_VIEW,
+        TEXTURE_VIEW
+    }
+
+    data class CodecInfoSummary(
+        val name: String,
+        val mimeType: String,
+        val isHardware: Boolean,
+        val maxWidth: Int = 1920,
+        val maxHeight: Int = 1080
+    )
+
+    data class HardwareCodecCapabilities(
+        val hasHwHevc: Boolean = false,
+        val hasHwAv1: Boolean = false,
+        val hasHwVp9: Boolean = false,
+        val hasHw4k: Boolean = false
+    )
+
+    data class DeviceCapabilityProfile(
+        val uiShellMode: UiShellMode,
+        val inputMode: InputMode,
+        val surfaceMode: SurfaceMode,
+        val shouldAutoLandscapePlayer: Boolean,
+        val allowPlayerTouchGestures: Boolean,
+        val isMeteredNetwork: Boolean,
+        val maxVideoWidth: Int,
+        val maxVideoHeight: Int,
+        val maxVideoBitrate: Int,
+        val preferredVideoMimeTypes: List<String>,
+        val codecCapabilities: HardwareCodecCapabilities,
+        val autoTuneSummary: String
+    )
+
+    @Volatile
+    private var cachedCodecCaps: HardwareCodecCapabilities? = null
+
+    internal fun computeCodecCapabilities(codecs: List<CodecInfoSummary>): HardwareCodecCapabilities {
+        var hwHevc = false
+        var hwAv1 = false
+        var hwVp9 = false
+        var hw4k = false
+        for (c in codecs) {
+            if (!c.isHardware) continue
+            val m = c.mimeType.lowercase()
+            if (m == "video/hevc") hwHevc = true
+            if (m == "video/av01") hwAv1 = true
+            if (m == "video/x-vnd.on2.vp9") hwVp9 = true
+            if (c.maxWidth >= 3840 || c.maxHeight >= 2160) hw4k = true
+        }
+        return HardwareCodecCapabilities(
+            hasHwHevc = hwHevc,
+            hasHwAv1 = hwAv1,
+            hasHwVp9 = hwVp9,
+            hasHw4k = hw4k
+        )
+    }
+
+    fun probeHardwareCodecs(): HardwareCodecCapabilities {
+        cachedCodecCaps?.let { return it }
+        return synchronized(this) {
+            cachedCodecCaps?.let { return@synchronized it }
+            val summaries = mutableListOf<CodecInfoSummary>()
+            try {
+                val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
+                for (info in list.codecInfos) {
+                    if (info.isEncoder) continue
+                    val n = info.name.lowercase()
+                    val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        info.isHardwareAccelerated && !info.isSoftwareOnly
+                    } else {
+                        !n.startsWith("omx.google.") && !n.startsWith("c2.android.") && !n.contains(".sw.")
+                    }
+                    for (mime in info.supportedTypes) {
+                        if (!mime.startsWith("video/", ignoreCase = true)) continue
+                        var maxW = 1920
+                        var maxH = 1080
+                        try {
+                            val vCaps = info.getCapabilitiesForType(mime)?.videoCapabilities
+                            if (vCaps != null) {
+                                maxW = vCaps.supportedWidths.upper
+                                maxH = vCaps.supportedHeights.upper
+                            }
+                        } catch (_: Exception) {}
+                        summaries.add(CodecInfoSummary(info.name, mime, isHw, maxW, maxH))
+                    }
+                }
+            } catch (_: Exception) {}
+            computeCodecCapabilities(summaries).also { cachedCodecCaps = it }
+        }
+    }
+
+    fun isMeteredNetwork(context: Context): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return false
+            val active = cm.activeNetwork ?: return cm.isActiveNetworkMetered
+            val caps = cm.getNetworkCapabilities(active) ?: return cm.isActiveNetworkMetered
+            val isCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+            isCellular || cm.isActiveNetworkMetered
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    internal fun computeAdaptiveDeviceConfig(
+        isTv: Boolean,
+        screenFormFactor: ScreenFormFactor,
+        screenWidthDp: Int,
+        isInMultiWindow: Boolean,
+        totalRamMb: Long,
+        sdkInt: Int,
+        codecCaps: HardwareCodecCapabilities,
+        isMeteredNetwork: Boolean
+    ): DeviceCapabilityProfile {
+        val uiShellMode = when {
+            isTv -> UiShellMode.TV_TOP_BAR
+            screenWidthDp < 600 -> UiShellMode.MOBILE_BOTTOM_BAR
+            else -> UiShellMode.TABLET_NAV_RAIL
+        }
+        val inputMode = if (isTv) InputMode.TV_REMOTE else InputMode.TOUCH_MOBILE
+
+        val isFoldableScreen = screenFormFactor == ScreenFormFactor.FOLDABLE_UNFOLDED ||
+            screenFormFactor == ScreenFormFactor.FOLDABLE_COVER
+        val surfaceMode = if (!isTv && (isInMultiWindow || isFoldableScreen)) {
+            SurfaceMode.TEXTURE_VIEW
+        } else {
+            SurfaceMode.SURFACE_VIEW
+        }
+
+        val isCompactPhone = !isTv && (
+            screenFormFactor == ScreenFormFactor.PHONE_STANDARD ||
+                screenFormFactor == ScreenFormFactor.PHONE_ULTRAWIDE ||
+                screenFormFactor == ScreenFormFactor.FOLDABLE_COVER
+            )
+        val shouldAutoLandscape = isCompactPhone && !isInMultiWindow
+        val allowTouchGestures = !isTv
+
+        val isUltraLowRam = totalRamMb <= 1800L
+        val isLowRam = totalRamMb <= 2600L
+
+        val (maxW, maxH, maxBitrate) = when {
+            !isTv && isMeteredNetwork -> Triple(1280, 720, 2_500_000)
+            isUltraLowRam && sdkInt <= 27 -> Triple(1280, 720, 5_000_000)
+            isLowRam || !codecCaps.hasHw4k -> Triple(1920, 1080, if (isUltraLowRam) 6_000_000 else 10_000_000)
+            else -> Triple(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE)
+        }
+
+        val preferredMimes = buildList {
+            if (codecCaps.hasHwAv1 && !isLowRam) add("video/av01")
+            if (codecCaps.hasHwHevc && !(isUltraLowRam && sdkInt <= 27)) add("video/hevc")
+            if (codecCaps.hasHwVp9 && !isUltraLowRam) add("video/x-vnd.on2.vp9")
+            add("video/avc")
+        }
+
+        val resLabel = when {
+            maxH <= 720 -> "720p"
+            maxH <= 1080 -> "1080p"
+            else -> "4K"
+        }
+        val modeTag = when {
+            isTv && isUltraLowRam -> "TV/Box Siêu Mượt ($resLabel)"
+            isTv && isLowRam -> "TV/Box Tối Ưu RAM ($resLabel)"
+            isTv -> "TV/Box Hiệu Năng Cao ($resLabel)"
+            isMeteredNetwork -> "Di Động • 4G/5G Tiết Kiệm (720p)"
+            uiShellMode == UiShellMode.TABLET_NAV_RAIL -> "Tablet/Fold Đa Nhiệm"
+            else -> "Điện Thoại • Tự Xoay Ngang"
+        }
+
+        return DeviceCapabilityProfile(
+            uiShellMode = uiShellMode,
+            inputMode = inputMode,
+            surfaceMode = surfaceMode,
+            shouldAutoLandscapePlayer = shouldAutoLandscape,
+            allowPlayerTouchGestures = allowTouchGestures,
+            isMeteredNetwork = isMeteredNetwork,
+            maxVideoWidth = maxW,
+            maxVideoHeight = maxH,
+            maxVideoBitrate = maxBitrate,
+            preferredVideoMimeTypes = preferredMimes,
+            codecCapabilities = codecCaps,
+            autoTuneSummary = modeTag
+        )
+    }
+
+    fun getCapabilityProfile(
+        context: Context,
+        screenWidthDp: Int,
+        screenHeightDp: Int,
+        isInMultiWindow: Boolean = false
+    ): DeviceCapabilityProfile {
+        val hw = getProfile(context)
+        val screenCfg = detectScreenConfig(context, screenWidthDp, screenHeightDp)
+        val codecs = probeHardwareCodecs()
+        val metered = isMeteredNetwork(context)
+        return computeAdaptiveDeviceConfig(
+            isTv = screenCfg.isTv,
+            screenFormFactor = screenCfg.formFactor,
+            screenWidthDp = screenWidthDp,
+            isInMultiWindow = isInMultiWindow,
+            totalRamMb = hw.totalRamMb,
+            sdkInt = Build.VERSION.SDK_INT,
+            codecCaps = codecs,
+            isMeteredNetwork = metered
+        )
+    }
+    // [/VERIFIED-GOLDEN]
 }
