@@ -1,7 +1,7 @@
 {
   "versionCode": 5,
   "versionName": "1.1.2",
-  "sha256": "1F82BE1F5F8CDE39DD032FED7E4E46B8F08F3E3FA0CA022404641AEFEF619192",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.2-build-126/DuyLauncher-Latest.apk",
+  "sha256": "25F77B697A1FCA3F20BDD35235B3846A60B2BEC6917CF7FC10284FFC012811D3",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.3-build-127/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v1.1.2: Tắt hiệu ứng hạt nặng trên TV Box <=2GB RAM (giảm mạnh giật khung hình Mi Box 3/Sharp TV), giữ nguyên 33 logo TV 0ms & nút BACK mượt mà."
 }
