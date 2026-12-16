@@ -41,7 +41,8 @@
       "mirrors": [
         "https://yts.lt",
         "https://movies-api.accel.li",
-        "https://yts.bz"
+        "https://yts.bz",
+        "https://yts.gg"
       ],
       "enabled": true
     },
