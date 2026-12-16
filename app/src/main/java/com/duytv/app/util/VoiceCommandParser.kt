@@ -69,43 +69,52 @@ object VoiceCommandParser {
         "ba" to 3, "hai" to 2, "một" to 1, "mốt" to 1
     )
 
-    private val VIETNAMESE_NUMBERS = mapOf(
-        "mười" to "10", "chín" to "9", "tám" to "8", "bảy" to "7", "bẩy" to "7",
-        "sáu" to "6", "năm" to "5", "bốn" to "4", "tư" to "4", "ba" to "3",
-        "hai" to "2", "một" to "1", "mốt" to "1"
+    // Pre-compiled Regexes (0ms allocation — tránh re-compile hàng chục nghìn Regex trên Main Thread khi duyệt 900+ kênh TV!)
+    private val REGEX_ONE_HUNDRED = Regex("(?<!\\p{L})một\\s+trăm(?!\\p{L})")
+    private val REGEX_TENS_UNIT = Regex("(?<!\\p{L})(hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)\\s+mươi(?:\\s+(một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín))?(?!\\p{L})")
+    private val REGEX_TEENS = Regex("(?<!\\p{L})mười\\s+(một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín)(?!\\p{L})")
+    private val REGEX_SINGLE_NUMBERS = listOf(
+        Regex("(?<!\\p{L})mười(?!\\p{L})") to "10",
+        Regex("(?<!\\p{L})chín(?!\\p{L})") to "9",
+        Regex("(?<!\\p{L})tám(?!\\p{L})") to "8",
+        Regex("(?<!\\p{L})b[ảẩ]y(?!\\p{L})") to "7",
+        Regex("(?<!\\p{L})sáu(?!\\p{L})") to "6",
+        Regex("(?<!\\p{L})năm(?!\\p{L})") to "5",
+        Regex("(?<!\\p{L})(?:bốn|tư)(?!\\p{L})") to "4",
+        Regex("(?<!\\p{L})ba(?!\\p{L})") to "3",
+        Regex("(?<!\\p{L})hai(?!\\p{L})") to "2",
+        Regex("(?<!\\p{L})m[ộố]t(?!\\p{L})") to "1"
     )
+    private val REGEX_ZERO_IN_CONTEXT = Regex("(?<!\\p{L})(âm lượng|loa|tiếng|volume|mức|về|còn|số|tập|phút|giây)\\s+không(?!\\p{L})")
+    private val REGEX_THUYET_MIN = Regex("(?<!\\p{L})thuyết\\s+min(?!\\p{L})")
+    private val REGEX_O_DAI_KENH = Regex("(?<!\\p{L})(em\\s+)?ở\\s+(đài|kênh)(?!\\p{L})")
+    private val REGEX_BAI_CHANNEL = Regex("\\b(mở|bật|xem|chiếu|chuyển|nghe)?\\s*(bài|bài\\s+hát)\\s+(htv|vtv|vtc|thvl|sctv|k\\+|thdt|đồng tháp|vĩnh long|today|btv|kênh)")
+    private val REGEX_HAY_TYPO_MID = Regex("\\b(hải|tải|thử)\\s+(mở|bật|tăng|giảm|tìm|xem|chiếu|phát|chuyển|chạy|vào)\\b")
+    private val REGEX_HAY_TYPO_START = Regex("^\\s*(hải|tải|thử)\\s+")
+    private val REGEX_MERGE_CHANNEL_DIGITS = Regex("(?<!\\p{L})(vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s+(\\d+)")
+    private val REGEX_QUICK_NAMED_CH = Regex("(?:\\b|(?<=\\D))(?:vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s*\\d+\\b")
+    private val REGEX_QUICK_NUM_CH = Regex("\\b(?:kênh|đài|số)\\s*\\d+\\b")
+    private val REGEX_NON_ALNUM = Regex("[^a-z0-9]")
+    private val PATTERN_DIACRITICS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+")
+    private val compactChannelKeyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     // Chuyển số ghép tiếng Việt chuẩn ("mười lăm" -> "15", "hai mươi ba" -> "23", "năm mươi" -> "50", "một trăm" -> "100")
     // Giữ nguyên từ "không" trong câu phủ định ("không xem nữa", "nghe không rõ"), chỉ đổi sang "0" trong ngữ cảnh số!
     private fun convertVietnameseNumbers(input: String): String {
-        var text = input
-        val unitPattern = "(một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín)"
-        val tensPattern = "(hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)"
-
-        // 1. "một trăm" -> "100"
-        text = text.replace(Regex("(?<!\\p{L})một\\s+trăm(?!\\p{L})"), "100")
-
-        // 2. "hai mươi ba" / "hai mươi mốt" / "năm mươi" -> 23 / 21 / 50
-        text = Regex("(?<!\\p{L})$tensPattern\\s+mươi(?:\\s+$unitPattern)?(?!\\p{L})").replace(text) { m ->
+        var text = REGEX_ONE_HUNDRED.replace(input, "100")
+        text = REGEX_TENS_UNIT.replace(text) { m ->
             val tens = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
             val unit = VIETNAMESE_SINGLE_DIGITS[m.groupValues[2]] ?: 0
             (tens * 10 + unit).toString()
         }
-
-        // 3. "mười một" .. "mười chín" / "mười lăm" -> 11..19
-        text = Regex("(?<!\\p{L})mười\\s+$unitPattern(?!\\p{L})").replace(text) { m ->
+        text = REGEX_TEENS.replace(text) { m ->
             val unit = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
             (10 + unit).toString()
         }
-
-        // 4. Số đơn 1..10
-        for ((word, digit) in VIETNAMESE_NUMBERS) {
-            text = text.replace(Regex("(?<!\\p{L})$word(?!\\p{L})"), digit)
+        for ((rx, digit) in REGEX_SINGLE_NUMBERS) {
+            text = rx.replace(text, digit)
         }
-
-        // 5. Chỉ đổi "không" -> "0" khi đi sau từ khóa số/âm lượng (tránh phá "không xem nữa", "nghe không rõ")
-        text = text.replace(Regex("(?<!\\p{L})(âm lượng|loa|tiếng|volume|mức|về|còn|số|tập|phút|giây)\\s+không(?!\\p{L})"), "$1 0")
-        return text
+        return REGEX_ZERO_IN_CONTEXT.replace(text, "$1 0")
     }
 
     private val PHONETIC_ALIASES = listOf(
@@ -319,17 +328,17 @@ object VoiceCommandParser {
         for ((wrong, right) in corrections) {
             text = text.replace(wrong, right)
         }
-        text = text.replace(Regex("(?<!\\p{L})thuyết\\s+min(?!\\p{L})"), "thuyết minh")
+        text = REGEX_THUYET_MIN.replace(text, "thuyết minh")
 
         // Tự động sửa lỗi Google STT nhận nhầm "mở đài" thành "ở đài" hoặc "ở kênh" (dùng ranh giới Unicode tránh hỏng "mở đài" -> "mmở đài")
-        text = text.replace(Regex("(?<!\\p{L})(em\\s+)?ở\\s+(đài|kênh)(?!\\p{L})"), "mở $2")
+        text = REGEX_O_DAI_KENH.replace(text, "mở $2")
 
         // Tự động sửa lỗi Google STT nhận nhầm "đài" thành "bài" khi đi cùng tên kênh truyền hình
-        text = text.replace(Regex("\\b(mở|bật|xem|chiếu|chuyển|nghe)?\\s*(bài|bài\\s+hát)\\s+(htv|vtv|vtc|thvl|sctv|k\\+|thdt|đồng tháp|vĩnh long|today|btv|kênh)"), "mở đài $3")
+        text = REGEX_BAI_CHANNEL.replace(text, "mở đài $3")
 
         // Tự động sửa lỗi Google STT nhận nhầm "hãy" thành "hải" hoặc "tải" trước các động từ
-        text = text.replace(Regex("\\b(hải|tải|thử)\\s+(mở|bật|tăng|giảm|tìm|xem|chiếu|phát|chuyển|chạy|vào)\\b"), "hãy $2")
-        text = text.replace(Regex("^\\s*(hải|tải|thử)\\s+"), "hãy ")
+        text = REGEX_HAY_TYPO_MID.replace(text, "hãy $2")
+        text = REGEX_HAY_TYPO_START.replace(text, "hãy ")
 
         // 2. Thay thế phiên âm đài tiếng Việt (vê tê vê -> vtv, hát tê vê -> htv...)
         for ((phonetic, standard) in PHONETIC_ALIASES) {
@@ -340,7 +349,7 @@ object VoiceCommandParser {
         text = convertVietnameseNumbers(text)
 
         // 4. Gom chữ viết tắt đài với chữ số liền nhau ("htv 9" -> "htv9", "vtv 1" -> "vtv1") — không gom chữ tiếng Việt như "tập 12"
-        text = text.replace(Regex("(?<!\\p{L})(vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s+(\\d+)"), "$1$2")
+        text = REGEX_MERGE_CHANNEL_DIGITS.replace(text, "$1$2")
 
         // 5. Chuẩn hóa tên ứng dụng thông dụng (kể cả lỗi phát âm STT phổ biến trên remote TV)
         text = text.replace("you tube", "youtube")
@@ -374,8 +383,8 @@ object VoiceCommandParser {
         if (isSearchPhrase) return false
 
         // 1. Kênh truyền hình đã có đủ tiền tố + số kênh xác định rõ ràng (vtv1..9, htv7, htv9, thvl1..4, kênh 5...)
-        val hasNumberedChannel = Regex("(?:\\b|(?<=\\D))(?:vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s*\\d+\\b").containsMatchIn(t) ||
-                Regex("\\b(?:kênh|đài|số)\\s*\\d+\\b").containsMatchIn(t)
+        val hasNumberedChannel = REGEX_QUICK_NAMED_CH.containsMatchIn(t) ||
+                REGEX_QUICK_NUM_CH.containsMatchIn(t)
         if (hasNumberedChannel) return true
 
         // 2. Kênh độc lập có tên riêng không cần số (Đồng Tháp, ANTV, QPVN...)
@@ -388,7 +397,7 @@ object VoiceCommandParser {
         // 3. Khẩu lệnh điều khiển phát/hệ thống ngắn dứt khoát
         return t == "dừng" || t == "tạm dừng" || t == "pause" ||
                t == "tiếp tục" || t == "phát tiếp" || t == "play" || t == "phát" ||
-               t == "mở youtube" || t == "bật youtube" || t == "vào youtube" ||
+               t == "youtube" || t == "mở youtube" || t == "bật youtube" || t == "vào youtube" ||
                t == "mở phim lẻ" || t == "mở phim bộ" || t == "mở phim bộ thuyết minh" ||
                t.startsWith("tăng âm") || t.startsWith("tăng loa") || t == "to hơn" || t == "to lên" || t == "lớn hơn" ||
                t.startsWith("giảm âm") || t.startsWith("giảm loa") || t == "nhỏ hơn" || t == "nhỏ lại" || t == "nhỏ xuống" ||
@@ -417,21 +426,26 @@ object VoiceCommandParser {
         if (candidates.isEmpty()) return ""
         if (candidates.size == 1) return candidates[0].trim()
 
+        val uniqueCandidates = candidates.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(5)
+        if (uniqueCandidates.isEmpty()) return ""
+        if (uniqueCandidates.size == 1) return uniqueCandidates[0]
+
         val channels = if (availableChannels.isNotEmpty()) availableChannels else MovieRepository.getVerifiedOfficialChannels()
-        var bestCandidate = candidates[0].trim()
+        var bestCandidate = uniqueCandidates[0]
         var bestScore = -100
 
-        for ((idx, cand) in candidates.withIndex()) {
-            val raw = cand.trim()
-            if (raw.isBlank()) continue
+        for ((idx, raw) in uniqueCandidates.withIndex()) {
             val norm = normalizeQuery(raw)
             val parsed = parse(raw, channels)
             // Ưu tiên nhẹ theo thứ hạng âm học từ Google STT (candidate #0 được +18, giảm dần)
             var score = (18 - idx * 4).coerceAtLeast(0)
 
-            // 0. Chấm điểm toàn diện theo cấu trúc lệnh đã parse thành công
+            // 0. Chấm điểm toàn diện theo cấu trúc lệnh đã parse thành công (không lặp O(N) normalizeQuery trên 900+ kênh!)
             score += when (parsed) {
-                is VoiceCommand.SwitchChannel -> 260
+                is VoiceCommand.SwitchChannel -> 300
                 is VoiceCommand.SetVolumePercent,
                 is VoiceCommand.SwitchEpisode,
                 is VoiceCommand.SeekTo,
@@ -474,16 +488,7 @@ object VoiceCommandParser {
                 score += 80
             }
 
-            // 2. Khớp kênh truyền hình theo tên
-            val matchesChannel = channels.any { ch ->
-                val chNorm = normalizeQuery(ch.name)
-                norm == chNorm || norm.startsWith("mở $chNorm") || norm.startsWith("bật $chNorm") || norm.contains(chNorm)
-            }
-            if (matchesChannel) {
-                score += 60
-            }
-
-            // 3. Chứa động từ hành động điều khiển chuẩn
+            // 2. Chứa động từ hành động điều khiển chuẩn
             val actionVerbs = listOf("mở", "bật", "xem", "tăng", "giảm", "dừng", "phát", "tua", "tập", "kênh", "tìm", "chiếu")
             for (verb in actionVerbs) {
                 if (norm.startsWith("$verb ") || norm.contains(" $verb ")) {
@@ -491,7 +496,7 @@ object VoiceCommandParser {
                 }
             }
 
-            // 4. Trừ điểm nếu bị Google STT nhét từ rác đầu câu
+            // 3. Trừ điểm nếu bị Google STT nhét từ rác đầu câu
             if (raw.lowercase().startsWith("tải ") || raw.lowercase().startsWith("hải ") || raw.lowercase().startsWith("thử ")) {
                 score -= 10
             }
@@ -553,7 +558,14 @@ object VoiceCommandParser {
         }
         val isMovieIntentNotChannel = (core.contains("phim") && !core.contains("phim miền tây") && !core.contains("phim vĩnh long")) && !hasExplicitChannelCue
         val isSleepOrUtilityIntent = core.contains("đi ngủ") || core.contains("chế độ") || core.contains("hẹn giờ") || core.contains("tắt sau")
-        if (availableChannels.isNotEmpty() && !isMovieIntentNotChannel && !isSleepOrUtilityIntent) {
+        val isExplicitNonTvIntent = !hasExplicitChannelCue && (
+            core.contains("youtube") || core.contains("nhạc") || core.contains("karaoke") ||
+            core.contains("netflix") || core.contains("spotify") || core.contains("cài đặt") ||
+            core.contains("âm lượng") || core.contains("tắt tiếng") || core.contains("tăng loa") ||
+            core.contains("giảm loa") || core.contains("tua ") || core.contains("tập ") ||
+            core == "dừng" || core == "tạm dừng" || core == "tiếp tục" || core == "quay lại" || core == "về trang chủ"
+        )
+        if (availableChannels.isNotEmpty() && !isMovieIntentNotChannel && !isSleepOrUtilityIntent && !isExplicitNonTvIntent) {
             val channelMatch = matchTvChannel(core, availableChannels)
             if (channelMatch != null) {
                 return channelMatch
@@ -1262,25 +1274,30 @@ object VoiceCommandParser {
     }
 
     fun fuzzyMatchChannel(query: String, channels: List<TvChannel>): Int {
-        val cleanQuery = removeAccents(query).replace(Regex("[^a-z0-9]"), "")
+        val cleanQuery = REGEX_NON_ALNUM.replace(removeAccents(query), "")
         if (cleanQuery.length < 3) return -1
-        
+        if (compactChannelKeyCache.size > 2500) compactChannelKeyCache.clear()
+
         var bestIdx = -1
         var bestDistance = Int.MAX_VALUE
-        
+        val maxAllowedDist = when {
+            cleanQuery.length <= 4 -> 1
+            cleanQuery.length <= 7 -> 2
+            else -> 3
+        }
+
         for (i in channels.indices) {
-            val cleanCh = MovieRepository.normalizeChannelKey(channels[i].name).replace(Regex("[^a-z0-9]"), "")
+            val name = channels[i].name
+            val cleanCh = compactChannelKeyCache.getOrPut(name) {
+                REGEX_NON_ALNUM.replace(MovieRepository.normalizeChannelKey(name), "")
+            }
             if (cleanCh.isBlank()) continue
             if (cleanCh == cleanQuery) return i
             if (cleanQuery.length >= 3 && cleanCh.contains(cleanQuery)) return i
             if (cleanCh.length >= 4 && cleanQuery.contains(cleanCh)) return i
-            
+            if (kotlin.math.abs(cleanQuery.length - cleanCh.length) > maxAllowedDist) continue
+
             val dist = levenshteinDistance(cleanQuery, cleanCh)
-            val maxAllowedDist = when {
-                cleanQuery.length <= 4 -> 1
-                cleanQuery.length <= 7 -> 2
-                else -> 3
-            }
             if (dist <= maxAllowedDist && dist < bestDistance) {
                 bestDistance = dist
                 bestIdx = i
@@ -1291,7 +1308,7 @@ object VoiceCommandParser {
 
     private fun removeAccents(text: String): String {
         val nfd = Normalizer.normalize(text, Normalizer.Form.NFD)
-        return Pattern.compile("\\p{InCombiningDiacriticalMarks}+").matcher(nfd)
+        return PATTERN_DIACRITICS.matcher(nfd)
             .replaceAll("")
             .replace('đ', 'd').replace('Đ', 'D')
             .lowercase()

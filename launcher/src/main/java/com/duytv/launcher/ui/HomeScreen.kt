@@ -1027,7 +1027,11 @@ fun HomeScreen() {
         )
 
         val isLowRamDevice = remember(context) {
-            (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mi = android.app.ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mi)
+            val totalRamMb = if (mi.totalMem > 0) mi.totalMem / (1024 * 1024) else 2048L
+            am?.isLowRamDevice == true || totalRamMb <= 2400L
         }
         if (!isLowRamDevice && !isNightScreenOff && seasonalTheme.particleKind != LunarCalendar.SeasonalParticleKind.NONE) {
             SeasonalParticleOverlay(kind = seasonalTheme.particleKind)

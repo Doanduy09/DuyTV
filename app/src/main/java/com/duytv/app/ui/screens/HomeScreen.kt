@@ -514,7 +514,7 @@ fun HomeScreen(
         }
     }
     val isLowRamSeasonal = remember(context) {
-        (context.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+        com.duytv.app.util.HardwareOptimizer.getProfile(context).isLowRamDevice
     }
 
     Box(
