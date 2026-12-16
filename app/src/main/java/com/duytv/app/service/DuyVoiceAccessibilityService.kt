@@ -206,13 +206,15 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Bắt nút Google Assistant cứng trên remote Casper/Realtek/TCL/Sharp/Xiaomi:
-        // Khi firmware gọi trực tiếp overlay Google Assistant (com.google.android.katniss) vượt qua onKeyEvent,
-        // đóng nhanh overlay đó (nhả micro sau ~240ms) và bật ngay DuyTV Voice AI thay thế mà vẫn giữ Katniss STT!
+        // Lớp dự phòng bắt Google Assistant trên TV (katniss) & Phone (googlequicksearchbox)
+        // nếu người dùng chưa đặt DuyTV làm ROLE_ASSISTANT mặc định hoặc firmware OEM bỏ qua VIMS.
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg != "com.google.android.katniss") return
         val cls = event.className?.toString().orEmpty()
+        val isGoogleAssistOverlay = pkg == "com.google.android.katniss" ||
+            (pkg == "com.google.android.googlequicksearchbox" &&
+                (cls.contains("Assist", ignoreCase = true) || cls.contains("Voice", ignoreCase = true) || cls.contains("Nga", ignoreCase = true)))
+        if (!isGoogleAssistOverlay) return
         if (cls.contains("Settings", ignoreCase = true) ||
             cls.contains("Setup", ignoreCase = true) ||
             cls.contains("Onboarding", ignoreCase = true)
@@ -220,6 +222,7 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
         if (VoiceOverlayActivity.isOverlayActive) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastKatnissInterceptAt < 2500L) return
+        if (!VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.GOOGLE_OVERLAY_INTERCEPT, now)) return
         lastKatnissInterceptAt = now
 
         try {
@@ -255,7 +258,9 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
 
         if (isVoiceKey) {
             if (event.action == KeyEvent.ACTION_DOWN) {
-                if (event.repeatCount == 0) {
+                if (event.repeatCount == 0 &&
+                    VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.ACCESSIBILITY_KEY)
+                ) {
                     MainActivity.triggerVoiceFromService(applicationContext, event)
                 }
             } else if (event.action == KeyEvent.ACTION_UP) {

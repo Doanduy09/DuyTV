@@ -85,6 +85,12 @@ class MainActivity : ComponentActivity() {
         @Volatile
         var activePlaybackDurationMs: Long = 0L
         @Volatile
+        var activePlaybackSlug: String = ""
+        @Volatile
+        var activePlaybackStreamUrl: String = ""
+        @Volatile
+        var activePlaybackPosterUrl: String? = null
+        @Volatile
         var activeScreenName: String = "home"
 
         fun updatePlaybackSnapshot(
@@ -95,7 +101,10 @@ class MainActivity : ComponentActivity() {
             server: String = "",
             servers: List<String> = emptyList(),
             positionMs: Long = 0L,
-            durationMs: Long = 0L
+            durationMs: Long = 0L,
+            slug: String = activePlaybackSlug,
+            streamUrl: String = activePlaybackStreamUrl,
+            posterUrl: String? = activePlaybackPosterUrl
         ) {
             isVideoActivelyPlaying = playing
             activePlaybackTitle = title
@@ -105,6 +114,9 @@ class MainActivity : ComponentActivity() {
             activePlaybackServers = servers
             activePlaybackPositionMs = positionMs
             activePlaybackDurationMs = durationMs
+            if (slug.isNotBlank()) activePlaybackSlug = slug
+            if (streamUrl.isNotBlank()) activePlaybackStreamUrl = streamUrl
+            if (posterUrl != null) activePlaybackPosterUrl = posterUrl
         }
 
         @Volatile
@@ -149,6 +161,34 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 pendingExternalScreen = target
+            }
+        }
+
+        fun openHandoffPlayer(
+            context: android.content.Context,
+            slug: String,
+            title: String,
+            episodeName: String,
+            streamUrl: String,
+            posterUrl: String? = null,
+            positionMs: Long = 0L
+        ) {
+            val target = AppScreen.Player(
+                slug = slug.ifBlank { "handoff_${System.currentTimeMillis()}" },
+                movieTitle = title.ifBlank { "Đang tiếp tục từ Điện thoại" },
+                episodeName = episodeName.ifBlank { "TIẾP TỤC XEM" },
+                streamUrl = streamUrl,
+                posterUrl = posterUrl,
+                subtitleUrl = null,
+                initialPositionMs = positionMs.coerceAtLeast(0L)
+            )
+            val act = activeInstance?.get()
+            if (act != null && isActivityInForeground) {
+                act.runOnUiThread {
+                    act.navigateToScreen(target)
+                }
+            } else {
+                openScreenFromVoiceOverlay(context, target, null)
             }
         }
 
