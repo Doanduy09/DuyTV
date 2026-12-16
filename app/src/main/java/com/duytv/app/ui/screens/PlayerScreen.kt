@@ -17,6 +17,7 @@ import com.duytv.app.util.GeminiVoiceClient
 import com.duytv.app.util.GeminiVoiceAction
 import com.duytv.app.util.VoiceIntentHelper
 import com.duytv.app.ui.components.VoiceOverlay
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,11 +39,11 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.LoudnessEnhancer
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,11 +79,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -202,7 +206,8 @@ private fun PlayerScreenContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isLive = remember(streamUrl, slug) {
-        slug.startsWith("live_") || streamUrl.contains("/live/") || streamUrl.contains("akamaized.net") || streamUrl.contains("fptplay")
+        slug.startsWith("live_") || slug.startsWith("match-") ||
+            streamUrl.contains("/live/") || streamUrl.contains("akamaized.net") || streamUrl.contains("fptplay")
     }
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -212,6 +217,15 @@ private fun PlayerScreenContent(
     var selectedQualityMode by remember { mutableStateOf("AUTO") }
     var videoResolution by remember { mutableStateOf("1080p FHD") }
     var aspectBadgeText by remember { mutableStateOf<String?>(null) }
+    var aspectBadgeJob by remember { mutableStateOf<Job?>(null) }
+    fun showTransientBadge(text: String, durationMs: Long = 2200L) {
+        aspectBadgeJob?.cancel()
+        aspectBadgeText = text
+        aspectBadgeJob = scope.launch {
+            delay(durationMs)
+            if (aspectBadgeText == text) aspectBadgeText = null
+        }
+    }
     val resolvedInitialPositionMs = remember(slug, episodeName, initialPositionMs, isLive) {
         if (initialPositionMs > 0L) {
             initialPositionMs
@@ -299,13 +313,10 @@ private fun PlayerScreenContent(
             if (resolvedInitialPositionMs > 5000L) {
                 val mins = (resolvedInitialPositionMs / 60000L)
                 val secs = (resolvedInitialPositionMs % 60000L) / 1000L
-                aspectBadgeText = String.format(java.util.Locale.US, "📌 TIẾP TỤC XEM TỪ %02d:%02d", mins, secs)
-                scope.launch {
-                    delay(3500L)
-                    if (aspectBadgeText?.startsWith("📌") == true) {
-                        aspectBadgeText = null
-                    }
-                }
+                showTransientBadge(
+                    String.format(java.util.Locale.US, "📌 TIẾP TỤC XEM TỪ %02d:%02d", mins, secs),
+                    3500L
+                )
             }
             WatchHistoryManager.saveProgress(
                 context = context,
@@ -315,7 +326,7 @@ private fun PlayerScreenContent(
                 streamUrl = currentStreamUrl,
                 posterUrl = currentPosterUrl,
                 positionMs = maxOf(1000L, resolvedInitialPositionMs),
-                durationMs = totalDurationMs,
+                durationMs = if (totalDurationMs > 1000L) totalDurationMs else 0L,
                 forceSave = true
             )
         }
@@ -339,6 +350,8 @@ private fun PlayerScreenContent(
     var errorRetryJob by remember { mutableStateOf<Job?>(null) }
     var failoverSwitchJob by remember { mutableStateOf<Job?>(null) }
     var episodeSwitchJob by remember { mutableStateOf<Job?>(null) }
+    var serverSwitchJob by remember { mutableStateOf<Job?>(null) }
+    var decoderRetryJob by remember { mutableStateOf<Job?>(null) }
 
     fun getActiveLiveUrls(): List<String> {
         if (!isLive) {
@@ -354,7 +367,9 @@ private fun PlayerScreenContent(
         }
         val ch = availableChannels.getOrNull(currentChannelIndex)
         val rawUrls = if (ch != null) {
-            (ch.allStreamUrls() + backupUrls).filter { it.isNotBlank() }.distinct()
+            // Chỉ trộn backupUrls khởi tạo nếu đang ở đúng kênh ban đầu (tránh rò rỉ URL kênh cũ sang kênh mới)
+            val initialBackups = if (currentChannelIndex == initialChIndex) backupUrls else emptyList()
+            (ch.allStreamUrls() + initialBackups).filter { it.isNotBlank() }.distinct()
         } else {
             (listOf(streamUrl) + backupUrls).filter { it.isNotBlank() }.distinct()
         }
@@ -382,11 +397,15 @@ private fun PlayerScreenContent(
     // 5. Nhập phím số 0-9 nhảy kênh trên Remote TV (numberInputBuffer)
     // 6. Ghim kênh yêu thích (isCurrentChannelFav)
     var showChannelRibbon by remember { mutableStateOf(false) }
+    var showEpisodeRibbon by remember { mutableStateOf(false) }
     var isTouchLocked by remember { mutableStateOf(false) }
     var showUnlockPill by remember { mutableStateOf(false) }
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var audioBoostPercent by remember { mutableIntStateOf(AppCacheManager.getPreferredAudioBoost(context)) }
     var loudnessEnhancer by remember { mutableStateOf<LoudnessEnhancer?>(null) }
+    var dynamicsProcessing by remember { mutableStateOf<DynamicsProcessing?>(null) }
+    var isVoiceAudioDucking by remember { mutableStateOf(false) }
+    var liveOffsetMs by remember { mutableLongStateOf(0L) }
     var numberInputBuffer by remember { mutableStateOf("") }
     var numberInputJob by remember { mutableStateOf<Job?>(null) }
     var previousVisitedChannelIndex by remember { mutableIntStateOf(-1) }
@@ -464,9 +483,10 @@ private fun PlayerScreenContent(
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     val currentConfig = LocalConfiguration.current
     val activityRef = context as? Activity
-    val isInMultiWindow = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-        activityRef?.isInMultiWindowMode == true
+    val isInPipMode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        activityRef?.isInPictureInPictureMode == true
     } else false
+    val isInMultiWindow = (activityRef?.isInMultiWindowMode == true) && !isInPipMode
     val screenConfig = remember(context, currentConfig.screenWidthDp, currentConfig.screenHeightDp, currentConfig.orientation) {
         com.duytv.app.util.HardwareOptimizer.detectScreenConfig(context, currentConfig.screenWidthDp, currentConfig.screenHeightDp)
     }
@@ -517,11 +537,9 @@ private fun PlayerScreenContent(
             60 -> 90
             else -> 0
         }
-        aspectBadgeText = if (sleepTimerMinutes > 0) "⏲️ HẸN GIỜ TẮT: $sleepTimerMinutes PHÚT" else "⏲️ HẸN GIỜ TẮT: ĐÃ TẮT"
-        scope.launch {
-            delay(2200)
-            aspectBadgeText = null
-        }
+        showTransientBadge(
+            if (sleepTimerMinutes > 0) "⏲️ HẸN GIỜ TẮT: $sleepTimerMinutes PHÚT" else "⏲️ HẸN GIỜ TẮT: ĐÃ TẮT"
+        )
     }
 
     fun cycleAspectMode() {
@@ -529,16 +547,22 @@ private fun PlayerScreenContent(
         val nextIdx = (currentAspectMode.ordinal + 1) % modes.size
         currentAspectMode = modes[nextIdx]
         AppCacheManager.savePreferredAspectModeName(context, currentAspectMode.name)
-        aspectBadgeText = currentAspectMode.label
-        scope.launch {
-            delay(2200)
-            aspectBadgeText = null
-        }
+        showTransientBadge(currentAspectMode.label)
     }
 
     // Keep screen awake, Low-Latency Wi-Fi Lock (#14) & Immersive Sticky Fullscreen
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
+        val rehideRunnable = Runnable {
+            if (window != null) {
+                try {
+                    val insets = WindowCompat.getInsetsController(window, window.decorView)
+                    insets.hide(WindowInsetsCompat.Type.systemBars())
+                    insets.hide(WindowInsetsCompat.Type.navigationBars())
+                    insets.hide(WindowInsetsCompat.Type.statusBars())
+                } catch (_: Exception) {}
+            }
+        }
         val wifiLock = try {
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
             @Suppress("DEPRECATION")
@@ -584,12 +608,8 @@ private fun PlayerScreenContent(
             @Suppress("DEPRECATION")
             window.decorView.setOnSystemUiVisibilityChangeListener { visibility ->
                 if ((visibility and android.view.View.SYSTEM_UI_FLAG_FULLSCREEN) == 0) {
-                    window.decorView.postDelayed({
-                        val insets = WindowCompat.getInsetsController(window, window.decorView)
-                        insets.hide(WindowInsetsCompat.Type.systemBars())
-                        insets.hide(WindowInsetsCompat.Type.navigationBars())
-                        insets.hide(WindowInsetsCompat.Type.statusBars())
-                    }, 2000)
+                    window.decorView.removeCallbacks(rehideRunnable)
+                    window.decorView.postDelayed(rehideRunnable, 2000)
                 }
             }
         }
@@ -598,12 +618,17 @@ private fun PlayerScreenContent(
                 if (wifiLock?.isHeld == true) wifiLock.release()
             } catch (_: Exception) {}
             if (window != null) {
+                window.decorView.removeCallbacks(rehideRunnable)
                 @Suppress("DEPRECATION")
                 window.decorView.setOnSystemUiVisibilityChangeListener(null)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                try {
+                    val lp = window.attributes
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    window.attributes = lp
+                } catch (_: Exception) {}
                 val insetsController = WindowCompat.getInsetsController(window, window.decorView)
                 insetsController.show(WindowInsetsCompat.Type.systemBars())
-                WindowCompat.setDecorFitsSystemWindows(window, true)
             }
         }
     }
@@ -631,8 +656,8 @@ private fun PlayerScreenContent(
     }
 
     // Auto-hide controls timer (6 seconds)
-    LaunchedEffect(showControls, isPlaying, showQuickActionSheet) {
-        if (showControls && isPlaying && !showQuickActionSheet) {
+    LaunchedEffect(showControls, isPlaying, showQuickActionSheet, showChannelRibbon, showEpisodeRibbon) {
+        if (showControls && isPlaying && !showQuickActionSheet && !showChannelRibbon && !showEpisodeRibbon) {
             delay(6000)
             showControls = false
         }
@@ -652,11 +677,7 @@ private fun PlayerScreenContent(
             val volPct = VoiceIntentHelper.getSystemVolumePercent(context)
             if (isNightWarmMode || isLateNight || (volPct in 1..15)) {
                 activeSubtitleData = subtitleUrl
-                aspectBadgeText = "🌙 ĐÊM MUỘN: TỰ ĐỘNG BẬT PHỤ ĐỀ RÕ NÉT"
-                scope.launch {
-                    delay(3000L)
-                    if (aspectBadgeText?.startsWith("🌙") == true) aspectBadgeText = null
-                }
+                showTransientBadge("🌙 ĐÊM MUỘN: TỰ ĐỘNG BẬT PHỤ ĐỀ RÕ NÉT", 3000L)
             }
         }
     }
@@ -710,6 +731,30 @@ private fun PlayerScreenContent(
     var preWarmedEpisodeUrl by remember(currentEpisodeName) { mutableStateOf<String?>(null) }
     var hasSkippedIntroForEpisode by remember(currentStreamUrl) { mutableStateOf(false) }
     var decoderRetryCount by remember(exoPlayer) { mutableIntStateOf(0) }
+    var wasPlayingBeforeStop by remember(exoPlayer) { mutableStateOf(true) }
+    var currentTracks by remember(exoPlayer) { mutableStateOf(exoPlayer.currentTracks) }
+    val streamAttempts = remember(exoPlayer) { StreamAttempts() }
+    var appliedSubUrl by remember(exoPlayer) { mutableStateOf(subtitleUrl) }
+
+    fun safeDurationMs(player: ExoPlayer): Long =
+        player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+
+    // Tự động gắn phụ đề Việt Nam tải về bất đồng bộ (IMDB/OpenSubtitles) vào luồng đang phát mà không mất vị trí
+    LaunchedEffect(activeSubtitleData, exoPlayer) {
+        val nextSub = activeSubtitleData
+        if (!isLive && !nextSub.isNullOrBlank() && nextSub != appliedSubUrl) {
+            appliedSubUrl = nextSub
+            try {
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val wasPlay = exoPlayer.isPlaying || exoPlayer.playWhenReady
+                val newMedia = buildStreamMediaSource(context, currentStreamUrl, isLive = false, subtitleUrl = nextSub)
+                exoPlayer.setMediaSource(newMedia)
+                exoPlayer.prepare()
+                if (pos > 1000L) exoPlayer.seekTo(pos)
+                exoPlayer.playWhenReady = wasPlay
+            } catch (_: Exception) {}
+        }
+    }
 
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
@@ -728,32 +773,41 @@ private fun PlayerScreenContent(
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> {
-                    if (exoPlayer.playbackState == Player.STATE_IDLE) {
-                        exoPlayer.prepare()
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    if (wasPlayingBeforeStop) {
+                        if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                            exoPlayer.prepare()
+                            if (isLive) exoPlayer.seekToDefaultPosition()
+                        }
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.play()
                     }
-                    exoPlayer.playWhenReady = true
-                    exoPlayer.play()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    val isInPip = (context as? Activity)?.isInPictureInPictureMode == true
+                    val isInPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                        (context as? Activity)?.isInPictureInPictureMode == true
                     if (isInPip) {
                         showControls = false
                     } else {
+                        wasPlayingBeforeStop = exoPlayer.isPlaying || exoPlayer.playWhenReady
                         exoPlayer.pause()
                         exoPlayer.playWhenReady = false
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    val pos = exoPlayer.currentPosition
-                    val dur = maxOf(1L, exoPlayer.duration)
+                    val isInPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                        (context as? Activity)?.isInPictureInPictureMode == true
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = safeDurationMs(exoPlayer)
                     if (!isLive) {
                         WatchHistoryManager.saveProgress(
                             context, slug, currentTitle, currentEpisodeName, currentStreamUrl, currentPosterUrl, pos, dur, forceSave = true
                         )
                     }
-                    exoPlayer.stop()
-                    exoPlayer.playWhenReady = false
+                    if (!isInPip) {
+                        exoPlayer.stop()
+                        exoPlayer.playWhenReady = false
+                    }
                 }
                 else -> {}
             }
@@ -794,7 +848,8 @@ private fun PlayerScreenContent(
             MovieRepository.normalizeEpisodeKey(it.name) == normCurrent
         } ?: grp.serverData.firstOrNull() ?: return
         val savedPos = maxOf(0L, currentPosMs)
-        scope.launch {
+        serverSwitchJob?.cancel()
+        serverSwitchJob = scope.launch {
             val cands = buildList {
                 targetEp.linkM3u8?.let { add(it) }
                 if (targetEp.slug.startsWith("cobe_ep_") || targetEp.slug.startsWith("vsmov_vid_")) add(targetEp.slug)
@@ -802,32 +857,35 @@ private fun PlayerScreenContent(
             }.filter { it.isNotBlank() }.distinct()
             var resolvedUrl = ""
             for (c in cands) {
+                if (!isActive) return@launch
                 val r = repository?.resolveAnyVodCandidate(c)
+                if (!isActive) return@launch
                 if (!r.isNullOrBlank()) {
                     resolvedUrl = r
                     break
                 }
             }
-            if (resolvedUrl.isNotBlank()) {
+            if (isActive && resolvedUrl.isNotBlank()) {
+                streamAttempts.reset()
                 selectedServerIndex = safeIdx
                 availableEpisodes = MovieRepository.mergeAndGroupEpisodes(grp.serverData, availableServerGroups)
                 currentEpisodeName = targetEp.name
                 currentStreamUrl = resolvedUrl
                 activeVodBackupUrls = targetEp.backupStreams
+                val subToUse = activeSubtitleData ?: subtitleUrl
+                appliedSubUrl = subToUse
                 val newMedia = buildStreamMediaSource(
                     context = context,
                     url = resolvedUrl,
                     isLive = false,
-                    subtitleUrl = activeSubtitleData ?: subtitleUrl
+                    subtitleUrl = subToUse
                 )
-                exoPlayer?.stop()
-                exoPlayer?.setMediaSource(newMedia)
-                exoPlayer?.prepare()
-                if (savedPos > 1000L) exoPlayer?.seekTo(savedPos)
-                exoPlayer?.play()
-                aspectBadgeText = "🔄 ${grp.serverName}"
-                delay(2500)
-                if (aspectBadgeText?.startsWith("🔄") == true) aspectBadgeText = null
+                exoPlayer.stop()
+                exoPlayer.setMediaSource(newMedia)
+                exoPlayer.prepare()
+                if (savedPos > 1000L) exoPlayer.seekTo(savedPos)
+                exoPlayer.play()
+                showTransientBadge("🔄 ${grp.serverName}", 2500L)
             }
         }
     }
@@ -908,13 +966,17 @@ private fun PlayerScreenContent(
         while (true) {
             delay(1000)
             if (exoPlayer.isPlaying && pendingSeekPosMs == null) {
-                val livePos = exoPlayer.currentPosition
-                val liveDur = maxOf(1L, exoPlayer.duration)
+                val livePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val liveDur = safeDurationMs(exoPlayer)
                 tickCount++
+                if (isLive) {
+                    val offset = exoPlayer.currentLiveOffset
+                    liveOffsetMs = if (offset != C.TIME_UNSET && offset > 0L) offset else 0L
+                }
                 // Chỉ cập nhật biến State UI khi mở HUD hoặc ở 50s cuối tập phim (giảm 98% Recomposition nền khi xem TV/Phim)
-                if (!isLive && (showControls || (liveDur - livePos) <= 50_000L || tickCount % 10 == 0)) {
+                if (!isLive && (showControls || (liveDur > 0L && (liveDur - livePos) <= 50_000L) || tickCount % 10 == 0)) {
                     currentPosMs = livePos
-                    totalDurationMs = liveDur
+                    if (liveDur > 0L) totalDurationMs = liveDur
                 }
 
                 // #7 Cảm biến phát hiện "Đứng hình ngầm" 6s khi xem IPTV / Bóng đá / Phim VOD
@@ -924,16 +986,20 @@ private fun PlayerScreenContent(
                         frozenTicks++
                         if (frozenTicks >= 6) {
                             frozenTicks = 0
+                            val reqChannelIdx = currentChannelIndex
+                            val reqUrl = currentStreamUrl
                             val allUrls = getActiveLiveUrls()
                             if (allUrls.size > 1) {
-                                val backupCandidates = allUrls.filterNot { it == currentStreamUrl || com.duytv.app.data.DeadLinkManager.isDead(it) }
+                                val backupCandidates = allUrls.filterNot { it == reqUrl || com.duytv.app.data.DeadLinkManager.isDead(it) }
                                 val fastestUrl = if (isLive && backupCandidates.isNotEmpty()) {
                                     com.duytv.app.util.HlsAdBlockEngine.raceFastestHealthyStream(backupCandidates, 1100L)
                                 } else backupCandidates.firstOrNull()
-                                val nextUrl = fastestUrl ?: allUrls.firstOrNull { it != currentStreamUrl }
-                                val nextIdx = if (nextUrl != null) allUrls.indexOf(nextUrl).coerceAtLeast(0) else (currentBackupIndex + 1) % allUrls.size
-                                currentBackupIndex = nextIdx
-                                loadLiveStreamUrl(allUrls[nextIdx])
+                                if (currentChannelIndex == reqChannelIdx && currentStreamUrl == reqUrl) {
+                                    val nextUrl = fastestUrl ?: allUrls.firstOrNull { it != reqUrl }
+                                    val nextIdx = if (nextUrl != null) allUrls.indexOf(nextUrl).coerceAtLeast(0) else (currentBackupIndex + 1) % allUrls.size
+                                    currentBackupIndex = nextIdx
+                                    loadLiveStreamUrl(allUrls[nextIdx])
+                                }
                             }
                         }
                     } else {
@@ -952,7 +1018,7 @@ private fun PlayerScreenContent(
                     val nextEp = availableEpisodes.getOrNull(currentEpisodeIndex + 1)
                     if (nextEp != null) {
                         preWarmedEpisodeUrl = nextEp.linkM3u8 ?: nextEp.linkEmbed ?: "ready"
-                        aspectBadgeText = "⏭️ Sắp chuyển sang: ${nextEp.name}"
+                        showTransientBadge("⏭️ Sắp chuyển sang: ${nextEp.name}", 2500L)
                         scope.launch {
                             var warmUrl = nextEp.linkM3u8?.trim() ?: ""
                             val warmNeedsResolve = warmUrl.isBlank() || warmUrl.startsWith("cobe_ep_") || warmUrl.startsWith("vsmov_vid_")
@@ -977,8 +1043,6 @@ private fun PlayerScreenContent(
                                     com.duytv.app.util.HlsAdBlockEngine.preWarmStreamManifest(warmUrl)
                                 }
                             }
-                            delay(2500)
-                            aspectBadgeText = null
                         }
                     }
                 }
@@ -1004,29 +1068,39 @@ private fun PlayerScreenContent(
         val ep = availableEpisodes[targetIndex]
         val player = exoPlayer ?: return
 
+        val preWarmedForNext = if (targetIndex == currentEpisodeIndex + 1) {
+            preWarmedEpisodeUrl?.takeIf { it.startsWith("http") }
+        } else null
+
         errorRetryJob?.cancel()
         failoverSwitchJob?.cancel()
+        serverSwitchJob?.cancel()
         episodeSwitchJob?.cancel()
         episodeSwitchJob = scope.launch {
-            val rawCandidates = buildList {
-                ep.linkM3u8?.let { add(it) }
-                if (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_")) add(ep.slug)
-                addAll(ep.backupStreams)
-            }.filter { it.isNotBlank() }.distinct()
-            var nextUrl = ""
-            for (cand in rawCandidates) {
-                if (!isActive) return@launch
-                val resolved = if (repository != null) repository.resolveAnyVodCandidate(cand) else cand
-                if (!isActive) return@launch
-                if (!resolved.isNullOrBlank()) {
-                    nextUrl = resolved
-                    break
+            var nextUrl = preWarmedForNext.orEmpty()
+            if (nextUrl.isBlank()) {
+                val rawCandidates = buildList {
+                    ep.linkM3u8?.let { add(it) }
+                    if (ep.slug.startsWith("cobe_ep_") || ep.slug.startsWith("vsmov_vid_")) add(ep.slug)
+                    addAll(ep.backupStreams)
+                }.filter { it.isNotBlank() }.distinct()
+                for (cand in rawCandidates) {
+                    if (!isActive) return@launch
+                    val resolved = if (repository != null) repository.resolveAnyVodCandidate(cand) else cand
+                    if (!isActive) return@launch
+                    if (!resolved.isNullOrBlank()) {
+                        nextUrl = resolved
+                        break
+                    }
                 }
             }
             if (!isActive || nextUrl.isBlank()) return@launch
 
+            streamAttempts.reset()
             activeVodBackupUrls = ep.backupStreams
             preWarmedEpisodeUrl = null
+            activeSubtitleData = null
+            appliedSubUrl = null
             currentEpisodeName = ep.name
             currentStreamUrl = nextUrl
             currentBackupIndex = 0
@@ -1049,8 +1123,7 @@ private fun PlayerScreenContent(
             )
 
             try {
-                val currentSub = activeSubtitleData ?: subtitleUrl
-                val newMediaSource = buildStreamMediaSource(context, nextUrl, isLive = false, subtitleUrl = currentSub)
+                val newMediaSource = buildStreamMediaSource(context, nextUrl, isLive = false, subtitleUrl = null)
                 errorRetryJob?.cancel()
                 player.stop()
                 player.clearMediaItems()
@@ -1061,19 +1134,27 @@ private fun PlayerScreenContent(
             } catch (_: Exception) {}
 
             showControls = false
+            showEpisodeRibbon = false
             channelOsdVisible = false
         }
     }
 
     DisposableEffect(exoPlayer) {
-        val attempts = StreamAttempts()
+        val attempts = streamAttempts
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracks = tracks
+            }
+
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
+                try { loudnessEnhancer?.release() } catch (_: Throwable) {}
+                loudnessEnhancer = null
+                try { dynamicsProcessing?.release() } catch (_: Throwable) {}
+                dynamicsProcessing = null
+                if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
                     try {
-                        loudnessEnhancer?.release()
                         loudnessEnhancer = LoudnessEnhancer(audioSessionId)
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) {}
                 }
             }
 
@@ -1081,15 +1162,19 @@ private fun PlayerScreenContent(
                 isBuffering = (playbackState == Player.STATE_BUFFERING)
                 if (playbackState == Player.STATE_BUFFERING) {
                     if (zeroStallFailoverEnabled && getActiveLiveUrls().size > 1) {
+                        val reqChannelIdx = currentChannelIndex
+                        val reqUrl = currentStreamUrl
                         stallTimerJob?.cancel()
                         stallTimerJob = scope.launch {
                             delay(if (isLive) 3000L else 4500L) // Chờ 3.0s (Live) / 4.5s (Phim) rồi tự động đổi sang Server dự phòng
+                            if (currentChannelIndex != reqChannelIdx || currentStreamUrl != reqUrl) return@launch
                             val allUrls = getActiveLiveUrls()
                             if (allUrls.size > 1) {
-                                val backupCandidates = allUrls.filterNot { it == currentStreamUrl }
+                                val backupCandidates = allUrls.filterNot { it == reqUrl }
                                 val fastestUrl = if (isLive) {
                                     com.duytv.app.util.HlsAdBlockEngine.raceFastestHealthyStream(backupCandidates, 1100L)
                                 } else null
+                                if (currentChannelIndex != reqChannelIdx || currentStreamUrl != reqUrl) return@launch
                                 val nextBackupIdx = if (fastestUrl != null) {
                                     allUrls.indexOf(fastestUrl).takeIf { it >= 0 } ?: ((currentBackupIndex + 1) % allUrls.size)
                                 } else {
@@ -1108,7 +1193,8 @@ private fun PlayerScreenContent(
                     stallTimerJob?.cancel()
                     errorRetryJob?.cancel()
                     errorMessage = null
-                    totalDurationMs = maxOf(1L, exoPlayer.duration)
+                    val dur = safeDurationMs(exoPlayer)
+                    if (dur > 0L) totalDurationMs = dur
                     if (isLive) {
                         AppCacheManager.markStreamSuccess(currentTitle, currentStreamUrl)
                     } else if (autoSkipIntroEnabled && !hasSkippedIntroForEpisode && availableEpisodes.size > 1) {
@@ -1120,11 +1206,30 @@ private fun PlayerScreenContent(
                             channelOsdSub = "⏭️ Đã tự động bỏ qua mở đầu 85s"
                             channelOsdLogo = currentPosterUrl
                             channelOsdVisible = true
-                            scope.launch {
+                            channelOsdJob?.cancel()
+                            channelOsdJob = scope.launch {
                                 delay(2500L)
                                 channelOsdVisible = false
                             }
                         }
+                    }
+                } else if (playbackState == Player.STATE_ENDED && isLive) {
+                    // Luồng Live HLS hết chunk/ngắt đột ngột -> tự tái kết nối có kiểm soát backoff (chống vòng lặp vô hạn)
+                    attempts.failed(currentChannelIndex, currentEpisodeName, currentStreamUrl)
+                    errorRetryJob?.cancel()
+                    errorRetryJob = scope.launch {
+                        val waitMs = attempts.nextDelay() ?: run {
+                            errorMessage = "Luồng trực tiếp tạm gián đoạn. Bấm ĐỔI NGUỒN để thử lại."
+                            return@launch
+                        }
+                        delay(waitMs)
+                        if (exoPlayer.playbackState == Player.STATE_READY) return@launch
+                        attempts.beginRound()
+                        val urls = getActiveLiveUrls()
+                        val nextIdx = if (urls.size > 1) (currentBackupIndex + 1) % urls.size else 0
+                        currentBackupIndex = nextIdx
+                        val nextUrl = urls.getOrNull(nextIdx) ?: currentStreamUrl
+                        loadLiveStreamUrl(nextUrl)
                     }
                 } else if (playbackState == Player.STATE_ENDED && !isLive) {
                     val normEp = MovieRepository.normalizeEpisodeKey(currentEpisodeName)
@@ -1161,26 +1266,6 @@ private fun PlayerScreenContent(
                     width >= 1280 || height >= 720 -> "720p HD"
                     else -> if (width > 0) "${width}x${height}" else "Auto HD"
                 }
-                // Đồng bộ tần số quét Seamless (Android 11+ / API 30+) khớp 24fps/50fps/60fps giảm giật khung mà không chớp đen
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    val fps = exoPlayer.videoFormat?.frameRate ?: 0f
-                    if (fps in 23.5f..120f) {
-                        try {
-                            val surface = (playerViewRef?.videoSurfaceView as? android.view.SurfaceView)?.holder?.surface
-                            if (surface != null && surface.isValid) {
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                                    surface.setFrameRate(
-                                        fps,
-                                        android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                                        android.view.Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
-                                    )
-                                } else {
-                                    surface.setFrameRate(fps, android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -1200,7 +1285,8 @@ private fun PlayerScreenContent(
                         errorMessage = null
                         val savedPos = maxOf(0L, exoPlayer.currentPosition)
                         val shouldStepDownQuality = decoderRetryCount == 2
-                        scope.launch {
+                        decoderRetryJob?.cancel()
+                        decoderRetryJob = scope.launch {
                             try {
                                 if (shouldStepDownQuality) {
                                     val isLowRam = com.duytv.app.util.HardwareOptimizer.getProfile(context).isLowRamDevice
@@ -1208,6 +1294,7 @@ private fun PlayerScreenContent(
                                     val maxH = if (isLowRam) 720 else 1080
                                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                                         .buildUpon()
+                                        .clearVideoSizeConstraints()
                                         .setForceHighestSupportedBitrate(false)
                                         .setMaxVideoSize(maxW, maxH)
                                         .build()
@@ -1310,12 +1397,18 @@ private fun PlayerScreenContent(
         onDispose {
             episodeSwitchJob?.cancel()
             failoverSwitchJob?.cancel()
+            serverSwitchJob?.cancel()
+            decoderRetryJob?.cancel()
             stallTimerJob?.cancel()
             errorRetryJob?.cancel()
+            aspectBadgeJob?.cancel()
+            numberInputJob?.cancel()
+            channelOsdJob?.cancel()
+            seekJob?.cancel()
             MainActivity.notifyPlaybackState(false)
             if (!isLive) {
-                val pos = exoPlayer.currentPosition
-                val dur = maxOf(1L, exoPlayer.duration)
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = safeDurationMs(exoPlayer)
                 WatchHistoryManager.saveProgress(
                     context, slug, currentTitle, currentEpisodeName, currentStreamUrl, currentPosterUrl, pos, dur, forceSave = true
                 )
@@ -1324,9 +1417,11 @@ private fun PlayerScreenContent(
                     WatchHistoryManager.syncWithLanHub(appCtx)
                 }
             }
-            try {
-                loudnessEnhancer?.release()
-            } catch (_: Exception) {}
+            try { loudnessEnhancer?.release() } catch (_: Throwable) {}
+            loudnessEnhancer = null
+            try { dynamicsProcessing?.release() } catch (_: Throwable) {}
+            dynamicsProcessing = null
+            try { playerViewRef?.player = null } catch (_: Exception) {}
             exoPlayer.removeListener(listener)
             exoPlayer.stop()
             exoPlayer.release()
@@ -1339,28 +1434,11 @@ private fun PlayerScreenContent(
             150 -> 200
             else -> 100
         }
+        isDrcVoiceEnabled = false
+        AppCacheManager.savePreferredDrcVoice(context, false)
         audioBoostPercent = nextBoost
         AppCacheManager.savePreferredAudioBoost(context, nextBoost)
-        try {
-            val sessionId = exoPlayer.audioSessionId
-            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
-                if (loudnessEnhancer == null) {
-                    loudnessEnhancer = LoudnessEnhancer(sessionId)
-                }
-                val gainmB = when (nextBoost) {
-                    150 -> 800  // +8 dB
-                    200 -> 1500 // +15 dB
-                    else -> 0
-                }
-                loudnessEnhancer?.setTargetGain(gainmB)
-                loudnessEnhancer?.enabled = (gainmB > 0)
-            }
-        } catch (_: Exception) {}
-        aspectBadgeText = "🔊 KHUẾCH ĐẠI ÂM LƯỢNG: $nextBoost%"
-        scope.launch {
-            delay(2000)
-            aspectBadgeText = null
-        }
+        showTransientBadge("🔊 KHUẾCH ĐẠI ÂM LƯỢNG: $nextBoost%", 2000L)
     }
 
     // Áp dụng tốc độ phát đã nhớ cho VOD và khóa cứng 1.0x cho Live TV tránh cạn buffer
@@ -1371,26 +1449,97 @@ private fun PlayerScreenContent(
         } catch (_: Exception) {}
     }
 
-    // DRC Voice & Audio Gain (Debounce 250ms chống xung đột driver ALSA khi chuyển kênh liên thanh)
-    LaunchedEffect(isDrcVoiceEnabled, audioBoostPercent, loudnessEnhancer) {
-        val le = loudnessEnhancer ?: return@LaunchedEffect
+    // True Hardware Night Mode DRC (DynamicsProcessing API 28+ nén tiếng nổ + nâng lời thoại, fallback +4dB êm tai)
+    LaunchedEffect(isDrcVoiceEnabled, audioBoostPercent, loudnessEnhancer, exoPlayer) {
         delay(250L)
-        try {
-            if (isDrcVoiceEnabled) {
-                le.setTargetGain(1200)
-                le.enabled = true
-            } else if (audioBoostPercent > 100) {
-                val gainMilliBels = when (audioBoostPercent) {
-                    150 -> 800
-                    200 -> 1500
-                    else -> 0
+        val sessionId = exoPlayer.audioSessionId
+        val audioMime = exoPlayer.audioFormat?.sampleMimeType?.lowercase().orEmpty()
+        val isCompressedPassthrough = audioMime.contains("ac3") || audioMime.contains("eac3") ||
+            audioMime.contains("dts") || audioMime.contains("truehd") || audioMime.contains("mlp") || audioMime.contains("mat")
+
+        if (isDrcVoiceEnabled) {
+            var appliedRealDrc = false
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0 && !isCompressedPassthrough
+            ) {
+                try {
+                    dynamicsProcessing?.release()
+                    dynamicsProcessing = null
+                    val cfg = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        1,
+                        true, 3,   // 3-band pre-EQ nâng dải giọng nói 1kHz-3.2kHz
+                        true, 1,   // 1-band MBC nén tiếng nổ lớn (threshold -22dB, ratio 4.5:1)
+                        false, 0,
+                        true       // Limiter trần -1.5dB chống giật mình ban đêm
+                    ).build()
+                    val dp = DynamicsProcessing(0, sessionId, cfg).apply {
+                        val preEq = getPreEqByChannelIndex(0)
+                        preEq.isEnabled = true
+                        preEq.getBand(0).apply { isEnabled = true; cutoffFrequency = 300f; gain = -2.0f }
+                        preEq.getBand(1).apply { isEnabled = true; cutoffFrequency = 3200f; gain = 4.0f }
+                        preEq.getBand(2).apply { isEnabled = true; cutoffFrequency = 16000f; gain = -1.5f }
+                        setPreEqAllChannelsTo(preEq)
+
+                        val mbc = getMbcByChannelIndex(0)
+                        mbc.isEnabled = true
+                        mbc.getBand(0).apply {
+                            isEnabled = true
+                            cutoffFrequency = 20000f
+                            attackTime = 8f
+                            releaseTime = 160f
+                            ratio = 4.5f
+                            threshold = -22f
+                            kneeWidth = 6f
+                            noiseGateThreshold = -70f
+                            expanderRatio = 1.0f
+                            preGain = 4.0f
+                            postGain = 2.0f
+                        }
+                        setMbcAllChannelsTo(mbc)
+
+                        val limiter = getLimiterByChannelIndex(0).apply {
+                            isEnabled = true
+                            attackTime = 2f
+                            releaseTime = 80f
+                            ratio = 10f
+                            threshold = -1.5f
+                            postGain = 0f
+                        }
+                        setLimiterAllChannelsTo(limiter)
+                        enabled = true
+                    }
+                    dynamicsProcessing = dp
+                    try { loudnessEnhancer?.enabled = false } catch (_: Throwable) {}
+                    appliedRealDrc = true
+                } catch (_: Throwable) {
+                    try { dynamicsProcessing?.release() } catch (_: Throwable) {}
+                    dynamicsProcessing = null
                 }
-                le.setTargetGain(gainMilliBels)
-                le.enabled = (gainMilliBels > 0)
-            } else {
-                le.enabled = false
             }
-        } catch (_: Exception) {}
+            if (!appliedRealDrc) {
+                try {
+                    loudnessEnhancer?.setTargetGain(400) // Fallback êm dịu +4dB thay vì +12dB gây chói
+                    loudnessEnhancer?.enabled = true
+                } catch (_: Throwable) {}
+            }
+        } else {
+            try { dynamicsProcessing?.enabled = false } catch (_: Throwable) {}
+            try { dynamicsProcessing?.release() } catch (_: Throwable) {}
+            dynamicsProcessing = null
+            try {
+                val le = loudnessEnhancer
+                if (le != null) {
+                    val gainMilliBels = when (audioBoostPercent) {
+                        150 -> 800
+                        200 -> 1500
+                        else -> 0
+                    }
+                    le.setTargetGain(gainMilliBels)
+                    le.enabled = (gainMilliBels > 0)
+                }
+            } catch (_: Throwable) {}
+        }
     }
 
     // Hạ độ sáng tấm nền phần cứng (Hardware Backlight Dimming) khi bật chế độ Tắt màn hình chỉ nghe tiếng
@@ -1432,14 +1581,19 @@ private fun PlayerScreenContent(
         }
     }
 
-    // Smooth Fade-out Sleep Timer Volume Control
-    LaunchedEffect(sleepTimerMinutes, exoPlayer) {
-        if (sleepTimerMinutes == 2) {
-            exoPlayer.volume = 0.6f
-        } else if (sleepTimerMinutes == 1) {
-            exoPlayer.volume = 0.3f
-        } else if (sleepTimerMinutes == 0) {
-            exoPlayer.volume = 1.0f
+    // Khôi phục độ sáng về mặc định hệ thống khi tắt hẹn giờ ngủ
+    LaunchedEffect(sleepTimerMinutes) {
+        if (sleepTimerMinutes == 0 && !isScreenOffAudioMode) {
+            try {
+                val window = (context as? Activity)?.window
+                if (window != null) {
+                    val lp = window.attributes
+                    if (lp.screenBrightness in 0f..0.4f) {
+                        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        window.attributes = lp
+                    }
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -1447,49 +1601,46 @@ private fun PlayerScreenContent(
         if (!isLive) return
         val nowFav = AppCacheManager.toggleFavoriteChannel(context, currentTitle)
         isCurrentChannelFav = nowFav
-        aspectBadgeText = if (nowFav) "⭐ ĐÃ GHIM '$currentTitle' VÀO YÊU THÍCH" else "Đã bỏ ghim '$currentTitle'"
-        scope.launch {
-            delay(2200)
-            aspectBadgeText = null
-        }
+        showTransientBadge(if (nowFav) "⭐ ĐÃ GHIM '$currentTitle' VÀO YÊU THÍCH" else "Đã bỏ ghim '$currentTitle'")
     }
 
     fun applyQualitySetting(mode: String) {
         selectedQualityMode = mode
+        val base = exoPlayer.trackSelectionParameters.buildUpon()
+            .clearVideoSizeConstraints()
+            .setMaxVideoBitrate(Int.MAX_VALUE)
         exoPlayer.trackSelectionParameters = when (mode) {
-            "12K" -> exoPlayer.trackSelectionParameters.buildUpon()
+            "12K" -> base
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                .setMaxVideoBitrate(Int.MAX_VALUE)
                 .setMinVideoSize(7680, 4320)
                 .setForceHighestSupportedBitrate(true)
                 .build()
-            "8K" -> exoPlayer.trackSelectionParameters.buildUpon()
+            "8K" -> base
                 .setMaxVideoSize(7680, 4320)
                 .setMinVideoSize(3840, 2160)
                 .setForceHighestSupportedBitrate(true)
                 .build()
-            "4K" -> exoPlayer.trackSelectionParameters.buildUpon()
+            "4K" -> base
                 .setMaxVideoSize(3840, 2160)
                 .setMinVideoSize(2560, 1440)
                 .setForceHighestSupportedBitrate(true)
                 .build()
-            "2K" -> exoPlayer.trackSelectionParameters.buildUpon()
+            "2K" -> base
                 .setMaxVideoSize(2560, 1440)
                 .setMinVideoSize(1920, 1080)
                 .setForceHighestSupportedBitrate(true)
                 .build()
-            "1080P" -> exoPlayer.trackSelectionParameters.buildUpon()
+            "1080P" -> base
                 .setMaxVideoSize(1920, 1080)
                 .setMinVideoSize(1280, 720)
                 .setForceHighestSupportedBitrate(true)
                 .build()
-            "720P" -> exoPlayer.trackSelectionParameters.buildUpon()
+            "720P" -> base
                 .setMaxVideoSize(1280, 720)
+                .setForceHighestSupportedBitrate(false)
                 .build()
-            else -> exoPlayer.trackSelectionParameters.buildUpon()
-                .clearVideoSizeConstraints()
+            else -> base
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                .setMaxVideoBitrate(Int.MAX_VALUE)
                 .setMaxAudioBitrate(Int.MAX_VALUE)
                 .setForceHighestSupportedBitrate(true)
                 .build()
@@ -1505,12 +1656,13 @@ private fun PlayerScreenContent(
             else -> 1.0f
         }
         playbackSpeed = nextSpeed
+        AppCacheManager.savePreferredPlaybackSpeed(context, nextSpeed)
         exoPlayer.setPlaybackSpeed(nextSpeed)
         showControls = true
     }
 
     fun triggerSeek(deltaSeconds: Int) {
-        if (isLive) return
+        if (isLive || totalDurationMs <= 1000L) return
         val deltaMs = deltaSeconds * 1000L
         val basePos = pendingSeekPosMs ?: exoPlayer.currentPosition
         val newTarget = (basePos + deltaMs).coerceIn(0L, maxOf(0L, totalDurationMs - 1000L))
@@ -1581,6 +1733,9 @@ private fun PlayerScreenContent(
     fun switchToChannel(targetIndex: Int) {
         val channels = availableChannels
         if (channels.isEmpty()) return
+        numberInputJob?.cancel()
+        numberInputBuffer = ""
+        streamAttempts.reset()
         val safeIndex = (targetIndex % channels.size + channels.size) % channels.size
         if (currentChannelIndex >= 0 && currentChannelIndex != safeIndex) {
             previousVisitedChannelIndex = currentChannelIndex
@@ -1588,6 +1743,7 @@ private fun PlayerScreenContent(
         currentChannelIndex = safeIndex
         currentBackupIndex = 0
         errorMessage = null
+        liveOffsetMs = 0L
         val ch = channels[safeIndex]
         currentTitle = ch.name
         currentPosterUrl = ch.logoUrl
@@ -1639,6 +1795,7 @@ private fun PlayerScreenContent(
     fun switchBackupSource() {
         val allUrls = getActiveLiveUrls()
         if (allUrls.size <= 1) return
+        streamAttempts.reset()
         val nextIdx = (currentBackupIndex + 1) % allUrls.size
         currentBackupIndex = nextIdx
         errorMessage = null
@@ -1663,13 +1820,18 @@ private fun PlayerScreenContent(
     val currentShowQualityMenu by rememberUpdatedState(showQualityMenu)
     val currentShowQuickActionSheet by rememberUpdatedState(showQuickActionSheet)
     val currentShowChannelRibbon by rememberUpdatedState(showChannelRibbon)
+    val currentShowEpisodeRibbon by rememberUpdatedState(showEpisodeRibbon)
     val currentShowControls by rememberUpdatedState(showControls)
     val currentIsTouchLocked by rememberUpdatedState(isTouchLocked)
+    val currentIsScreenOffAudioMode by rememberUpdatedState(isScreenOffAudioMode)
     val currentPendingSeekPosMs by rememberUpdatedState(pendingSeekPosMs)
     val currentIsPlaying by rememberUpdatedState(isPlaying)
     val currentExoPlayer by rememberUpdatedState(exoPlayer)
     val currentAvailableChannels by rememberUpdatedState(availableChannels)
     val currentAvailableEpisodes by rememberUpdatedState(availableEpisodes)
+    val currentEpisodeIdxState by rememberUpdatedState(currentEpisodeIndex)
+    val currentTotalDurationState by rememberUpdatedState(totalDurationMs)
+    val currentPosState by rememberUpdatedState(currentPosMs)
     val currentOnNavigate by rememberUpdatedState(onNavigate)
     val currentOnClose by rememberUpdatedState(onClose)
     val osdPlayPauseFocusRequester = remember { FocusRequester() }
@@ -1687,7 +1849,7 @@ private fun PlayerScreenContent(
                     scope = scope,
                     message = message,
                     ttsPhrase = ttsPhrase,
-                    onAudioDuck = { duck -> player?.volume = if (duck) 0.05f else 1.0f },
+                    onAudioDuck = { duck -> isVoiceAudioDucking = duck },
                     onDone = onDone
                 )
             }
@@ -1754,12 +1916,12 @@ private fun PlayerScreenContent(
                     is VoiceCommand.GlobalMediaControl -> {
                         when (cmd.action) {
                             VoiceCommand.MediaKeyAction.PLAY_PAUSE -> {
-                                if (exoPlayer.isPlaying) {
-                                    exoPlayer.pause()
+                                if (player.isPlaying) {
+                                    player.pause()
                                     isPlaying = false
                                     speakAndReport("Tạm dừng phát", "Dạ, đã tạm dừng")
                                 } else {
-                                    exoPlayer.play()
+                                    player.play()
                                     isPlaying = true
                                     speakAndReport("Tiếp tục phát", "Dạ, đang phát tiếp")
                                 }
@@ -1773,12 +1935,16 @@ private fun PlayerScreenContent(
                                 previousChannel()
                             }
                             VoiceCommand.MediaKeyAction.FAST_FORWARD -> {
-                                exoPlayer.seekTo((exoPlayer.currentPosition + 30_000L).coerceAtLeast(0L))
-                                speakAndReport("Tua nhanh 30 giây", "Dạ, tua nhanh 30 giây")
+                                if (!isLive) {
+                                    player.seekTo((player.currentPosition + 30_000L).coerceAtLeast(0L))
+                                    speakAndReport("Tua nhanh 30 giây", "Dạ, tua nhanh 30 giây")
+                                }
                             }
                             VoiceCommand.MediaKeyAction.REWIND -> {
-                                exoPlayer.seekTo((exoPlayer.currentPosition - 30_000L).coerceAtLeast(0L))
-                                speakAndReport("Tua lùi 30 giây", "Dạ, tua lùi 30 giây")
+                                if (!isLive) {
+                                    player.seekTo((player.currentPosition - 30_000L).coerceAtLeast(0L))
+                                    speakAndReport("Tua lùi 30 giây", "Dạ, tua lùi 30 giây")
+                                }
                             }
                         }
                     }
@@ -1824,8 +1990,7 @@ private fun PlayerScreenContent(
                                         android.os.PowerManager.ON_AFTER_RELEASE,
                                         "DuyTV:ScreenWakeUpAction"
                                     )
-                                    wl?.acquire(3000)
-                                    wl?.release()
+                                    wl?.acquire(3000L)
                                 } catch (_: Exception) {}
                             }
                             VoiceCommand.SystemActionType.POWER -> {
@@ -1868,12 +2033,12 @@ private fun PlayerScreenContent(
                     }
                     VoiceCommand.Pause -> {
                         speakAndReport("Tạm dừng phát", "Dạ, đã tạm dừng")
-                        exoPlayer.pause()
+                        player.pause()
                         isPlaying = false
                     }
                     VoiceCommand.Resume -> {
                         speakAndReport("Tiếp tục phát", "Dạ, tiếp tục phát")
-                        exoPlayer.play()
+                        player.play()
                         isPlaying = true
                     }
                     VoiceCommand.SwitchBackupSource -> {
@@ -1889,8 +2054,9 @@ private fun PlayerScreenContent(
                     }
                     is VoiceCommand.SeekTo -> {
                         if (!isLive) {
-                            val safePos = cmd.positionMs.coerceIn(0L, maxOf(1L, exoPlayer.duration))
-                            exoPlayer.seekTo(safePos)
+                            val dur = safeDurationMs(player)
+                            val safePos = if (dur > 0L) cmd.positionMs.coerceIn(0L, dur) else cmd.positionMs.coerceAtLeast(0L)
+                            player.seekTo(safePos)
                             currentPosMs = safePos
                             speakAndReport("Tua đến: ${cmd.label}", "Dạ, đang tua đến ${cmd.label}")
                         } else {
@@ -1906,18 +2072,24 @@ private fun PlayerScreenContent(
                         }
                     }
                     is VoiceCommand.SetPlaybackSpeed -> {
-                        playbackSpeed = cmd.speed
-                        currentExoPlayer?.setPlaybackSpeed(cmd.speed)
-                        speakAndReport("Tốc độ: ${cmd.label}", "Dạ, đã chuyển tốc độ phát ${cmd.label}")
+                        if (!isLive) {
+                            playbackSpeed = cmd.speed
+                            AppCacheManager.savePreferredPlaybackSpeed(context, cmd.speed)
+                            player.setPlaybackSpeed(cmd.speed)
+                            speakAndReport("Tốc độ: ${cmd.label}", "Dạ, đã chuyển tốc độ phát ${cmd.label}")
+                        } else {
+                            speakAndReport("TV trực tiếp giữ tốc độ 1.0x", "Dạ, truyền hình trực tiếp giữ tốc độ chuẩn ạ")
+                        }
                     }
                     VoiceCommand.ToggleClearDialog -> {
                         isDrcVoiceEnabled = !isDrcVoiceEnabled
-                        val msg = if (isDrcVoiceEnabled) "Lọc thoại rõ tiếng: BẬT (+12dB)" else "Lọc thoại rõ tiếng: TẮT"
-                        speakAndReport(msg, "Dạ, đã ${if (isDrcVoiceEnabled) "bật lọc rõ lời thoại" else "tắt lọc lời thoại"}")
+                        AppCacheManager.savePreferredDrcVoice(context, isDrcVoiceEnabled)
+                        val msg = if (isDrcVoiceEnabled) "Chế độ ban đêm DRC: BẬT" else "Chế độ ban đêm DRC: TẮT"
+                        speakAndReport(msg, "Dạ, đã ${if (isDrcVoiceEnabled) "bật chế độ lọc thoại ban đêm" else "tắt lọc lời thoại"}")
                     }
                     VoiceCommand.ToggleSubtitle -> {
-                        val currentDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
-                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        val currentDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                        player.trackSelectionParameters = player.trackSelectionParameters
                             .buildUpon()
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !currentDisabled)
                             .build()
@@ -1981,12 +2153,9 @@ private fun PlayerScreenContent(
                                 }
                             } catch (_: Exception) {}
                         }
-                        aspectBadgeText = if (cmd.minutes > 0) "🌙 CHẾ ĐỘ ĐI NGỦ: ${cmd.label} (DRC BẬT)" else "⏲️ HẸN GIỜ TẮT: ĐÃ TẮT"
-                        speakAndReport(aspectBadgeText ?: "", if (cmd.minutes > 0) "Dạ, đã bật chế độ ngủ và hẹn giờ tắt sau ${cmd.label}" else "Dạ, đã tắt hẹn giờ")
-                        scope.launch {
-                            delay(2500)
-                            aspectBadgeText = null
-                        }
+                        val sleepBadge = if (cmd.minutes > 0) "🌙 CHẾ ĐỘ ĐI NGỦ: ${cmd.label} (DRC BẬT)" else "⏲️ HẸN GIỜ TẮT: ĐÃ TẮT"
+                        showTransientBadge(sleepBadge, 2500L)
+                        speakAndReport(sleepBadge, if (cmd.minutes > 0) "Dạ, đã bật chế độ ngủ và hẹn giờ tắt sau ${cmd.label}" else "Dạ, đã tắt hẹn giờ")
                     }
                     VoiceCommand.ToggleNightMode -> {
                         val nextMode = !isNightWarmMode
@@ -2028,13 +2197,14 @@ private fun PlayerScreenContent(
                         speakAndReport("Thông số luồng phát", "Dạ, đây là bảng thông số luồng phát")
                     }
                     is VoiceCommand.SwitchEpisode -> {
-                        if (!isLive && availableEpisodes.isNotEmpty()) {
-                            val targetIdx = availableEpisodes.indexOfFirst {
-                                it.name.contains("${cmd.episodeNumber}")
-                            }.takeIf { it >= 0 } ?: (cmd.episodeNumber - 1).coerceIn(availableEpisodes.indices)
-                            
-                            if (targetIdx in availableEpisodes.indices) {
-                                val ep = availableEpisodes[targetIdx]
+                        val eps = currentAvailableEpisodes
+                        if (!isLive && eps.isNotEmpty()) {
+                            val targetIdx = eps.indexOfFirst {
+                                WatchHistoryManager.extractEpisodeOrdinal(it.name) == cmd.episodeNumber
+                            }.takeIf { it >= 0 } ?: (cmd.episodeNumber - 1).takeIf { it in eps.indices } ?: -1
+
+                            if (targetIdx in eps.indices) {
+                                val ep = eps[targetIdx]
                                 speakAndReport("Đang mở: ${ep.name}", "Dạ, đang mở ${ep.name}")
                                 playVodEpisodeAt(targetIdx)
                             } else {
@@ -2262,11 +2432,52 @@ private fun PlayerScreenContent(
         }
     }
 
+    BackHandler {
+        when {
+            voiceManager.state.value !is VoiceState.Idle -> voiceManager.cancel()
+            isScreenOffAudioMode -> {
+                isScreenOffAudioMode = false
+                showControls = true
+            }
+            showQuickActionSheet -> showQuickActionSheet = false
+            showQualityMenu -> showQualityMenu = false
+            showChannelRibbon -> showChannelRibbon = false
+            showEpisodeRibbon -> showEpisodeRibbon = false
+            pendingSeekPosMs != null -> {
+                seekJob?.cancel()
+                pendingSeekPosMs = null
+                seekDeltaText = ""
+            }
+            isTouchLocked -> {
+                isTouchLocked = false
+                showUnlockPill = false
+                showControls = true
+            }
+            showControls -> showControls = false
+            else -> onClose()
+        }
+    }
+
     // Bắt toàn diện 100% phím bấm phần cứng từ Remote Sharp TV ở cấp độ Activity
     DisposableEffect(exoPlayer) {
         MainActivity.onKeyEventListener = listener@{ event ->
             val keyCode = event.keyCode
             val action = event.action
+
+            // Đánh thức khỏi chế độ Tắt màn hình chỉ nghe tiếng bằng phím bất kỳ trên Remote TV (trừ phím âm lượng)
+            if (currentIsScreenOffAudioMode) {
+                if (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                    keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                    keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+                ) {
+                    return@listener false
+                }
+                if (action == KeyEvent.ACTION_DOWN) {
+                    isScreenOffAudioMode = false
+                    showControls = true
+                }
+                return@listener true
+            }
 
             // 🎙️ Phím Micro trên Remote TV (KEYWORDS_VOICE_ASSIST, KEYCODE_ASSIST hoặc KEYCODE_SEARCH):
             val isVoiceKey = keyCode == KeyEvent.KEYCODE_VOICE_ASSIST ||
@@ -2287,6 +2498,7 @@ private fun PlayerScreenContent(
                         // Ẩn tất cả nội dung / OSD để giao diện chuyên nghiệp, sạch sẽ
                         showControls = false
                         showChannelRibbon = false
+                        showEpisodeRibbon = false
                         showQuickActionSheet = false
                         showQualityMenu = false
 
@@ -2317,16 +2529,24 @@ private fun PlayerScreenContent(
             }
 
             if (currentIsTouchLocked) {
+                // Giữ cho phím tăng/giảm âm lượng phần cứng hoạt động bình thường khi đang Khóa Trẻ Em
+                if (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                    keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+                    keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+                ) {
+                    return@listener false
+                }
                 if (action == KeyEvent.ACTION_DOWN && (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_BACK)) {
                     isTouchLocked = false
+                    showUnlockPill = false
                     showControls = true
                 }
                 return@listener true
             }
 
-            // Khi Bảng Tiện Ích, Menu Chất Lượng hoặc Thanh Chọn Kênh đang mở:
+            // Khi Bảng Tiện Ích, Menu Chất Lượng, Thanh Chọn Kênh hoặc Thanh Chọn Tập đang mở:
             // Nhường toàn quyền D-Pad (Lên/Xuống/Trái/Phải/OK) cho Compose Focus để điều khiển TV chọn nút mượt mà!
-            val isModalOrRibbonOpen = currentShowQuickActionSheet || currentShowQualityMenu || currentShowChannelRibbon
+            val isModalOrRibbonOpen = currentShowQuickActionSheet || currentShowQualityMenu || currentShowChannelRibbon || currentShowEpisodeRibbon
             if (isModalOrRibbonOpen) {
                 if (keyCode == KeyEvent.KEYCODE_MENU) {
                     if (action == KeyEvent.ACTION_DOWN) {
@@ -2340,6 +2560,7 @@ private fun PlayerScreenContent(
                             currentShowQuickActionSheet -> showQuickActionSheet = false
                             currentShowQualityMenu -> showQualityMenu = false
                             currentShowChannelRibbon -> showChannelRibbon = false
+                            currentShowEpisodeRibbon -> showEpisodeRibbon = false
                         }
                     }
                     return@listener true
@@ -2387,17 +2608,18 @@ private fun PlayerScreenContent(
                 return@listener true
             }
 
-            val isChannelUpKey = when (keyCode) {
+            // Chuẩn Remote TV quốc tế: CH+ -> kênh tiếp (nextChannel), CH- -> kênh trước (previousChannel)
+            val isChannelNextKey = when (keyCode) {
                 KeyEvent.KEYCODE_CHANNEL_UP -> true
-                KeyEvent.KEYCODE_PAGE_UP -> isLive
-                KeyEvent.KEYCODE_DPAD_UP -> isLive && !currentShowQualityMenu && !currentShowChannelRibbon
+                KeyEvent.KEYCODE_PAGE_DOWN -> isLive
+                KeyEvent.KEYCODE_DPAD_DOWN -> isLive && !currentShowQualityMenu && !currentShowChannelRibbon
                 else -> false
             }
 
-            val isChannelDownKey = when (keyCode) {
+            val isChannelPrevKey = when (keyCode) {
                 KeyEvent.KEYCODE_CHANNEL_DOWN -> true
-                KeyEvent.KEYCODE_PAGE_DOWN -> isLive
-                KeyEvent.KEYCODE_DPAD_DOWN -> isLive && !currentShowQualityMenu && !currentShowChannelRibbon
+                KeyEvent.KEYCODE_PAGE_UP -> isLive
+                KeyEvent.KEYCODE_DPAD_UP -> isLive && !currentShowQualityMenu && !currentShowChannelRibbon
                 else -> false
             }
 
@@ -2434,13 +2656,13 @@ private fun PlayerScreenContent(
             }
 
             when {
-                isLive && isChannelDownKey -> {
+                isLive && isChannelNextKey -> {
                     if (action == KeyEvent.ACTION_DOWN) {
                         nextChannel()
                     }
                     true
                 }
-                isLive && isChannelUpKey -> {
+                isLive && isChannelPrevKey -> {
                     if (action == KeyEvent.ACTION_DOWN) {
                         previousChannel()
                     }
@@ -2460,7 +2682,19 @@ private fun PlayerScreenContent(
                 }
                 isPlayPause -> {
                     if (action == KeyEvent.ACTION_DOWN) {
-                        togglePlayPause()
+                        when (keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                                if (exoPlayer.playbackState == Player.STATE_IDLE) exoPlayer.prepare()
+                                exoPlayer.playWhenReady = true
+                                exoPlayer.play()
+                                showControls = true
+                            }
+                            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                                exoPlayer.pause()
+                                showControls = true
+                            }
+                            else -> togglePlayPause()
+                        }
                     }
                     true
                 }
@@ -2478,14 +2712,26 @@ private fun PlayerScreenContent(
                 }
                 (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) && !currentShowQualityMenu -> {
                     if (action == KeyEvent.ACTION_DOWN) {
-                        if (currentPendingSeekPosMs != null) {
-                            seekJob?.cancel()
-                            exoPlayer.seekTo(currentPendingSeekPosMs!!)
-                            pendingSeekPosMs = null
-                            seekDeltaText = ""
-                            showControls = true
-                        } else {
-                            togglePlayPause()
+                        val pendingPos = currentPendingSeekPosMs
+                        val canSkipToNextEp = !isLive &&
+                            !currentShowControls &&
+                            currentAvailableEpisodes.size > 1 &&
+                            currentEpisodeIdxState >= 0 &&
+                            currentEpisodeIdxState + 1 < currentAvailableEpisodes.size &&
+                            currentTotalDurationState > 120_000L &&
+                            (currentTotalDurationState - currentPosState) in 1000L..20_000L
+                        when {
+                            pendingPos != null -> {
+                                seekJob?.cancel()
+                                exoPlayer.seekTo(pendingPos)
+                                pendingSeekPosMs = null
+                                seekDeltaText = ""
+                                showControls = true
+                            }
+                            canSkipToNextEp -> {
+                                playVodEpisodeAt(currentEpisodeIdxState + 1, isAutoAdvance = false)
+                            }
+                            else -> togglePlayPause()
                         }
                     }
                     true
@@ -2666,7 +2912,7 @@ private fun PlayerScreenContent(
                 }
             }
             .onKeyEvent { event ->
-                if (showQuickActionSheet || showQualityMenu || showChannelRibbon) {
+                if (showQuickActionSheet || showQualityMenu || showChannelRibbon || showEpisodeRibbon) {
                     return@onKeyEvent false
                 }
                 if (showControls && pendingSeekPosMs == null) {
@@ -2736,19 +2982,20 @@ private fun PlayerScreenContent(
                         }
                         KeyEvent.KEYCODE_CHANNEL_UP -> {
                             if (isLive) {
-                                previousChannel()
+                                nextChannel()
                                 return@onKeyEvent true
                             }
                         }
                         KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                             if (isLive) {
-                                nextChannel()
+                                previousChannel()
                                 return@onKeyEvent true
                             }
                         }
                         KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_SEARCH -> {
                             showControls = false
                             showChannelRibbon = false
+                            showEpisodeRibbon = false
                             showQuickActionSheet = false
                             showQualityMenu = false
                             val vs = voiceManager.state.value
@@ -2773,20 +3020,8 @@ private fun PlayerScreenContent(
                             return@onKeyEvent true
                         }
                         KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                            if (voiceManager.state.value !is VoiceState.Idle) {
-                                voiceManager.cancel()
-                                return@onKeyEvent true
-                            }
-                            if (showQuickActionSheet) {
-                                showQuickActionSheet = false
-                                return@onKeyEvent true
-                            }
-                            if (showQualityMenu) {
-                                showQualityMenu = false
-                                return@onKeyEvent true
-                            }
-                            onClose()
-                            return@onKeyEvent true
+                            // Nhường BackHandler xử lý thoát sạch ở ACTION_UP tránh gửi trùng phím về HomeScreen
+                            return@onKeyEvent false
                         }
                     }
                 }
@@ -2798,7 +3033,7 @@ private fun PlayerScreenContent(
                 factory = { ctx ->
                     val pv = if (capabilityProfile.surfaceMode == com.duytv.app.util.HardwareOptimizer.SurfaceMode.TEXTURE_VIEW) {
                         android.view.LayoutInflater.from(ctx)
-                            .inflate(com.duytv.app.R.layout.player_view_texture, null) as PlayerView
+                            .inflate(com.duytv.app.R.layout.player_view_texture, FrameLayout(ctx), false) as PlayerView
                     } else {
                         PlayerView(ctx)
                     }
@@ -3000,7 +3235,63 @@ private fun PlayerScreenContent(
             }
         }
 
-        val activeChannelTotalSources = getActiveLiveUrls().size.coerceAtLeast(1)
+        val activeChannelTotalSources = remember(currentChannelIndex, currentStreamUrl, activeVodBackupUrls, availableEpisodes, isLive) {
+            getActiveLiveUrls().size.coerceAtLeast(1)
+        }
+        val audioTrackOptions = remember(currentTracks) {
+            buildList {
+                currentTracks.groups.forEach { grp ->
+                    if (grp.type == C.TRACK_TYPE_AUDIO) {
+                        for (i in 0 until grp.length) {
+                            if (grp.isTrackSupported(i)) {
+                                val fmt = grp.getTrackFormat(i)
+                                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                                val chStr = if (fmt.channelCount >= 6) "5.1" else if (fmt.channelCount == 2) "2.0" else ""
+                                val lbl = fmt.label?.takeIf { it.isNotBlank() }
+                                    ?: listOfNotNull(lang ?: "Âm thanh ${size + 1}", chStr.takeIf { it.isNotBlank() }).joinToString(" • ")
+                                add(Triple(lbl, grp.isTrackSelected(i), TrackSelectionOverride(grp.mediaTrackGroup, i)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val subtitleTrackOptions = remember(currentTracks) {
+            buildList {
+                currentTracks.groups.forEach { grp ->
+                    if (grp.type == C.TRACK_TYPE_TEXT) {
+                        for (i in 0 until grp.length) {
+                            if (grp.isTrackSupported(i)) {
+                                val fmt = grp.getTrackFormat(i)
+                                val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.uppercase()
+                                val lbl = fmt.label?.takeIf { it.isNotBlank() }
+                                    ?: when (lang) {
+                                        "VI", "VIE" -> "Tiếng Việt"
+                                        "EN", "ENG" -> "English"
+                                        else -> lang ?: "Phụ đề ${size + 1}"
+                                    }
+                                add(Triple(lbl, grp.isTrackSelected(i), TrackSelectionOverride(grp.mediaTrackGroup, i)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val isSubtitleDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        val diagVideoCodec = remember(videoResolution, currentTracks) {
+            val vFmt = exoPlayer.videoFormat
+            val vCodec = vFmt?.sampleMimeType?.substringAfter("/")?.uppercase() ?: "AUTO"
+            val fpsVal = vFmt?.frameRate?.takeIf { it > 1f }?.let { String.format(Locale.US, "%.0ffps", it) } ?: ""
+            val vBitrate = vFmt?.bitrate?.takeIf { it > 0 }?.let { String.format(Locale.US, "%.1f Mbps", it / 1_000_000f) } ?: ""
+            val aFmt = exoPlayer.audioFormat
+            val aCodec = aFmt?.sampleMimeType?.substringAfter("/")?.uppercase() ?: "AAC"
+            val aCh = aFmt?.channelCount?.takeIf { it > 0 }?.let { if (it >= 6) "5.1" else "${it}ch" } ?: ""
+            listOfNotNull(
+                listOf(vCodec, fpsVal, vBitrate).filter { it.isNotBlank() }.joinToString(" "),
+                "Audio: " + listOf(aCodec, aCh).filter { it.isNotBlank() }.joinToString(" ")
+            ).joinToString(" • ")
+        }
+
         // ⚙️ BẢNG ĐIỀU KHIỂN TIỆN ÍCH HỢP NHẤT (UNIFIED QUICK-ACTION SHEET)
         if (showQuickActionSheet) {
             PlayerQuickActionSheet(
@@ -3017,7 +3308,10 @@ private fun PlayerScreenContent(
                     AppCacheManager.savePreferredAmbilight(context, enabled)
                 },
                 currentAspectMode = currentAspectMode,
-                onSelectAspectMode = { currentAspectMode = it },
+                onSelectAspectMode = { mode ->
+                    currentAspectMode = mode
+                    AppCacheManager.savePreferredAspectModeName(context, mode.name)
+                },
                 isNightWarmMode = isNightWarmMode,
                 onSetNightWarmMode = { enabled ->
                     isNightWarmMode = enabled
@@ -3068,6 +3362,36 @@ private fun PlayerScreenContent(
                 currentBackupIndex = currentBackupIndex,
                 onSwitchBackupSource = { switchBackupSource() },
                 videoResolution = videoResolution,
+                streamCodecTelemetry = diagVideoCodec,
+                liveOffsetSec = (liveOffsetMs / 1000L).toInt(),
+                audioTrackLabels = audioTrackOptions.map { it.first to it.second },
+                onSelectAudioTrack = { idx ->
+                    audioTrackOptions.getOrNull(idx)?.third?.let { ov ->
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .setOverrideForType(ov)
+                            .build()
+                        showTransientBadge("🎧 Đã chọn âm thanh: ${audioTrackOptions[idx].first}")
+                    }
+                },
+                subtitleTrackLabels = subtitleTrackOptions.map { it.first to it.second },
+                isSubtitleDisabled = isSubtitleDisabled,
+                onSelectSubtitleTrack = { idx ->
+                    if (idx < 0) {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                        showTransientBadge("💬 Đã tắt phụ đề")
+                    } else {
+                        subtitleTrackOptions.getOrNull(idx)?.third?.let { ov ->
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(ov)
+                                .build()
+                            showTransientBadge("💬 Phụ đề: ${subtitleTrackOptions[idx].first}")
+                        }
+                    }
+                },
                 bufferAheadSec = ((exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L) / 1000L).toInt(),
                 droppedFrames = exoPlayer.videoDecoderCounters?.droppedBufferCount ?: 0,
                 canEnterPip = !com.duytv.app.util.HardwareOptimizer.isTvDevice(context) && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O,
@@ -3332,15 +3656,26 @@ private fun PlayerScreenContent(
                             }
                         }
 
-                        if (!activeSubtitleData.isNullOrBlank()) {
+                        if (!activeSubtitleData.isNullOrBlank() || subtitleTrackOptions.isNotEmpty()) {
+                            val subInter = remember { MutableInteractionSource() }
+                            val isSubFoc by subInter.collectIsFocusedAsState()
                             Box(
                                 modifier = Modifier
-                                    .background(Color(0xFF00E676), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSubFoc) AccentRed else if (!isSubtitleDisabled) Color(0xFF00E676) else Color(0xFF222938))
+                                    .border(1.5.dp, if (isSubFoc) Color.White else if (!isSubtitleDisabled) Color(0xFF00E676) else Color(0x44FFFFFF), RoundedCornerShape(6.dp))
+                                    .clickable(interactionSource = subInter, indication = null) {
+                                        val nextDisabled = !isSubtitleDisabled
+                                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, nextDisabled)
+                                            .build()
+                                        showTransientBadge(if (nextDisabled) "💬 Đã tắt phụ đề" else "💬 Đã bật phụ đề")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
-                                    text = "💬 PHỤ ĐỀ TIẾNG VIỆT",
-                                    color = Color.Black,
+                                    text = if (!isSubtitleDisabled) "💬 PHỤ ĐỀ: BẬT" else "💬 PHỤ ĐỀ: TẮT",
+                                    color = if (!isSubtitleDisabled && !isSubFoc) Color.Black else Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Black
                                 )
@@ -3401,49 +3736,8 @@ private fun PlayerScreenContent(
                     }
                 }
 
-                // Center Play/Pause indicator or Fast Seeking Bubble
-                if (pendingSeekPosMs != null && seekDeltaText.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xE6101622))
-                            .border(1.5.dp, AccentRed, RoundedCornerShape(16.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                seekJob?.cancel()
-                                pendingSeekPosMs?.let { exoPlayer.seekTo(it) }
-                                pendingSeekPosMs = null
-                                seekDeltaText = ""
-                            }
-                            .padding(horizontal = 32.dp, vertical = 20.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = if (seekDeltaText.startsWith("+")) "⏩ $seekDeltaText" else "⏪ $seekDeltaText",
-                                color = Color.White,
-                                fontSize = 32.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Tới: ${formatTime(currentPosMs)} / ${formatTime(totalDurationMs)}",
-                                color = Color(0xFF00E676),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "(Bấm OK để xem ngay)",
-                                color = Color(0xFFA0AAB8),
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-                } else {
+                // Center Play/Pause indicator (Seek preview bubble được hiển thị độc lập ngoài showControls để vuốt ngang luôn thấy)
+                if (pendingSeekPosMs == null || seekDeltaText.isEmpty()) {
                     Box(
                         modifier = Modifier.align(Alignment.Center),
                         contentAlignment = Alignment.Center
@@ -3512,6 +3806,54 @@ private fun PlayerScreenContent(
                                     Text(
                                         text = "${idx + 1}. ${ch.name}",
                                         color = if (isCurrentCh && !isChFoc) Color.Black else Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isLive && showEpisodeRibbon && availableEpisodes.size > 1) {
+                        val epRibbonState = rememberLazyListState(
+                            initialFirstVisibleItemIndex = currentEpisodeIndex.coerceAtLeast(0)
+                        )
+                        LazyRow(
+                            state = epRibbonState,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                        ) {
+                            itemsIndexed(availableEpisodes) { idx, ep ->
+                                val isCurrentEp = idx == currentEpisodeIndex
+                                val epInter = remember { MutableInteractionSource() }
+                                val isEpFoc by epInter.collectIsFocusedAsState()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                isEpFoc -> AccentRed
+                                                isCurrentEp -> Color(0xFF00C853)
+                                                else -> Color(0xE6161C28)
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isEpFoc || isCurrentEp) 2.dp else 1.dp,
+                                            color = if (isEpFoc || isCurrentEp) Color.White else Color(0x33FFFFFF),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable(interactionSource = epInter, indication = null) {
+                                            playVodEpisodeAt(idx, isAutoAdvance = false)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = if (isCurrentEp) "▶ ${ep.name}" else ep.name,
+                                        color = if (isCurrentEp && !isEpFoc) Color.Black else Color.White,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1
@@ -3620,6 +3962,14 @@ private fun PlayerScreenContent(
                                 onClick = { voiceManager.startListening() }
                             )
                         } else {
+                            if (availableEpisodes.size > 1) {
+                                QuickSeekPill(
+                                    text = if (showEpisodeRibbon) "🔽 ẨN TẬP" else "📋 CHỌN TẬP (${if (currentEpisodeIndex >= 0) currentEpisodeIndex + 1 else 1}/${availableEpisodes.size})",
+                                    highlight = showEpisodeRibbon,
+                                    onClick = { showEpisodeRibbon = !showEpisodeRibbon }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             if (availableEpisodes.size > 1 && currentEpisodeIndex > 0) {
                                 QuickSeekPill(
                                     text = "⏮ TẬP TRƯỚC",
@@ -3766,6 +4116,18 @@ private fun PlayerScreenContent(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                            if (liveOffsetMs > 12_000L) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                QuickSeekPill(
+                                    text = "⚡ VỀ TRỰC TIẾP (-${liveOffsetMs / 1000L}s)",
+                                    highlight = true,
+                                    onClick = {
+                                        exoPlayer.seekToDefaultPosition()
+                                        liveOffsetMs = 0L
+                                        showTransientBadge("⚡ ĐÃ NHẢY VỀ MỐC TRỰC TIẾP (LIVE EDGE)")
+                                    }
+                                )
+                            }
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
                                 text = "TRỰC TIẾP TỰ ĐỘNG CHUẨN FHD",
@@ -3801,10 +4163,16 @@ private fun PlayerScreenContent(
                         Slider(
                             value = progress,
                             onValueChange = { newProg ->
-                                val newPos = (newProg * totalDurationMs).toLong()
+                                val newPos = (newProg * totalDurationMs).toLong().coerceIn(0L, totalDurationMs)
+                                pendingSeekPosMs = newPos
                                 currentPosMs = newPos
-                                exoPlayer.seekTo(newPos)
                                 showControls = true
+                            },
+                            onValueChangeFinished = {
+                                pendingSeekPosMs?.let { target ->
+                                    exoPlayer.seekTo(target)
+                                }
+                                pendingSeekPosMs = null
                             },
                             colors = SliderDefaults.colors(
                                 thumbColor = AccentRed,
@@ -3846,19 +4214,69 @@ private fun PlayerScreenContent(
             }
         }
 
+        // ⏩ Bong bóng xem trước khi tua (hiển thị cả khi ẩn HUD để vuốt ngang trên Phone/Tablet thấy ngay mốc thời gian)
+        if (pendingSeekPosMs != null && seekDeltaText.isNotEmpty() && !isScreenOffAudioMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xE6101622))
+                    .border(1.5.dp, AccentRed, RoundedCornerShape(16.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        seekJob?.cancel()
+                        pendingSeekPosMs?.let { exoPlayer.seekTo(it) }
+                        pendingSeekPosMs = null
+                        seekDeltaText = ""
+                    }
+                    .padding(horizontal = 32.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (seekDeltaText.startsWith("+")) "⏩ $seekDeltaText" else "⏪ $seekDeltaText",
+                        color = Color.White,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Tới: ${formatTime(pendingSeekPosMs ?: currentPosMs)} / ${formatTime(totalDurationMs)}",
+                        color = Color(0xFF00E676),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "(Bấm OK để xem ngay)",
+                        color = Color(0xFFA0AAB8),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
         val voiceState by voiceManager.state.collectAsState()
         LaunchedEffect(voiceState) {
             if (voiceState !is VoiceState.Idle) {
                 showControls = false
                 showChannelRibbon = false
+                showEpisodeRibbon = false
                 showQuickActionSheet = false
                 showQualityMenu = false
-                // Giảm nhỏ âm lượng stream TV (Ducking) để micro remote thu âm giọng nói rõ nét 100%, không bị tiếng loa TV làm nhiễu
-                try { exoPlayer.volume = 0.05f } catch (_: Exception) {}
-            } else {
-                // Khôi phục âm lượng đầy đủ khi kết thúc phiên nhận diện
-                try { exoPlayer.volume = 1.0f } catch (_: Exception) {}
             }
+        }
+        // Hợp nhất điều khiển âm lượng (Voice Ducking + Hẹn giờ ngủ Fade-out) tránh ghi đè lẫn nhau
+        LaunchedEffect(voiceState, isVoiceAudioDucking, sleepTimerMinutes, exoPlayer) {
+            val targetVol = when {
+                isVoiceAudioDucking || voiceState !is VoiceState.Idle -> 0.05f
+                sleepTimerMinutes == 1 -> 0.3f
+                sleepTimerMinutes == 2 -> 0.6f
+                else -> 1.0f
+            }
+            try { exoPlayer.volume = targetVol } catch (_: Exception) {}
         }
         VoiceOverlay(
             state = voiceState,
@@ -3902,6 +4320,13 @@ private fun PlayerQuickActionSheet(
     currentBackupIndex: Int,
     onSwitchBackupSource: () -> Unit,
     videoResolution: String,
+    streamCodecTelemetry: String,
+    liveOffsetSec: Int,
+    audioTrackLabels: List<Pair<String, Boolean>>,
+    onSelectAudioTrack: (Int) -> Unit,
+    subtitleTrackLabels: List<Pair<String, Boolean>>,
+    isSubtitleDisabled: Boolean,
+    onSelectSubtitleTrack: (Int) -> Unit,
     bufferAheadSec: Int,
     droppedFrames: Int,
     canEnterPip: Boolean,
@@ -4112,6 +4537,29 @@ private fun PlayerQuickActionSheet(
                         }
 
                         if (!isLive) {
+                            if (subtitleTrackLabels.isNotEmpty()) {
+                                SettingSectionHeader("💬 CHỌN RÃNH PHỤ ĐỀ (SUBTITLE TRACKS)")
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                ) {
+                                    SettingChoicePill(
+                                        title = "🚫 TẮT PHỤ ĐỀ",
+                                        isSelected = isSubtitleDisabled,
+                                        onClick = { onSelectSubtitleTrack(-1) }
+                                    )
+                                    subtitleTrackLabels.forEachIndexed { idx, (lbl, isSel) ->
+                                        SettingChoicePill(
+                                            title = lbl,
+                                            isSelected = (!isSubtitleDisabled && isSel),
+                                            onClick = { onSelectSubtitleTrack(idx) }
+                                        )
+                                    }
+                                }
+                            }
+
                             SettingSectionHeader("💬 CỠ CHỮ PHỤ ĐỀ (CHO TV LỚN / 4K)")
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 listOf(18f to "VỪA (18)", 24f to "LỚN (24)", 30f to "RẤT LỚN (30)").forEach { (sz, lbl) ->
@@ -4126,6 +4574,24 @@ private fun PlayerQuickActionSheet(
                         }
                     }
                     1 -> {
+                        if (audioTrackLabels.size > 1) {
+                            SettingSectionHeader("🎙️ CHỌN RÃNH ÂM THANH TRONG LUỒNG (AUDIO TRACKS)")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                audioTrackLabels.forEachIndexed { idx, (lbl, isSel) ->
+                                    SettingChoicePill(
+                                        title = lbl,
+                                        isSelected = isSel,
+                                        onClick = { onSelectAudioTrack(idx) }
+                                    )
+                                }
+                            }
+                        }
+
                         SettingSectionHeader("🔊 KHUẾCH ĐẠI ÂM LƯỢNG DSP (PHẦN CỨNG)")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             listOf(100 to "100% GỐC", 150 to "150% TO RÕ", 200 to "200% CỰC ĐẠI").forEach { (boost, label) ->
@@ -4138,7 +4604,7 @@ private fun PlayerQuickActionSheet(
                             }
                         }
 
-                        SettingSectionHeader("🌙 CHẾ ĐỘ BAN ĐÊM & LỌC GIỌNG (DRC VOICE CLEAR)")
+                        SettingSectionHeader("🌙 CHẾ ĐỘ BAN ĐÊM DRC (NÉN TIẾNG NỔ · RÕ LỜI THOẠI)")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             SettingChoicePill(
                                 title = "TẮT",
@@ -4147,7 +4613,7 @@ private fun PlayerQuickActionSheet(
                                 onClick = { onSetDrcVoice(false) }
                             )
                             SettingChoicePill(
-                                title = "🌙 LỌC GIỌNG RÕ THOẠI",
+                                title = "🌙 BẬT DRC BAN ĐÊM",
                                 isSelected = isDrcVoiceEnabled,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onSetDrcVoice(true) }
@@ -4280,10 +4746,11 @@ private fun PlayerQuickActionSheet(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "• Bộ đệm (Buffer): ${bufferAheadSec}s • Khung hình rớt: $droppedFrames frames\n" +
+                                text = "• Codec & FPS: $streamCodecTelemetry\n" +
+                                        "• Bộ đệm (Buffer): ${bufferAheadSec}s${if (isLive && liveOffsetSec > 0) " • Độ trễ Live: ${liveOffsetSec}s" else ""} • Khung hình rớt: $droppedFrames frames\n" +
                                         "• Chất lượng khóa: $selectedQualityMode • Tốc độ: ${playbackSpeed}x\n" +
                                         "• Quảng cáo HLS đã chặn: $adsBlockedSessionCount • Server khả dụng: $activeChannelTotalSources\n" +
-                                        "• Khuếch đại âm lượng: $audioBoostPercent% • Lọc thoại DRC: ${if (isDrcVoiceEnabled) "BẬT" else "TẮT"}",
+                                        "• Khuếch đại âm lượng: $audioBoostPercent% • DRC Ban Đêm: ${if (isDrcVoiceEnabled) "BẬT" else "TẮT"}",
                                 color = Color(0xFFA0AAB8),
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp
@@ -4515,9 +4982,10 @@ private fun buildStreamMediaSource(
         )
     }
     if (!subtitleUrl.isNullOrBlank()) {
+        val subPath = subtitleUrl.substringBefore("?").lowercase()
         val subMime = when {
-            subtitleUrl.startsWith("data:application/x-subrip") -> MimeTypes.APPLICATION_SUBRIP
-            subtitleUrl.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            subtitleUrl.startsWith("data:application/x-subrip", ignoreCase = true) -> MimeTypes.APPLICATION_SUBRIP
+            subPath.endsWith(".vtt") -> MimeTypes.TEXT_VTT
             else -> MimeTypes.APPLICATION_SUBRIP
         }
         val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
@@ -4565,15 +5033,22 @@ private fun createConfiguredExoPlayer(
         }
         setParameters(paramsBuilder)
     }
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
     val mediaSource = buildStreamMediaSource(context, streamUrl, isLive, subtitleUrl)
     return ExoPlayer.Builder(context, renderersFactory)
         .setTrackSelector(trackSelector)
         .setLoadControl(loadControl)
+        .setAudioAttributes(audioAttributes, true)
+        .setHandleAudioBecomingNoisy(true)
         .setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
         .build()
         .apply {
             setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
             setMediaSource(mediaSource)
             prepare()
             if (initialPositionMs > 0) {

@@ -20,7 +20,9 @@ data class HomeCacheData(
 
 object AppCacheManager {
     private val gson = Gson()
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    @Volatile
     private var appContext: Context? = null
     @Volatile
     private var isInitialized = false
@@ -72,6 +74,7 @@ object AppCacheManager {
         return favoriteMovies.any { it.slug == slug }
     }
 
+    @Synchronized
     fun toggleFavoriteMovie(context: Context, movie: MovieItemDto): Boolean {
         val current = favoriteMovies.toMutableList()
         val exists = current.any { it.slug == movie.slug }
@@ -85,7 +88,7 @@ object AppCacheManager {
         favoriteMovies = current.take(40)
         try {
             val json = gson.toJson(favoriteMovies)
-            context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            context.applicationContext.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_FAV_MOVIES, json)
                 .apply()
@@ -97,6 +100,7 @@ object AppCacheManager {
         return favoriteChannelNames.contains(channelName.trim().uppercase())
     }
 
+    @Synchronized
     fun toggleFavoriteChannel(context: Context, channelName: String): Boolean {
         val key = channelName.trim().uppercase()
         val updated = favoriteChannelNames.toMutableSet()
@@ -107,10 +111,10 @@ object AppCacheManager {
             updated.add(key)
             true
         }
-        favoriteChannelNames = updated
-        context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+        favoriteChannelNames = updated.toSet()
+        context.applicationContext.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putStringSet(KEY_FAV_NAMES, updated)
+            .putStringSet(KEY_FAV_NAMES, HashSet(updated))
             .apply()
         if (activeChannels.isNotEmpty()) {
             activeChannels = sortChannelsWithFavoritesFirst(activeChannels)
@@ -124,19 +128,28 @@ object AppCacheManager {
         return favs + others
     }
 
+    @Suppress("USELESS_ELVIS")
+    private fun sanitizeMovies(raw: List<MovieItemDto?>?): List<MovieItemDto> {
+        return raw.orEmpty().filterNotNull().filter { m ->
+            !(m.slug as String?).isNullOrBlank() && !(m.name as String?).isNullOrBlank()
+        }
+    }
+
+    @Synchronized
     fun init(context: Context, defaultOfficialChannels: List<TvChannel> = emptyList()) {
         if (isInitialized && activeChannels.isNotEmpty()) return
-        appContext = context.applicationContext
-        DeadLinkManager.init(context)
-        val prefs = appContext!!.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
-        val savedFavs = prefs.getStringSet(KEY_FAV_NAMES, emptySet()) ?: emptySet()
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        DeadLinkManager.init(appCtx)
+        val prefs = appCtx.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+        val savedFavs = prefs.getStringSet(KEY_FAV_NAMES, emptySet())?.toSet().orEmpty()
         favoriteChannelNames = savedFavs
         lastWatchedChannelName = prefs.getString(KEY_LAST_CHANNEL, "") ?: ""
         try {
             val favMoviesJson = prefs.getString(KEY_FAV_MOVIES, null)
             if (!favMoviesJson.isNullOrBlank()) {
                 val type = object : com.google.gson.reflect.TypeToken<List<MovieItemDto>>() {}.type
-                favoriteMovies = gson.fromJson(favMoviesJson, type) ?: emptyList()
+                favoriteMovies = sanitizeMovies(gson.fromJson(favMoviesJson, type))
             }
         } catch (_: Exception) {}
         isInitialized = true
@@ -144,26 +157,41 @@ object AppCacheManager {
             activeChannels = sortChannelsWithFavoritesFirst(defaultOfficialChannels)
         }
 
-        // 1. Nạp L2 Disk Cache vào L1 RAM nếu RAM chưa có (tốn < 15ms)
+        // 1. Nạp L2 Disk Cache vào L1 RAM nếu RAM chưa có (tốn < 15ms, bọc try/catch chống crash cache cũ/hỏng)
         if (cachedHomeData == null) {
-            cachedHomeData = readDiskCache(appContext!!, HOME_CACHE_FILE, HomeCacheData::class.java)
+            cachedHomeData = readDiskCache(appCtx, HOME_CACHE_FILE, HomeCacheData::class.java)
         }
         if (cachedTvSports == null) {
-            val diskTv = readDiskCache(appContext!!, TV_SPORTS_CACHE_FILE, TvSportsData::class.java)
-            if (diskTv != null) {
-                val mergedCh = MovieRepository.mergeAndDeduplicateChannels(defaultOfficialChannels + diskTv.channels)
-                val activeMatches = diskTv.matches.filter {
-                    MatchStateHelper.calculateMatchState(it.kickoffTime).status != MatchStatus.FINISHED
+            try {
+                val diskTv = readDiskCache(appCtx, TV_SPORTS_CACHE_FILE, TvSportsData::class.java)
+                if (diskTv != null) {
+                    @Suppress("USELESS_ELVIS")
+                    val safeDiskChannels = (diskTv.channels as List<TvChannel?>?).orEmpty().filterNotNull()
+                        .filter { !(it.name as String?).isNullOrBlank() && it.allStreamUrls().isNotEmpty() }
+                    @Suppress("USELESS_ELVIS")
+                    val safeDiskMatches = (diskTv.matches as List<FootballMatchGroup?>?).orEmpty().filterNotNull()
+                        .filter { !(it.homeTeam as String?).isNullOrBlank() && !(it.kickoffTime as String?).isNullOrBlank() }
+                    val mergedCh = MovieRepository.mergeAndDeduplicateChannels(defaultOfficialChannels + safeDiskChannels)
+                    val activeMatches = safeDiskMatches.filter {
+                        MatchStateHelper.calculateMatchState(it.kickoffTime).status != MatchStatus.FINISHED
+                    }
+                    val cleaned = TvSportsData(matches = activeMatches, channels = mergedCh)
+                    cachedTvSports = cleaned
+                    if (mergedCh.isNotEmpty()) {
+                        activeChannels = mergedCh
+                    }
+                } else if (defaultOfficialChannels.isNotEmpty()) {
+                    val dedupOfficial = MovieRepository.mergeAndDeduplicateChannels(defaultOfficialChannels)
+                    activeChannels = dedupOfficial
+                    cachedTvSports = TvSportsData(channels = dedupOfficial)
                 }
-                val cleaned = diskTv.copy(matches = activeMatches, channels = mergedCh)
-                cachedTvSports = cleaned
-                if (mergedCh.isNotEmpty()) {
-                    activeChannels = mergedCh
+            } catch (_: Exception) {
+                try { File(appCtx.cacheDir, TV_SPORTS_CACHE_FILE).delete() } catch (_: Exception) {}
+                if (defaultOfficialChannels.isNotEmpty()) {
+                    val dedupOfficial = MovieRepository.mergeAndDeduplicateChannels(defaultOfficialChannels)
+                    activeChannels = dedupOfficial
+                    cachedTvSports = TvSportsData(channels = dedupOfficial)
                 }
-            } else if (defaultOfficialChannels.isNotEmpty()) {
-                val dedupOfficial = MovieRepository.mergeAndDeduplicateChannels(defaultOfficialChannels)
-                activeChannels = dedupOfficial
-                cachedTvSports = TvSportsData(channels = dedupOfficial)
             }
         }
     }
@@ -193,10 +221,21 @@ object AppCacheManager {
         if (content.isBlank() || !content.contains("#EXTM3U")) return
         val targetContext = ctx?.applicationContext ?: appContext ?: return
         ioScope.launch {
+            val tmpFile = File(targetContext.filesDir, "$CLEAN_TV_M3U_CACHE_FILE.tmp")
+            val targetFile = File(targetContext.filesDir, CLEAN_TV_M3U_CACHE_FILE)
             try {
-                val file = File(targetContext.filesDir, CLEAN_TV_M3U_CACHE_FILE)
-                file.writeText(content, Charsets.UTF_8)
-            } catch (_: Exception) {}
+                java.io.FileOutputStream(tmpFile).use { fos ->
+                    fos.write(content.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    try { fos.fd.sync() } catch (_: Exception) {}
+                }
+                if (tmpFile.exists() && tmpFile.length() > 50) {
+                    if (targetFile.exists()) targetFile.delete()
+                    tmpFile.renameTo(targetFile)
+                }
+            } catch (_: Exception) {
+                try { if (tmpFile.exists()) tmpFile.delete() } catch (_: Exception) {}
+            }
         }
     }
 
@@ -231,10 +270,9 @@ object AppCacheManager {
         val targetFile = File(context.cacheDir, fileName)
         try {
             java.io.FileOutputStream(tmpFile).use { fos ->
-                fos.writer(Charsets.UTF_8).use { writer ->
-                    gson.toJson(obj, writer)
-                    writer.flush()
-                }
+                val writer = fos.writer(Charsets.UTF_8)
+                gson.toJson(obj, writer)
+                writer.flush()
                 try { fos.fd.sync() } catch (_: Exception) {}
             }
             if (tmpFile.exists() && tmpFile.length() > 0) {
@@ -401,10 +439,11 @@ object AppCacheManager {
         return root.toString()
     }
 
+    @Synchronized
     fun importSyncBackupJson(context: Context, rawJson: String): Int {
         val root = org.json.JSONObject(rawJson)
         var restored = 0
-        val prefs = context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
         val ed = prefs.edit()
         root.optJSONArray("favorite_channels")?.let { arr ->
             val set = mutableSetOf<String>()
@@ -413,8 +452,8 @@ object AppCacheManager {
                 if (n.isNotBlank()) set.add(n)
             }
             if (set.isNotEmpty()) {
-                favoriteChannelNames = set
-                ed.putStringSet(KEY_FAV_NAMES, set)
+                favoriteChannelNames = set.toSet()
+                ed.putStringSet(KEY_FAV_NAMES, HashSet(set))
                 if (activeChannels.isNotEmpty()) activeChannels = sortChannelsWithFavoritesFirst(activeChannels)
                 restored += set.size
             }
@@ -426,7 +465,7 @@ object AppCacheManager {
         }
         root.optJSONArray("favorite_movies")?.let { arr ->
             val type = object : com.google.gson.reflect.TypeToken<List<MovieItemDto>>() {}.type
-            val list: List<MovieItemDto> = gson.fromJson(arr.toString(), type) ?: emptyList()
+            val list = sanitizeMovies(gson.fromJson(arr.toString(), type))
             if (list.isNotEmpty()) {
                 favoriteMovies = (list + favoriteMovies).distinctBy { it.slug }.take(40)
                 ed.putString(KEY_FAV_MOVIES, gson.toJson(favoriteMovies))
@@ -436,7 +475,9 @@ object AppCacheManager {
         ed.apply()
         root.optJSONArray("watch_history")?.let { arr ->
             val type = object : com.google.gson.reflect.TypeToken<List<WatchHistoryItem>>() {}.type
-            val list: List<WatchHistoryItem> = gson.fromJson(arr.toString(), type) ?: emptyList()
+            val list: List<WatchHistoryItem> = try {
+                gson.fromJson<List<WatchHistoryItem?>>(arr.toString(), type).orEmpty().filterNotNull()
+            } catch (_: Exception) { emptyList() }
             if (list.isNotEmpty()) {
                 WatchHistoryManager.mergeImportedHistory(context, list)
                 restored += list.size

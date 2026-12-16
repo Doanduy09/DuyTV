@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -71,8 +72,10 @@ object TvCompanionClient {
             if (!elem.isJsonObject) return null
             val obj = elem.asJsonObject
             if (obj.str("app") != "DuyTV" && obj.str("status") != "ok") return null
-            val ip = obj.str("ip").trim().ifBlank { fallbackIp }
+            val rawIp = obj.str("ip").trim()
+            val ip = if (LanMediaServer.isPrivateOrLoopbackIp(rawIp)) rawIp else fallbackIp.trim()
             if (ip.isBlank()) return null
+            val safePort = obj.intVal("port", LanCommandReceiver.PORT).takeIf { it in 1..65535 } ?: LanCommandReceiver.PORT
             DiscoveredTvDevice(
                 id = obj.str("id").ifBlank { ip },
                 name = obj.str("name").ifBlank { obj.str("model").ifBlank { "DuyTV ($ip)" } },
@@ -82,7 +85,7 @@ object TvCompanionClient {
                 soc = obj.str("soc"),
                 ramMb = obj.longVal("ram_mb", 0L),
                 ip = ip,
-                port = obj.intVal("port", LanCommandReceiver.PORT),
+                port = safePort,
                 volumePercent = obj.intVal("volume_percent", -1),
                 version = obj.str("version"),
                 isDefaultAssistant = try { obj.get("default_assistant")?.takeIf { !it.isJsonNull }?.asBoolean ?: false } catch (_: Exception) { false }
@@ -184,8 +187,8 @@ object TvCompanionClient {
                 }
 
                 val buf = ByteArray(1024)
-                val deadline = System.currentTimeMillis() + timeoutMs.coerceIn(300, 3000)
-                while (System.currentTimeMillis() < deadline) {
+                val deadlineNs = System.nanoTime() + timeoutMs.coerceIn(300, 3000) * 1_000_000L
+                while (kotlinx.coroutines.currentCoroutineContext().isActive && System.nanoTime() < deadlineNs) {
                     try {
                         val packet = DatagramPacket(buf, buf.size)
                         socket.receive(packet)
@@ -200,7 +203,9 @@ object TvCompanionClient {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        }
 
         // 2. Xác minh song song các IP TV đã nhớ qua TCP 8990 (xuyên router Mesh chặn UDP broadcast)
         val missingIps = knownIps.distinct().filter { !foundByIp.containsKey(it) }
@@ -304,8 +309,7 @@ object TvCompanionClient {
                 val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
                 writer.write(jsonLine + "\n")
                 writer.flush()
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                reader.readLine()
+                LanCommandReceiver.readBoundedLine(socket.getInputStream())
             }
         } catch (_: Exception) {
             null

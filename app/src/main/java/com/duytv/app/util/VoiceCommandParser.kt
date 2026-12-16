@@ -91,7 +91,8 @@ object VoiceCommandParser {
         Regex("(?<!\\p{L})b[ảẩ]y(?!\\p{L})") to "7",
         Regex("(?<!\\p{L})sáu(?!\\p{L})") to "6",
         Regex("(?<!\\p{L})năm(?!\\p{L})") to "5",
-        Regex("(?<!\\p{L})(?:bốn|tư)(?!\\p{L})") to "4",
+        Regex("(?<!\\p{L})bốn(?!\\p{L})") to "4",
+        Regex("(?<=(?:kênh|đài|tập|số|thứ|phần|mùa|vtv|htv|vtc|thvl|sctv|btv|hdmi|av)\\s)tư(?!\\p{L})") to "4",
         Regex("(?<!\\p{L})ba(?!\\p{L})") to "3",
         Regex("(?<!\\p{L})hai(?!\\p{L})") to "2",
         Regex("(?<!\\p{L})m[ộố]t(?!\\p{L})") to "1"
@@ -334,8 +335,6 @@ object VoiceCommandParser {
             "bài hát cover 7" to "đài htv7",
             "bài hát sever 7" to "đài htv7",
             "bài hát sevo 7" to "đài htv7",
-            "bài hát cover" to "đài htv7",
-            "bài hát sever" to "đài htv7",
             "hát cover 7" to "htv7",
             "hát sever 7" to "htv7",
             "hát sevo 7" to "htv7",
@@ -637,8 +636,13 @@ object VoiceCommandParser {
         if (core.contains("về trang chủ") || core.contains("về màn hình chính") || core.contains("màn hình chính") || core.contains("về home") || core == "home" || core == "trang chủ") {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.HOME)
         }
-        if (core.contains("quay lại") || core.contains("trở lại") || core == "lùi lại" || core == "thoát" ||
-            core.contains("phim dở quá") || core.contains("đổi phim khác") || core.contains("không coi nữa") || core.contains("không xem nữa")) {
+        val isSeekBackOrPrevContext = core.contains("kênh") || core.contains("tập") ||
+            core.contains("đoạn") || core.contains("khúc") ||
+            Regex("\\d+\\s*(?:giây|s|phút|p)").containsMatchIn(core)
+        if (((core.contains("quay lại") || core.contains("trở lại")) && !isSeekBackOrPrevContext) ||
+            core == "thoát" ||
+            core.contains("phim dở quá") || core.contains("đổi phim khác") || core.contains("không coi nữa") || core.contains("không xem nữa")
+        ) {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.BACK)
         }
         if (core.contains("chế độ đi ngủ") || core.contains("chế độ ngủ") || core.contains("chuẩn bị ngủ") || core.contains("chuẩn bị đi ngủ")) {
@@ -648,8 +652,12 @@ object VoiceCommandParser {
             core.contains("đánh thức tivi") || core.contains("thức dậy")) {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.WAKEUP)
         }
-        if (core.contains("tắt tivi") || core.contains("tắt màn hình") || core.contains("tắt tv") ||
-            core.contains("tắt đi ngủ") || core.contains("tao đi ngủ") || core == "đi ngủ" || core == "ngủ thôi") {
+        val isScheduledPowerOff = core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tự tắt") ||
+            Regex("tắt\\s+(?:tivi|tv|màn hình)\\s+sau").containsMatchIn(core)
+        if (!isScheduledPowerOff && (
+            core.contains("tắt tivi") || core.contains("tắt màn hình") || core.contains("tắt tv") ||
+            core.contains("tắt đi ngủ") || core.contains("tao đi ngủ") || core == "đi ngủ" || core == "ngủ thôi"
+        )) {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.POWER)
         }
         if (core.contains("đa nhiệm") || core.contains("ứng dụng gần đây") || core.contains("các app đang mở")) {
@@ -691,9 +699,12 @@ object VoiceCommandParser {
         }
 
         // III. LỆNH ĐIỀU KHIỂN PHÁT (Playback Controls)
+        val hasEpisodeOrMediaWord = core.contains("tập") || core.contains("bài") || core.contains("video")
         when {
-            core.contains("kênh tiếp") || core.contains("tiếp theo") || core.contains("chuyển tiếp") || core.contains("kênh sau") ||
-            core.contains("kênh khác") || core.contains("đổi kênh") -> {
+            !hasEpisodeOrMediaWord && (
+                core.contains("kênh tiếp") || core.contains("tiếp theo") || core.contains("chuyển tiếp") || core.contains("kênh sau") ||
+                core.contains("kênh khác") || core.contains("đổi kênh")
+            ) -> {
                 return VoiceCommand.NextChannel
             }
             core.contains("kênh trước") || core.contains("kênh lùi") || core.contains("kênh vừa xem") ||
@@ -749,8 +760,11 @@ object VoiceCommandParser {
             }
         }
 
+        val isPlaybackSpeedPhrase = core.contains("tốc độ") || core.contains("phát nhanh") ||
+            core.contains("phát chậm") || Regex("\\d+(?:\\.\\d+)?\\s*x\\b").containsMatchIn(core) ||
+            core.contains("chút") || core.contains("tí") || core.contains("nửa")
         val seekForwardMatch = Regex("(?:tua\\s+(?:qua|nhanh|tới|thêm|đi)?|nhanh)\\s+(\\d+)\\s*(giây|s|phút|p)?").find(core)
-        if (seekForwardMatch != null && (core.contains("tua") || core.contains("nhanh"))) {
+        if (seekForwardMatch != null && !isPlaybackSpeedPhrase && (core.contains("tua") || core.contains("nhanh"))) {
             val num = seekForwardMatch.groupValues[1].toIntOrNull()
             val unit = seekForwardMatch.groupValues[2]
             if (num != null && num > 0) {
@@ -783,9 +797,10 @@ object VoiceCommandParser {
         // III.C. LỆNH ĐIỀU KHIỂN TÍNH NĂNG XEM PHIM NÂNG CAO
         // 0. Tiện ích hẹn giờ ngủ (Sleep Timer & Chế độ đi ngủ)
         if (core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tự tắt") ||
+            Regex("tắt\\s+(?:tivi|tv|màn hình)\\s+sau").containsMatchIn(core) ||
             core.contains("chế độ đi ngủ") || core.contains("đi ngủ thôi") || core.contains("chuẩn bị ngủ") || core == "ngủ thôi"
         ) {
-            val sleepMatch = Regex("(?:hẹn\\s+giờ\\s+tắt|hẹn\\s+giờ\\s+ngủ|tắt\\s+sau|hẹn\\s+giờ)\\s*(\\d+)?\\s*(phút|tiếng|giờ)?").find(core)
+            val sleepMatch = Regex("(?:hẹn\\s+giờ\\s+tắt(?:\\s+(?:tivi|tv|màn hình))?|hẹn\\s+giờ\\s+ngủ|tắt(?:\\s+(?:tivi|tv|màn hình))?\\s+sau|tự\\s+tắt(?:\\s+sau)?|hẹn\\s+giờ)\\s*(\\d+)?\\s*(phút|tiếng|giờ)?").find(core)
             val num = sleepMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
             val unit = sleepMatch?.groupValues?.getOrNull(2)
             if (core.contains("tắt hẹn giờ") || core.contains("hủy hẹn giờ") || (num == 0)) {
@@ -856,14 +871,19 @@ object VoiceCommandParser {
         }
 
         // 5. Điều chỉnh tốc độ phát video (Playback Speed)
-        if (core.contains("tốc độ") || core.contains("nhanh hơn") || core.contains("chậm lại") || core.contains("phát nhanh") || core.contains("phát chậm")) {
+        if (core.contains("tốc độ") || core.contains("nhanh hơn") || core.contains("chậm lại") ||
+            core.contains("phát nhanh") || core.contains("phát chậm") ||
+            core.contains("chậm 1 nửa") || core.contains("chậm một nửa") ||
+            core.contains("nhanh 1 chút") || core.contains("nhanh một chút")
+        ) {
             return when {
-                core.contains("0.5") || core.contains("chậm một nửa") -> VoiceCommand.SetPlaybackSpeed(0.5f, "0.5x")
+                core.contains("0.5") || core.contains("chậm một nửa") || core.contains("chậm 1 nửa") -> VoiceCommand.SetPlaybackSpeed(0.5f, "0.5x")
                 core.contains("0.75") || core.contains("chậm") -> VoiceCommand.SetPlaybackSpeed(0.75f, "0.75x")
                 core.contains("bình thường") || core.contains("1.0") || core.contains("1x") || core == "tốc độ chuẩn" -> VoiceCommand.SetPlaybackSpeed(1.0f, "1.0x")
-                core.contains("1.25") || core.contains("nhanh một chút") || core.contains("nhanh hơn một chút") -> VoiceCommand.SetPlaybackSpeed(1.25f, "1.25x")
+                core.contains("1.25") || core.contains("nhanh một chút") || core.contains("nhanh 1 chút") || core.contains("nhanh hơn một chút") || core.contains("nhanh hơn 1 chút") -> VoiceCommand.SetPlaybackSpeed(1.25f, "1.25x")
                 core.contains("1.5") || core.contains("nhanh vừa") -> VoiceCommand.SetPlaybackSpeed(1.5f, "1.5x")
                 core.contains("2.0") || core.contains("2x") || core.contains("nhanh gấp đôi") || core.contains("cực nhanh") -> VoiceCommand.SetPlaybackSpeed(2.0f, "2.0x")
+                core.contains("phát nhanh") -> VoiceCommand.SetPlaybackSpeed(1.5f, "1.5x")
                 core.contains("nhanh hơn") -> VoiceCommand.SetPlaybackSpeed(1.25f, "1.25x")
                 else -> VoiceCommand.SetPlaybackSpeed(1.0f, "1.0x")
             }
@@ -1066,14 +1086,29 @@ object VoiceCommandParser {
         }
 
         // Tên các ứng dụng phổ biến trên TV khi người dùng nói trực tiếp (VD: "mở netflix", "vào vlc", "kodi")
-        val knownApps = listOf(
-            "netflix", "kodi", "vlc", "spotify", "vieon", "fpt play", "tv360",
-            "vtvgo", "xplore", "x-plore", "monster tv", "smarttube", "tiktok", "zing mp3",
-            "ch play", "google play", "cửa hàng", "facebook", "fb", "chrome", "trình duyệt"
-        )
-        for (app in knownApps) {
-            if (core.contains(app)) {
-                return VoiceCommand.OpenApp(app)
+        // Không để knownApps đánh chặn câu lệnh mở phim hoặc tìm kiếm rõ ràng (VD: "mở phim Cửa Hàng Ánh Sáng")
+        val isMovieOrSearchPrefix = core.startsWith("mở phim ") || core.startsWith("bật phim ") ||
+            core.startsWith("xem phim ") || core.startsWith("chiếu phim ") ||
+            core.startsWith("coi phim ") || core.startsWith("tìm phim ") ||
+            core.startsWith("phim ") || core.startsWith("tìm kiếm ") || core.startsWith("tìm ")
+        if (!isMovieOrSearchPrefix) {
+            val knownApps = listOf(
+                "netflix", "kodi", "vlc", "spotify", "vieon", "fpt play", "tv360",
+                "vtvgo", "xplore", "x-plore", "monster tv", "smarttube", "tiktok", "zing mp3",
+                "ch play", "google play", "cửa hàng ứng dụng", "facebook", "fb", "chrome", "trình duyệt"
+            )
+            for (app in knownApps) {
+                val matched = if (app.length <= 4) {
+                    Regex("(?<!\\p{L})${Regex.escape(app)}(?!\\p{L})").containsMatchIn(core)
+                } else {
+                    core.contains(app)
+                }
+                if (matched) {
+                    return VoiceCommand.OpenApp(app)
+                }
+            }
+            if (core == "cửa hàng" || core == "mở cửa hàng" || core == "vào cửa hàng") {
+                return VoiceCommand.OpenApp("ch play")
             }
         }
 
@@ -1193,8 +1228,8 @@ object VoiceCommandParser {
             val idx = channels.indexOfFirst { it.name.startsWith("VTC1", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
-        // Chỉ mặc định THVL1 khi người dùng KHÔNG đọc rõ số kênh 2, 3 hoặc 4 (sửa lỗi "Vĩnh Long 2/3/4" bị nhảy về THVL1!)
-        val specificThvlMatch = Regex("(?:thvl|vinh\\s*long)\\s*([1-4])").find(targetNoAccent)
+        // Chỉ mặc định THVL1 khi người dùng KHÔNG đọc rõ số kênh 2, 3, 4 hoặc 5
+        val specificThvlMatch = Regex("(?:thvl|vinh\\s*long)\\s*([1-5])").find(targetNoAccent)
         if (specificThvlMatch != null) {
             val num = specificThvlMatch.groupValues[1]
             val idx = channels.indexOfFirst { it.name.startsWith("THVL$num", ignoreCase = true) }
@@ -1376,7 +1411,10 @@ object VoiceCommandParser {
             core.contains("tắt tv") || core.contains("đi ngủ") || core.contains("tắt hẹn giờ") ||
             core.contains("cuộn ") || core.contains("kéo ") || core.contains("lướt ") ||
             core == "lên trên" || core == "xuống dưới" || core.contains("nhanh hơn") ||
-            core.contains("chậm lại") || core.contains("nhanh lên")
+            core.contains("chậm lại") || core.contains("nhanh lên") ||
+            core.contains("phát nhanh") || core.contains("phát chậm") ||
+            core.contains("chậm 1 nửa") || core.contains("chậm một nửa") ||
+            core.contains("nhanh 1 chút") || core.contains("nhanh một chút")
         ) {
             return null
         }
@@ -1392,7 +1430,9 @@ object VoiceCommandParser {
 
         if (!hasStrongAudioNoun) {
             if (REGEX_LANGUAGE_TIENG.containsMatchIn(core) || REGEX_DURATION_TIENG.containsMatchIn(core)) return null
-            if (core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tua ") ||
+            if (core.startsWith("tìm ") || core.startsWith("tìm kiếm ") ||
+                core.startsWith("mở ứng dụng ") || core.startsWith("mở app ") ||
+                core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tua ") ||
                 core.contains("tập ") || core.contains("kênh ") || core.contains("đài ") ||
                 core.contains("vtv") || core.contains("htv") || core.contains("thvl") || core.contains("sctv") ||
                 core.contains("phim") || core.contains("youtube") || core.contains("karaoke") ||
@@ -1418,6 +1458,7 @@ object VoiceCommandParser {
         }
 
         val hasQuietComplaint = REGEX_TOO_QUIET_COMPLAINT.containsMatchIn(core) ||
+            core.contains("hơi nhỏ") || core.contains("hơi bé") || core.contains("còn nhỏ") || core.contains("còn bé") ||
             core.contains("nghe không rõ") || core.contains("khó nghe") || core.contains("không nghe thấy") ||
             core.contains("không nghe gì") || core.contains("chả nghe") || core.contains("nghe nhỏ") || core.contains("nghe bé")
         val hasLoudComplaint = REGEX_TOO_LOUD_COMPLAINT.containsMatchIn(core) ||
@@ -1426,7 +1467,9 @@ object VoiceCommandParser {
 
         val hasMaxCue = core.contains("hết cỡ") || core.contains("hết ga") || core.contains("hết số") ||
             core.contains("kịch kim") || core.contains("tới nóc") || core.contains("tối đa") ||
-            core.contains("max") || core.contains("to hết mức") || core.contains("lớn hết cỡ") ||
+            (hasAudioNoun && Regex("\\bmax\\b").containsMatchIn(core)) ||
+            core == "max" || core == "max volume" || core == "max loa" || core == "max âm lượng" ||
+            core.contains("to hết mức") || core.contains("lớn hết cỡ") ||
             core.contains("to nhất") || core.contains("lớn nhất")
         val hasMediumCue = core.contains("vừa đủ nghe") || core.contains("vừa phải") || core.contains("vừa vừa") ||
             core.contains("vừa nghe") || core.contains("mức vừa") || core.contains("mức giữa") ||

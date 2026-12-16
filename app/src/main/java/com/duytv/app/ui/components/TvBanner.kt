@@ -63,6 +63,12 @@ fun TvBanner(
             .height(280.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(CardBg)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                onPlayClick(featuredMovie)
+            }
     ) {
         // Backdrop Image (ép chuẩn kích thước phần cứng MediaTek mt5891)
         AsyncImage(
@@ -100,8 +106,9 @@ fun TvBanner(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(24.dp)
-                .width(420.dp)
+                .padding(20.dp)
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
         ) {
             // Tag
             Box(
@@ -133,13 +140,14 @@ fun TvBanner(
                     text = featuredMovie.originName,
                     color = TextDim,
                     fontSize = 14.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Play Button with TV D-pad focus
+            // Play Button with TV D-pad focus (outer Box handles unified focus & touch click)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -150,12 +158,6 @@ fun TvBanner(
                         color = Color.White,
                         shape = RoundedCornerShape(6.dp)
                     )
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null
-                    ) {
-                        onPlayClick(featuredMovie)
-                    }
                     .padding(horizontal = 18.dp, vertical = 9.dp)
             ) {
                 Icon(

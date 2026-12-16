@@ -42,7 +42,9 @@ object LanMediaServer {
     internal const val MAX_JSON_BODY_BYTES = 10 * 1024 * 1024 // 10 MB trần chống OOM
     private const val MAX_VIDEO_UPLOAD_BYTES = 150L * 1024 * 1024 // 150 MB trần cho video stream ra đĩa
 
+    @Volatile
     private var serverJob: Job? = null
+    @Volatile
     private var serverSocket: ServerSocket? = null
     private val connectionSemaphore = Semaphore(8)
     private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -55,9 +57,16 @@ object LanMediaServer {
 
     internal fun isPrivateOrLoopbackIp(hostAddress: String?): Boolean {
         if (hostAddress.isNullOrBlank()) return false
-        val clean = hostAddress.substringBefore('%').trim().lowercase()
+        var clean = hostAddress.substringBefore('%').trim().removePrefix("[").removeSuffix("]").lowercase()
         if (clean == "::1" || clean == "localhost") return true
-        if (clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("fe80:")) return true
+        if (clean.startsWith("::ffff:")) clean = clean.removePrefix("::ffff:")
+        if (clean.contains(':')) {
+            val isHexColon = clean.all { it in '0'..'9' || it in 'a'..'f' || it == ':' }
+            if (!isHexColon) return false
+            val firstHextet = clean.substringBefore(':')
+            return firstHextet.length == 4 &&
+                (firstHextet.startsWith("fc") || firstHextet.startsWith("fd") || firstHextet == "fe80")
+        }
         val parts = clean.split(".")
         if (parts.size != 4) return false
         val o0 = parts[0].toIntOrNull() ?: return false
@@ -97,6 +106,7 @@ object LanMediaServer {
         }
     }
 
+    @Synchronized
     fun start(context: Context) {
         if (serverJob != null && serverJob?.isActive == true) return
         val appCtx = context.applicationContext
@@ -135,9 +145,11 @@ object LanMediaServer {
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Log.d(TAG, "LanMediaServer ServerSocket exception: ${e.message}. Khởi động lại sau 3s...")
                 } finally {
                     try { serverSocket?.close() } catch (_: Exception) {}
+                    serverSocket = null
                 }
                 delay(3000)
             }
@@ -150,35 +162,40 @@ object LanMediaServer {
         var prev2 = 0
         var prev1 = 0
         var total = 0
+        var foundEnd = false
         while (total < 16384) {
             val b = bis.read()
-            if (b == -1) return if (baos.size() == 0) null else baos.toString("UTF-8")
+            if (b == -1) return null
             baos.write(b)
             total++
             if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                foundEnd = true
                 break
             }
             if (prev1 == '\n'.code && b == '\n'.code) {
+                foundEnd = true
                 break
             }
             prev3 = prev2
             prev2 = prev1
             prev1 = b
         }
-        return baos.toString("UTF-8")
+        return if (foundEnd) baos.toString("UTF-8") else null
     }
 
     private fun readExactBytes(input: InputStream, length: Int): ByteArray? {
         if (length <= 0) return ByteArray(0)
         if (length > MAX_JSON_BODY_BYTES) return null
-        val out = ByteArray(length)
+        val baos = ByteArrayOutputStream(minOf(length, 16 * 1024))
+        val buf = ByteArray(16 * 1024)
         var total = 0
         while (total < length) {
-            val r = input.read(out, total, length - total)
+            val r = input.read(buf, 0, minOf(buf.size, length - total))
             if (r == -1) break
+            baos.write(buf, 0, r)
             total += r
         }
-        return if (total == length) out else out.copyOf(total)
+        return if (total == length) baos.toByteArray() else null
     }
 
     private fun handleClient(context: Context, socket: Socket) {
@@ -254,15 +271,21 @@ object LanMediaServer {
                 method == "POST" && rawPath == "/api/backup" -> {
                     if (!isAllowedLanOrigin(originHeader)) {
                         sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
-                    } else if (boundedJsonLen == null) {
+                    } else if (!contentType.contains("application/json", ignoreCase = true)) {
+                        sendJsonResponse(output, 415, JSONObject().put("error", "Content-Type must be application/json"))
+                    } else if (boundedJsonLen == null || boundedJsonLen <= 0) {
                         sendPayloadTooLarge(output)
                     } else {
                         val bytes = readExactBytes(bis, boundedJsonLen)
                         if (bytes == null) {
-                            sendPayloadTooLarge(output)
+                            sendJsonResponse(output, 400, JSONObject().put("error", "Incomplete payload"))
                         } else {
-                            val count = com.duytv.app.data.AppCacheManager.importSyncBackupJson(context, String(bytes, Charsets.UTF_8))
-                            sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("restored", count))
+                            try {
+                                val count = com.duytv.app.data.AppCacheManager.importSyncBackupJson(context, String(bytes, Charsets.UTF_8))
+                                sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("restored", count))
+                            } catch (_: Exception) {
+                                sendJsonResponse(output, 400, JSONObject().put("error", "Invalid backup JSON"))
+                            }
                         }
                     }
                 }
@@ -290,29 +313,41 @@ object LanMediaServer {
                 }
 
                 method == "POST" && rawPath.startsWith("/upnp/control/AVTransport") -> {
-                    val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
-                    if (bytes == null) {
-                        sendPayloadTooLarge(output)
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
                     } else {
-                        handleUpnpAvTransportControl(soapAction, String(bytes, Charsets.UTF_8), output)
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            handleUpnpAvTransportControl(context, soapAction, String(bytes, Charsets.UTF_8), output)
+                        }
                     }
                 }
 
                 method == "POST" && rawPath.startsWith("/upnp/control/RenderingControl") -> {
-                    val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
-                    if (bytes == null) {
-                        sendPayloadTooLarge(output)
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
                     } else {
-                        handleUpnpRenderingControl(context, soapAction, String(bytes, Charsets.UTF_8), output)
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            handleUpnpRenderingControl(context, soapAction, String(bytes, Charsets.UTF_8), output)
+                        }
                     }
                 }
 
                 method == "POST" && rawPath.startsWith("/upnp/control/ConnectionManager") -> {
-                    val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
-                    if (bytes == null) {
-                        sendPayloadTooLarge(output)
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
                     } else {
-                        handleUpnpConnectionManager(output)
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            handleUpnpConnectionManager(output)
+                        }
                     }
                 }
 
@@ -438,10 +473,14 @@ object LanMediaServer {
         contentType: String,
         output: OutputStream
     ) {
+        if (length <= 0) {
+            sendJsonResponse(output, 400, JSONObject().put("error", "Empty photo payload"))
+            return
+        }
         try {
             val rawBytes = readExactBytes(input, length)
-            if (rawBytes == null) {
-                sendPayloadTooLarge(output)
+            if (rawBytes == null || rawBytes.isEmpty()) {
+                sendJsonResponse(output, 400, JSONObject().put("error", "Incomplete photo payload"))
                 return
             }
             val fileName = "cast_photo_${System.currentTimeMillis()}.jpg"
@@ -451,21 +490,23 @@ object LanMediaServer {
                 val json = JSONObject(String(rawBytes, Charsets.UTF_8))
                 val b64 = json.optString("base64").ifBlank { json.optString("image_base64") }
                 val title = json.optString("title", "Ảnh từ điện thoại")
-                if (b64.isNotBlank()) {
-                    val cleanB64 = if (b64.contains(",")) b64.substringAfter(",") else b64
-                    val decodedBytes = android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT)
-                    FileOutputStream(photoFile).use { it.write(decodedBytes) }
-                    cleanupOldTempFiles(context.cacheDir, "cast_photo_", fileName)
-                    MainActivity.openCastPhoto(photoFile.absolutePath, title)
-                    sendJsonResponse(output, 200, JSONObject().put("status", "ok"))
+                if (b64.isBlank()) {
+                    sendJsonResponse(output, 400, JSONObject().put("error", "Missing base64 field"))
                     return
                 }
+                val cleanB64 = if (b64.contains(",")) b64.substringAfter(",") else b64
+                val decodedBytes = android.util.Base64.decode(cleanB64, android.util.Base64.DEFAULT)
+                FileOutputStream(photoFile).use { it.write(decodedBytes) }
+                cleanupOldTempFiles(context.cacheDir, "cast_photo_", fileName)
+                MainActivity.openCastPhoto(photoFile.absolutePath, title, context)
+                sendJsonResponse(output, 200, JSONObject().put("status", "ok"))
+                return
             }
 
             // Raw binary upload trực tiếp không qua UTF-8 decoder -> giữ nguyên 100% byte gốc ảnh
             FileOutputStream(photoFile).use { fos -> fos.write(rawBytes) }
             cleanupOldTempFiles(context.cacheDir, "cast_photo_", fileName)
-            MainActivity.openCastPhoto(photoFile.absolutePath, "Ảnh từ điện thoại")
+            MainActivity.openCastPhoto(photoFile.absolutePath, "Ảnh từ điện thoại", context)
             sendJsonResponse(output, 200, JSONObject().put("status", "ok"))
         } catch (e: Exception) {
             sendJsonResponse(output, 500, JSONObject().put("error", e.message ?: "Photo cast error"))
@@ -522,7 +563,7 @@ object LanMediaServer {
             cleanupOldTempFiles(context.cacheDir, "cast_video_", fileName)
 
             val localUrl = "http://127.0.0.1:$PORT/local_media/$fileName"
-            MainActivity.openCastVideo(localUrl, title)
+            MainActivity.openCastVideo(localUrl, title, context)
             sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("url", localUrl))
         } catch (e: Exception) {
             try { tempFile.delete() } catch (_: Exception) {}
@@ -550,18 +591,38 @@ object LanMediaServer {
         }
 
         val totalLen = file.length()
+        if (totalLen <= 0L) {
+            sendHttpResponse(output, 404, "text/plain", "Empty Media".toByteArray())
+            return
+        }
         var start = 0L
         var end = totalLen - 1
         var isPartial = false
 
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-            val rangeVal = rangeHeader.removePrefix("bytes=").substringBefore(",")
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
+            val rangeVal = rangeHeader.substring(6).substringBefore(",").trim()
             val dash = rangeVal.indexOf('-')
             if (dash >= 0) {
-                val s = rangeVal.substring(0, dash).trim().toLongOrNull()
-                val e = rangeVal.substring(dash + 1).trim().toLongOrNull()
-                if (s != null) start = s.coerceIn(0, totalLen - 1)
-                if (e != null) end = e.coerceIn(start, totalLen - 1)
+                val sStr = rangeVal.substring(0, dash).trim()
+                val eStr = rangeVal.substring(dash + 1).trim()
+                if (sStr.isEmpty()) {
+                    val suffix = eStr.toLongOrNull() ?: 0L
+                    if (suffix <= 0L) {
+                        sendHttpResponse(output, 416, "text/plain", "Range Not Satisfiable".toByteArray())
+                        return
+                    }
+                    start = (totalLen - suffix).coerceAtLeast(0L)
+                    end = totalLen - 1
+                } else {
+                    val s = sStr.toLongOrNull() ?: -1L
+                    val e = if (eStr.isEmpty()) totalLen - 1 else (eStr.toLongOrNull() ?: -1L)
+                    if (s < 0L || s >= totalLen || e < s) {
+                        sendHttpResponse(output, 416, "text/plain", "Range Not Satisfiable".toByteArray())
+                        return
+                    }
+                    start = s
+                    end = e.coerceAtMost(totalLen - 1)
+                }
                 isPartial = true
             }
         }
@@ -604,21 +665,25 @@ object LanMediaServer {
             .replace("&apos;", "'")
     }
 
+    private fun escapeXml(raw: String): String {
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
     internal fun extractXmlTag(xml: String, tag: String): String {
-        val open = "<$tag"
-        val startIdx = xml.indexOf(open)
-        if (startIdx == -1) return ""
-        val gtIdx = xml.indexOf(">", startIdx)
-        if (gtIdx == -1) return ""
-        val close = "</$tag>"
-        val endIdx = xml.indexOf(close, gtIdx)
-        if (endIdx == -1) return ""
-        return unescapeXml(xml.substring(gtIdx + 1, endIdx).trim())
+        val m = Regex("""<(?:[a-zA-Z0-9_-]+:)?${Regex.escape(tag)}(?:\s[^>]*)?>([\s\S]*?)</(?:[a-zA-Z0-9_-]+:)?${Regex.escape(tag)}>""")
+            .find(xml) ?: return ""
+        return unescapeXml(m.groupValues[1].trim())
     }
 
     private fun serveUpnpDeviceDescription(context: Context, output: OutputStream) {
-        val friendlyName = HardwareOptimizer.getDeviceFriendlyName(context)
-        val udn = HardwareOptimizer.getUdn(context)
+        val friendlyName = escapeXml(HardwareOptimizer.getDeviceFriendlyName(context))
+        val modelName = escapeXml(android.os.Build.MODEL ?: "AndroidTV")
+        val udn = escapeXml(HardwareOptimizer.getUdn(context))
         val xml = """<?xml version="1.0" encoding="utf-8"?>
 <root xmlns="urn:schemas-upnp-org:device-1-0">
   <specVersion>
@@ -631,7 +696,7 @@ object LanMediaServer {
     <manufacturer>DuyTV Team</manufacturer>
     <manufacturerURL>https://github.com/Doanduy09/DuyTV</manufacturerURL>
     <modelDescription>DuyTV Android TV Media Renderer</modelDescription>
-    <modelName>${android.os.Build.MODEL}</modelName>
+    <modelName>$modelName</modelName>
     <modelNumber>${BuildConfig.VERSION_NAME}</modelNumber>
     <UDN>$udn</UDN>
     <serviceList>
@@ -705,7 +770,7 @@ object LanMediaServer {
         sendHttpResponse(output, 200, "text/xml; charset=utf-8", xml.toByteArray(Charsets.UTF_8))
     }
 
-    private fun handleUpnpAvTransportControl(soapAction: String, body: String, output: OutputStream) {
+    private fun handleUpnpAvTransportControl(context: Context, soapAction: String, body: String, output: OutputStream) {
         when {
             soapAction.contains("SetAVTransportURI") || body.contains("SetAVTransportURI") -> {
                 val uri = extractXmlTag(body, "CurrentURI").trim()
@@ -724,9 +789,9 @@ object LanMediaServer {
                             meta.contains("imageItem", true) || meta.contains("image/", true)
                     lastTransportState = "PLAYING"
                     if (isImage) {
-                        MainActivity.openCastPhoto(uri, "Ảnh từ điện thoại")
+                        MainActivity.openCastPhoto(uri, "Ảnh từ điện thoại", context)
                     } else {
-                        MainActivity.openCastVideo(uri, "Video từ điện thoại")
+                        MainActivity.openCastVideo(uri, "Video từ điện thoại", context)
                     }
                 }
                 val resp = """<?xml version="1.0" encoding="utf-8"?>
@@ -882,8 +947,10 @@ object LanMediaServer {
         query.split("&").forEach { pair ->
             val eq = pair.indexOf("=")
             if (eq > 0) {
-                val k = URLDecoder.decode(pair.substring(0, eq), "UTF-8")
-                val v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+                val rawK = pair.substring(0, eq)
+                val rawV = pair.substring(eq + 1)
+                val k = try { URLDecoder.decode(rawK, "UTF-8") } catch (_: Exception) { rawK }
+                val v = try { URLDecoder.decode(rawV, "UTF-8") } catch (_: Exception) { rawV }
                 result[k] = v
             }
         }
@@ -907,6 +974,7 @@ object LanMediaServer {
             405 -> "Method Not Allowed"
             413 -> "Payload Too Large"
             415 -> "Unsupported Media Type"
+            416 -> "Range Not Satisfiable"
             else -> "Error"
         }
         val header = "HTTP/1.1 $statusCode $statusText\r\n" +
@@ -920,8 +988,8 @@ object LanMediaServer {
     }
 
     private fun serveWebHubHtml(context: Context, output: OutputStream) {
-        val localIp = DlnaMediaRenderer.getLocalIpv4Address()
-        val friendlyName = HardwareOptimizer.getDeviceFriendlyName(context)
+        val localIp = escapeXml(DlnaMediaRenderer.getLocalIpv4Address())
+        val friendlyName = escapeXml(HardwareOptimizer.getDeviceFriendlyName(context))
         val html = """
 <!DOCTYPE html>
 <html lang="vi">
@@ -1229,10 +1297,12 @@ object LanMediaServer {
         sendHttpResponse(output, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
     }
 
+    @Synchronized
     fun stop() {
         try {
             serverSocket?.close()
         } catch (_: Exception) {}
+        serverSocket = null
         serverJob?.cancel()
         serverJob = null
     }

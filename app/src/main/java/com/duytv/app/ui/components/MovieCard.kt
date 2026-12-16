@@ -23,8 +23,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import androidx.compose.ui.platform.LocalContext
@@ -36,7 +38,8 @@ import com.duytv.app.ui.theme.*
 fun MovieCard(
     movie: MovieItemDto,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cardWidth: Dp? = 150.dp
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -60,10 +63,15 @@ fun MovieCard(
             .build()
     }
 
+    val sizeModifier = if (cardWidth != null) {
+        modifier.width(cardWidth).height(235.dp)
+    } else {
+        modifier.fillMaxWidth().aspectRatio(150f / 235f)
+    }
+
     Box(
-        modifier = modifier
-            .width(150.dp)
-            .height(235.dp)
+        modifier = sizeModifier
+            .zIndex(if (isHighlighted) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -160,7 +168,9 @@ fun MovieCard(
                     text = displayBadge,
                     color = Color.White,
                     fontSize = 9.sp,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

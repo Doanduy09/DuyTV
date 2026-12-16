@@ -45,10 +45,23 @@ object HlsAdBlockEngine {
         return addr.isLoopbackAddress || addr.isAnyLocalAddress
     }
 
+    private const val MAX_DNS_CACHE_ENTRIES = 128
+
+    private fun putDnsCache(hostname: String, addresses: List<java.net.InetAddress>, now: Long) {
+        if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+            dnsCache.entries.removeIf { it.value.expiresAtMs <= now }
+            if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+                dnsCache.keys.firstOrNull()?.let { dnsCache.remove(it) }
+            }
+        }
+        dnsCache[hostname] = DnsCacheEntry(addresses, now + DNS_CACHE_TTL_MS)
+    }
+
     private val dohFallbackClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SharedHttpClients.newClientBuilder()
             .connectTimeout(2500, TimeUnit.MILLISECONDS)
             .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .callTimeout(4000, TimeUnit.MILLISECONDS)
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<java.net.InetAddress> {
                     return if (hostname == "1.1.1.1") listOf(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
@@ -93,11 +106,20 @@ object HlsAdBlockEngine {
 
     private fun parseDnsJsonIps(json: String): List<java.net.InetAddress> {
         val ips = mutableListOf<java.net.InetAddress>()
-        val regex = Regex(""""data"\s*:\s*"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})"""")
+        val regex = Regex(""""data"\s*:\s*"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})"""")
         for (m in regex.findAll(json)) {
-            val ipStr = m.groupValues[1]
             try {
-                ips.add(java.net.InetAddress.getByName(ipStr))
+                val o1 = m.groupValues[1].toInt()
+                val o2 = m.groupValues[2].toInt()
+                val o3 = m.groupValues[3].toInt()
+                val o4 = m.groupValues[4].toInt()
+                if (o1 in 0..255 && o2 in 0..255 && o3 in 0..255 && o4 in 0..255) {
+                    ips.add(
+                        java.net.InetAddress.getByAddress(
+                            byteArrayOf(o1.toByte(), o2.toByte(), o3.toByte(), o4.toByte())
+                        )
+                    )
+                }
             } catch (_: Exception) {}
         }
         return ips
@@ -124,20 +146,20 @@ object HlsAdBlockEngine {
                             else -> 1
                         }
                     })
-                    dnsCache[hostname] = DnsCacheEntry(sorted, now + DNS_CACHE_TTL_MS)
+                    putDnsCache(hostname, sorted, now)
                     return sorted
                 }
             } catch (e: Exception) {
                 val dohAddrs = resolveDohIp(hostname).filterNot { isSinkholeOrInvalidExternalIp(hostname, it) }
                 if (dohAddrs.isNotEmpty()) {
-                    dnsCache[hostname] = DnsCacheEntry(dohAddrs, now + DNS_CACHE_TTL_MS)
+                    putDnsCache(hostname, dohAddrs, now)
                     return dohAddrs
                 }
                 throw e
             }
             val dohAddrs = resolveDohIp(hostname).filterNot { isSinkholeOrInvalidExternalIp(hostname, it) }
             if (dohAddrs.isNotEmpty()) {
-                dnsCache[hostname] = DnsCacheEntry(dohAddrs, now + DNS_CACHE_TTL_MS)
+                putDnsCache(hostname, dohAddrs, now)
                 return dohAddrs
             }
             if (sawSinkhole) {
@@ -153,6 +175,7 @@ object HlsAdBlockEngine {
     var isEnabled: Boolean = true
 
     val totalAdsBlocked = AtomicInteger(0)
+    @Volatile
     var onAdBlockedCallback: ((Int) -> Unit)? = null
 
     private val AD_SUBSTRING_KEYWORDS = listOf(
@@ -160,14 +183,14 @@ object HlsAdBlockEngine {
         "intro_ad", "outro_ad", "preroll", "midroll", "scte35", "doubleclick", "popads", "adservice",
         "8xbet", "88bet", "789bet", "okvip", "jun88", "new88",
         "shbet", "mb66", "casino", "nhacai", "v7bet", "kubet", "ku777",
-        "bong88", "saba", "cmd368", "sv388", "rikvip", "sunwin", "hitclub",
+        "bong88", "cmd368", "sv388", "rikvip", "sunwin", "hitclub",
         "dafabet", "fun88", "188bet", "five88", "red88", "sin88", "sky88",
         "lucky88", "one88", "debet", "f168", "gk88", "qq88", "8kbet", "bet88"
     )
 
-    // Từ khóa ngắn 2-5 ký tự chỉ khớp theo ranh giới host/path, tránh cắt nhầm segment hash hex như seg_a1b52c9.ts
+    // Từ khóa ngắn 2-5 ký tự chỉ khớp theo ranh giới host/path, tránh cắt nhầm segment hash hex như seg_a1b52c9.ts hoặc casablanca
     private val SHORT_AD_BOUNDARY_REGEX = Regex(
-        """(?i)(?:^|[/:.?&_-])(?:b52|w88|m88|bk8|ok9|fb88|go88|vn88|v9bet|i9bet|f8bet|hi88|tx88|ta88|uk88|zbet|mibet|qc)(?:[/:.?&_-]|$)"""
+        """(?i)(?:^|[/:.?&_-])(?:b52|w88|m88|bk8|ok9|fb88|go88|vn88|v9bet|i9bet|f8bet|hi88|tx88|ta88|uk88|zbet|mibet|saba|qc)(?:[/:.?&_-]|$)"""
     )
 
     private val BOOKMAKER_TEXT_REGEX = Regex(
@@ -192,6 +215,7 @@ object HlsAdBlockEngine {
         data class VariantBlock(val infLine: String, val uriLine: String, val score: Long)
         val headerAndMediaLines = mutableListOf<String>()
         val variants = mutableListOf<VariantBlock>()
+        var strippedAdVariants = 0
 
         var i = 0
         while (i < lines.size) {
@@ -216,6 +240,8 @@ object HlsAdBlockEngine {
                     if (!isAdOrBookmakerUrl(uriLine)) {
                         val score = pixels * 1_000_000L + bw
                         variants.add(VariantBlock(line, uriLine, score))
+                    } else {
+                        strippedAdVariants++
                     }
                     i = nextIdx + 1
                     continue
@@ -225,7 +251,7 @@ object HlsAdBlockEngine {
             i++
         }
 
-        if (variants.size <= 1) return rawM3u8
+        if (variants.isEmpty() || (variants.size <= 1 && strippedAdVariants == 0)) return rawM3u8
         val sortedVariants = variants.sortedByDescending { it.score }
         val out = StringBuilder()
         headerAndMediaLines.forEach { out.append(it).append('\n') }
@@ -275,7 +301,22 @@ object HlsAdBlockEngine {
                 continue
             }
             if (line.startsWith("#EXT-X-CUE-IN")) {
+                if (inCueOutBlock) {
+                    inCueOutBlock = false
+                    if (out.isNotEmpty() && out.last() != "#EXT-X-DISCONTINUITY") {
+                        out.add("#EXT-X-DISCONTINUITY")
+                    }
+                }
+                continue
+            }
+            if (line.startsWith("#EXT-X-ENDLIST")) {
                 inCueOutBlock = false
+                if (pendingSegTags.isNotEmpty()) {
+                    out.addAll(pendingSegTags)
+                    pendingSegTags.clear()
+                    pendingExtInf = null
+                }
+                out.add(line)
                 continue
             }
             if (inCueOutBlock) {
@@ -313,7 +354,8 @@ object HlsAdBlockEngine {
                 out.add(line)
             }
         }
-        return if (removedCount > 0) Pair(out.joinToString("\n"), removedCount) else Pair(rawM3u8, 0)
+        val hasRemainingSegments = out.any { !it.startsWith("#") }
+        return if (removedCount > 0 && hasRemainingSegments) Pair(out.joinToString("\n"), removedCount) else Pair(rawM3u8, 0)
     }
 
     fun sanitizeM3u8Manifest(rawM3u8: String, requestUrl: String): String {
@@ -401,20 +443,6 @@ object HlsAdBlockEngine {
 
         if (sections.size <= 1) return inlineCleanedM3u8
 
-        // Tìm prefix phổ biến nhất của bộ phim (chiếm đa số phân đoạn)
-        val prefixFrequency = mutableMapOf<String, Int>()
-        var totalSegments = 0
-        for (sec in sections) {
-            totalSegments += sec.segmentCount
-            for (p in sec.segmentPrefixes) {
-                prefixFrequency[p] = (prefixFrequency[p] ?: 0) + 1
-            }
-        }
-        val dominantPrefix = prefixFrequency.maxByOrNull { it.value }?.key ?: ""
-        val dominantRatio = if (totalSegments > 0) {
-            (prefixFrequency[dominantPrefix] ?: 0).toDouble() / totalSegments.toDouble()
-        } else 0.0
-
         var removedSectionsCount = 0
         var removedSegmentsCount = 0
         val keptSections = mutableListOf<M3u8Section>()
@@ -482,7 +510,8 @@ object HlsAdBlockEngine {
         val origUrl = origReq.url.toString()
         val pathNoQuery = origUrl.substringBefore('?').lowercase()
         val isPngSegmentCandidate = pathNoQuery.endsWith(".png") || origUrl.contains("streamvsmov")
-        val req = if (isPngSegmentCandidate && origReq.header("Range") != null) {
+        val rangeHeader = origReq.header("Range")?.trim()
+        val req = if (isPngSegmentCandidate && rangeHeader.equals("bytes=0-", ignoreCase = true)) {
             origReq.newBuilder().removeHeader("Range").build()
         } else {
             origReq
@@ -566,22 +595,30 @@ object HlsAdBlockEngine {
         return DefaultDataSource.Factory(context, okHttpFactory)
     }
 
+    private fun applyStreamRequestHeaders(reqB: okhttp3.Request.Builder, url: String) {
+        val ua = if (url.contains("hainghia.net", ignoreCase = true)) {
+            "TiviMate/4.7.0 (Linux; Android 14)"
+        } else {
+            "Mozilla/5.0 (Linux; Android 14; Google TV) AppleWebKit/537.36 DuyTV/1.0"
+        }
+        reqB.header("User-Agent", ua)
+        when {
+            url.contains("cdnfastter") || url.contains("khoga") -> {
+                reqB.header("Referer", "https://khoga1.live/")
+                reqB.header("Origin", "https://khoga1.live")
+            }
+            url.contains("livetl") || url.contains("thapcam") -> {
+                reqB.header("Referer", "https://thapcamtvt1.com/")
+                reqB.header("Origin", "https://thapcamtvt1.com")
+            }
+        }
+    }
+
     fun preWarmStreamManifest(url: String) {
         if (url.isBlank() || !url.startsWith("http")) return
         try {
-            val reqB = okhttp3.Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Google TV) AppleWebKit/537.36 DuyTV/1.0")
-            when {
-                url.contains("cdnfastter") || url.contains("khoga") -> {
-                    reqB.header("Referer", "https://khoga1.live/")
-                    reqB.header("Origin", "https://khoga1.live")
-                }
-                url.contains("livetl") || url.contains("thapcam") -> {
-                    reqB.header("Referer", "https://thapcamtvt1.com/")
-                    reqB.header("Origin", "https://thapcamtvt1.com")
-                }
-            }
+            val reqB = okhttp3.Request.Builder().url(url)
+            applyStreamRequestHeaders(reqB, url)
             sharedStreamOkHttpClient.newCall(reqB.build()).execute().use { res ->
                 res.body?.source()?.request(2048)
             }
@@ -621,19 +658,8 @@ object HlsAdBlockEngine {
                                 var call: okhttp3.Call? = null
                                 try {
                                     if (finished.get()) return@async
-                                    val reqB = okhttp3.Request.Builder()
-                                        .url(candidateUrl)
-                                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Google TV) AppleWebKit/537.36 DuyTV/1.0")
-                                    when {
-                                        candidateUrl.contains("cdnfastter") || candidateUrl.contains("khoga") -> {
-                                            reqB.header("Referer", "https://khoga1.live/")
-                                            reqB.header("Origin", "https://khoga1.live")
-                                        }
-                                        candidateUrl.contains("livetl") || candidateUrl.contains("thapcam") -> {
-                                            reqB.header("Referer", "https://thapcamtvt1.com/")
-                                            reqB.header("Origin", "https://thapcamtvt1.com")
-                                        }
-                                    }
+                                    val reqB = okhttp3.Request.Builder().url(candidateUrl)
+                                    applyStreamRequestHeaders(reqB, candidateUrl)
                                     val createdCall = sharedStreamOkHttpClient.newCall(reqB.build())
                                     call = createdCall
                                     activeCalls.add(createdCall)
@@ -661,6 +687,8 @@ object HlsAdBlockEngine {
                                             }
                                         }
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (_: Exception) {
                                 } finally {
                                     call?.let { activeCalls.remove(it) }
@@ -679,6 +707,8 @@ object HlsAdBlockEngine {
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             } finally {

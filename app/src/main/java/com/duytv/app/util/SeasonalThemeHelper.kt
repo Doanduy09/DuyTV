@@ -104,23 +104,48 @@ object SeasonalThemeHelper {
 
     fun solarToLunar(dd: Int, mm: Int, yy: Int): Pair<Int, Int> = convertSolar2Lunar(dd, mm, yy)
 
+    private fun getLunarMonth11(yy: Int, tz: Double): Int {
+        val off = jdFromDate(31, 12, yy) - 2415021
+        val k = floor(off / 29.530588853).toInt()
+        var nm = getNewMoonDay(k, tz)
+        if (getSunLongitude(nm, tz) >= 9) nm = getNewMoonDay(k - 1, tz)
+        return nm
+    }
+
+    private fun getLeapMonthOffset(a11: Int, tz: Double): Int {
+        val k = floor((a11 - 2415021.076998695) / 29.530588853 + 0.5).toInt()
+        var last = 0
+        var i = 1
+        var arc = getSunLongitude(getNewMoonDay(k + i, tz), tz)
+        do {
+            last = arc
+            i++
+            arc = getSunLongitude(getNewMoonDay(k + i, tz), tz)
+        } while (arc != last && i < 14)
+        return i - 1
+    }
+
     private fun convertSolar2Lunar(dd: Int, mm: Int, yy: Int, tz: Double = 7.0): Pair<Int, Int> {
         val dayNumber = jdFromDate(dd, mm, yy)
-        val k = floor((dayNumber - 2415021.0769986) / 29.530588853).toInt()
+        val k = floor((dayNumber - 2415021.076998695) / 29.530588853).toInt()
         var monthStart = getNewMoonDay(k + 1, tz)
         if (monthStart > dayNumber) monthStart = getNewMoonDay(k, tz)
-        val off = jdFromDate(31, 12, yy) - 2415021
-        val k11 = floor(off / 29.530588853).toInt()
-        var a11 = getNewMoonDay(k11, tz)
-        if (getSunLongitude(a11, tz) >= 9) a11 = getNewMoonDay(k11 - 1, tz)
+        var a11 = getLunarMonth11(yy, tz)
+        var b11 = a11
         if (a11 >= monthStart) {
-            val offPrev = jdFromDate(31, 12, yy - 1) - 2415021
-            val kPrev = floor(offPrev / 29.530588853).toInt()
-            a11 = getNewMoonDay(kPrev, tz)
-            if (getSunLongitude(a11, tz) >= 9) a11 = getNewMoonDay(kPrev - 1, tz)
+            a11 = getLunarMonth11(yy - 1, tz)
+        } else {
+            b11 = getLunarMonth11(yy + 1, tz)
         }
         val lunarDay = dayNumber - monthStart + 1
-        var lunarMonth = floor((monthStart - a11) / 29.0).toInt() + 11
+        val diff = floor((monthStart - a11) / 29.0).toInt()
+        var lunarMonth = diff + 11
+        if (b11 - a11 > 365) {
+            val leapMonthDiff = getLeapMonthOffset(a11, tz)
+            if (diff >= leapMonthDiff) {
+                lunarMonth = diff + 10
+            }
+        }
         if (lunarMonth > 12) lunarMonth -= 12
         return Pair(lunarDay, lunarMonth)
     }

@@ -1,5 +1,8 @@
 package com.duytv.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -34,9 +37,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.core.content.ContextCompat
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalConfiguration
@@ -74,11 +78,15 @@ import com.duytv.app.ui.components.TvChannelCard
 import com.duytv.app.ui.theme.*
 import com.duytv.app.util.AppUpdateManager
 import com.duytv.app.util.AppVersionInfo
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.atomic.AtomicBoolean
+
+private val hasAutoPlayedOnAppStart = AtomicBoolean(false)
 
 data class NavCategory(
     val id: String,
@@ -96,6 +104,7 @@ val NAV_CATEGORIES = listOf(
     NavCategory("phim-bo", "📺 PHIM BỘ", "phim-bo"),
     NavCategory("phim-le", "🎬 PHIM LẺ", "phim-le"),
     NavCategory("phim-thuyet-minh", "🎙️ PHIM BỘ THUYẾT MINH", "phim-thuyet-minh"),
+    NavCategory("hoat-hinh", "🧸 HOẠT HÌNH", "hoat-hinh"),
     NavCategory("tv-shows", "🎙️ TV SHOWS", "tv-shows"),
     NavCategory("hanh-dong", "⚡ HÀNH ĐỘNG", "the-loai/hanh-dong"),
     NavCategory("kinh-di", "👻 KINH DỊ", "the-loai/kinh-di"),
@@ -168,6 +177,14 @@ fun HomeScreen(
     var categoryMovies by remember { mutableStateOf<List<MovieItemDto>>(cachedListForCategory(selectedCategory.id)) }
     var categoryPage by remember { mutableIntStateOf(1) }
     var isCategoryLoadingMore by remember { mutableStateOf(false) }
+    var categoryJob by remember { mutableStateOf<Job?>(null) }
+    var favChannelsVersion by remember { mutableIntStateOf(0) }
+    var assistantRoleRefreshTick by remember { mutableIntStateOf(0) }
+    val assistantRoleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        assistantRoleRefreshTick++
+    }
     var showSourceSettingsDialog by remember { mutableStateOf(false) }
     var showSportsSourceDialog by remember { mutableStateOf(false) }
     var showPhoneCastHelpDialog by remember { mutableStateOf(false) }
@@ -233,6 +250,10 @@ fun HomeScreen(
                         ),
                         context
                     )
+                } else if (selectedCategory.id == "fav-movies") {
+                    favoriteMoviesList = AppCacheManager.favoriteMovies
+                    categoryPage = 1
+                    categoryMovies = favoriteMoviesList
                 } else if (selectedCategory.id == "tv-live") {
                     val res = try { repository.getTvAndSportsData(forceRefresh = true) } catch (_: Exception) { TvSportsData() }
                     if (res.channels.isNotEmpty() || res.matches.isNotEmpty()) {
@@ -324,13 +345,16 @@ fun HomeScreen(
                 watchHistory = synced
             }
         }
-        if (AppCacheManager.getPreferredAutoPlayLastChannel(context) && selectedCategory.id == "all") {
+        if (AppCacheManager.getPreferredAutoPlayLastChannel(context) &&
+            selectedCategory.id == "all" &&
+            hasAutoPlayedOnAppStart.compareAndSet(false, true)
+        ) {
             val lastChName = AppCacheManager.lastWatchedChannelName
             val lastCh = AppCacheManager.activeChannels.firstOrNull {
                 it.name.equals(lastChName, ignoreCase = true)
             } ?: AppCacheManager.activeChannels.firstOrNull()
             if (lastCh != null) {
-                val allUrls = lastCh.allStreamUrls()
+                val allUrls = AppCacheManager.rankHealthyStreams(lastCh.name, lastCh.allStreamUrls())
                 onPlayLiveStream(lastCh.name, allUrls.firstOrNull() ?: lastCh.streamUrl, lastCh.logoUrl, allUrls.drop(1))
             }
         }
@@ -382,6 +406,7 @@ fun HomeScreen(
 
     // When switching category tabs
     fun switchCategory(category: NavCategory) {
+        categoryJob?.cancel()
         selectedCategory = category
         onCategoryChanged(category.id)
         if (category.id == "fav-movies") {
@@ -390,31 +415,38 @@ fun HomeScreen(
             categoryMovies = favoriteMoviesList
             isCategoryLoadingMore = false
         } else if (category.id == "tv-live") {
+            isCategoryLoadingMore = false
             if (tvSportsData == null) {
-                scope.launch {
+                categoryJob = scope.launch {
                     isCategoryLoadingMore = true
-                    tvSportsData = try { repository.getTvAndSportsData() } catch (_: Exception) { TvSportsData() }
-                    isCategoryLoadingMore = false
+                    try {
+                        tvSportsData = try { repository.getTvAndSportsData() } catch (_: Exception) { TvSportsData() }
+                    } finally {
+                        isCategoryLoadingMore = false
+                    }
                 }
             }
         } else if (category.id != "all") {
             val prefill = cachedListForCategory(category.id)
-            if (prefill.isNotEmpty()) {
-                categoryMovies = prefill
-            }
-            scope.launch {
+            categoryMovies = prefill
+            categoryJob = scope.launch {
                 isCategoryLoadingMore = true
                 categoryPage = 1
-                val fetched = if (category.id == "torrent-4k") {
-                    repository.getTop4KTorrents(1)
-                } else {
-                    repository.getMoviesByCategory(category.endpoint, 1)
+                try {
+                    val fetched = if (category.id == "torrent-4k") {
+                        repository.getTop4KTorrents(1)
+                    } else {
+                        repository.getMoviesByCategory(category.endpoint, 1)
+                    }
+                    if (fetched.isNotEmpty()) {
+                        categoryMovies = fetched
+                    }
+                } finally {
+                    isCategoryLoadingMore = false
                 }
-                if (fetched.isNotEmpty()) {
-                    categoryMovies = fetched
-                }
-                isCategoryLoadingMore = false
             }
+        } else {
+            isCategoryLoadingMore = false
         }
     }
 
@@ -431,29 +463,32 @@ fun HomeScreen(
 
     // Function to load more movies for specific category
     fun loadMoreCategoryMovies() {
-        if (isCategoryLoadingMore) return
-        scope.launch {
+        if (isCategoryLoadingMore || selectedCategory.id == "fav-movies" || selectedCategory.id == "tv-live" || selectedCategory.id == "all") return
+        val activeCat = selectedCategory
+        categoryJob?.cancel()
+        categoryJob = scope.launch {
             isCategoryLoadingMore = true
-            val nextPage = categoryPage + 1
-            val newItems = if (selectedCategory.id == "torrent-4k") {
-                repository.getTop4KTorrents(nextPage)
-            } else {
-                repository.getMoviesByCategory(selectedCategory.endpoint, nextPage)
+            try {
+                val nextPage = categoryPage + 1
+                val newItems = if (activeCat.id == "torrent-4k") {
+                    repository.getTop4KTorrents(nextPage)
+                } else {
+                    repository.getMoviesByCategory(activeCat.endpoint, nextPage)
+                }
+                if (newItems.isNotEmpty() && selectedCategory.id == activeCat.id) {
+                    categoryMovies = categoryMovies + newItems
+                    categoryPage = nextPage
+                }
+            } finally {
+                isCategoryLoadingMore = false
             }
-            if (newItems.isNotEmpty()) {
-                categoryMovies = categoryMovies + newItems
-                categoryPage = nextPage
-            }
-            isCategoryLoadingMore = false
         }
     }
 
     val config = LocalConfiguration.current
     val screenWidthDp = config.screenWidthDp
     val screenHeightDp = config.screenHeightDp
-    val isInMultiWindow = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-        (context as? android.app.Activity)?.isInMultiWindowMode == true
-    } else false
+    val isInMultiWindow = (context as? android.app.Activity)?.isInMultiWindowMode == true
     val screenConfig = remember(context, screenWidthDp, screenHeightDp, config.orientation) {
         com.duytv.app.util.HardwareOptimizer.detectScreenConfig(context, screenWidthDp, screenHeightDp)
     }
@@ -471,18 +506,16 @@ fun HomeScreen(
     var showTvCompanionDialog by remember { mutableStateOf(false) }
     var showSystemDiagDialog by remember { mutableStateOf(false) }
     var isSeniorModeActive by remember { mutableStateOf(com.duytv.app.util.SeniorModeManager.isSeniorMode(context)) }
-    val isDefaultVoiceAssistant = remember(currentHeartbeatMillis, showSystemDiagDialog) {
+    val isDefaultVoiceAssistant = remember(currentHeartbeatMillis, showSystemDiagDialog, assistantRoleRefreshTick) {
         com.duytv.app.service.AssistantRoleHelper.isDefaultAssistant(context)
     }
-    var bootChannelTriggered by remember { mutableStateOf(false) }
     LaunchedEffect(tvSportsData) {
-        if (!bootChannelTriggered && screenConfig.isTv) {
+        if (screenConfig.isTv) {
             val bootId = com.duytv.app.util.SeniorModeManager.getBootChannelId(context)
             if (bootId.isNotBlank()) {
                 val ch = (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels)
                     .firstOrNull { it.id == bootId || it.name.equals(bootId, ignoreCase = true) }
-                if (ch != null) {
-                    bootChannelTriggered = true
+                if (ch != null && hasAutoPlayedOnAppStart.compareAndSet(false, true)) {
                     val ranked = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
                     onPlayLiveStream(ch.name, ranked.firstOrNull() ?: ch.streamUrl, ch.logoUrl, ranked.drop(1))
                 }
@@ -497,10 +530,13 @@ fun HomeScreen(
     val horizontalPad = screenConfig.horizontalPaddingDp.dp
     val isTvDeviceCheck = screenConfig.isTv
     val verticalPad = screenConfig.verticalPaddingDp.dp
+    val effectiveContentWidthDp = if (capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.TABLET_NAV_RAIL) {
+        (screenWidthDp - 74).coerceAtLeast(320)
+    } else screenWidthDp
     val gridColumns = when {
         screenConfig.isTv -> 6
-        screenWidthDp >= 900 -> 5
-        screenWidthDp >= 580 -> 4
+        effectiveContentWidthDp >= 900 -> 5
+        effectiveContentWidthDp >= 580 -> 4
         else -> 3
     }
 
@@ -525,9 +561,14 @@ fun HomeScreen(
         val quocte = chs.filter {
             it.groupTitle == "Kênh Quốc Tế VIP"
         }
-        val used = (vtv + thvl + htv + sctv + vtvcab + quocte).map { it.id }.toSet()
-        val tinh = chs.filter { it.id !in used }
+        val used = (vtv + thvl + htv + sctv + vtvcab + quocte)
+            .map { MovieRepository.normalizeChannelKey(it.name) }
+            .toSet()
+        val tinh = chs.filter { MovieRepository.normalizeChannelKey(it.name) !in used }
         arrayOf(vtv, thvl, htv, sctv, vtvcab, quocte, tinh)
+    }
+    val favChannelsMemo = remember(tvSportsData, favChannelsVersion) {
+        tvSportsData?.channels.orEmpty().filter { AppCacheManager.isFavoriteChannel(it.name) }
     }
 
     var seasonalMode by remember { mutableStateOf(SeasonalThemeHelper.getSavedMode(context)) }
@@ -545,11 +586,7 @@ fun HomeScreen(
         }
         val filter = android.content.IntentFilter(SeasonalThemeHelper.ACTION_SEASON_SYNC)
         try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(receiver, filter, android.content.Context.RECEIVER_EXPORTED)
-            } else {
-                context.registerReceiver(receiver, filter)
-            }
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         } catch (_: Exception) {}
         onDispose {
             try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
@@ -613,9 +650,11 @@ fun HomeScreen(
         }
         val isMobileBottomShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.MOBILE_BOTTOM_BAR
         val isTabletRailShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.TABLET_NAV_RAIL
-        val hotMatchAlert = remember(tvSportsData) {
-            com.duytv.app.util.MatchAlertEngine.findHotMatchAlert(tvSportsData?.matches.orEmpty())
+        val epgMinuteBucket = currentHeartbeatMillis / 60_000L
+        val hotMatchAlert = remember(tvSportsData, currentHeartbeatMillis / 30_000L) {
+            com.duytv.app.util.MatchAlertEngine.findHotMatchAlert(tvSportsData?.matches.orEmpty(), currentHeartbeatMillis)
         }
+        if (!isSeniorModeActive) {
         Row(modifier = Modifier.fillMaxSize()) {
             if (isTabletRailShell) {
                 Column(
@@ -624,6 +663,7 @@ fun HomeScreen(
                         .fillMaxHeight()
                         .background(Color(0xCC0D1322))
                         .border(1.dp, Color(0x22FFFFFF))
+                        .verticalScroll(rememberScrollState())
                         .padding(vertical = 14.dp, horizontal = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -633,6 +673,7 @@ fun HomeScreen(
                         Triple("TV &\nBóng", "⚽", selectedCategory.id == "tv-live") to {
                             NAV_CATEGORIES.firstOrNull { it.id == "tv-live" }?.let { switchCategory(it) }
                         },
+                        Triple("Giọng\nNói", "🎙️", false) to { com.duytv.app.MainActivity.triggerInAppVoice() },
                         Triple("Tìm\nKiếm", "🔍", false) to { onOpenSearch() },
                         Triple("Nguồn\nPhim", "⚙", false) to { showSourceSettingsDialog = true },
                         Triple("TV\nRemote", "📡", showTvCompanionDialog) to { showTvCompanionDialog = true }
@@ -693,7 +734,9 @@ fun HomeScreen(
                                             .background(Color(0xFF059669))
                                             .clickable {
                                                 try {
-                                                    context.startActivity(com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context))
+                                                    assistantRoleLauncher.launch(
+                                                        com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context)
+                                                    )
                                                 } catch (_: Exception) {
                                                     showSystemDiagDialog = true
                                                 }
@@ -946,6 +989,43 @@ fun HomeScreen(
 
                             Spacer(modifier = Modifier.width(6.dp))
 
+                            // 🎙️ Nút Trợ Lý Giọng Nói 1-Chạm (cho Điện thoại, Tablet & TV)
+                            val voiceBtnInter = remember { MutableInteractionSource() }
+                            val voiceBtnFoc by voiceBtnInter.collectIsFocusedAsState()
+                            val voiceBtnPress by voiceBtnInter.collectIsPressedAsState()
+                            val voiceBtnActive = voiceBtnFoc || voiceBtnPress
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (voiceBtnActive) AccentRed else Color(0xFF0E3A4D))
+                                    .border(
+                                        width = if (voiceBtnActive) 1.5.dp else 1.dp,
+                                        color = if (voiceBtnActive) Color.White else Color(0xFF00E5FF),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable(interactionSource = voiceBtnInter, indication = null) {
+                                        com.duytv.app.MainActivity.triggerInAppVoice()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Mic,
+                                    contentDescription = "Điều khiển giọng nói",
+                                    tint = if (voiceBtnActive) Color.White else Color(0xFF00E5FF),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "NÓI",
+                                    color = if (voiceBtnActive) Color.White else Color(0xFF00E5FF),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
                             // Nút 🩺 Chẩn Đoán, Trợ Lý Giọng Nói Mặc Định & Chế Độ Ông Bà
                             val diagInter = remember { MutableInteractionSource() }
                             val diagFoc by diagInter.collectIsFocusedAsState()
@@ -1162,7 +1242,8 @@ fun HomeScreen(
                             val updateFoc by updateInter.collectIsFocusedAsState()
                             val updatePress by updateInter.collectIsPressedAsState()
                             val updateActive = updateFoc || updatePress
-                            val hasNewUpdate = remoteUpdateInfo != null && remoteUpdateInfo!!.versionCode > currentVersionCode
+                            val updateInfoSnap = remoteUpdateInfo
+                            val hasNewUpdate = updateInfoSnap != null && updateInfoSnap.versionCode > currentVersionCode
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1186,8 +1267,8 @@ fun HomeScreen(
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
-                                    text = if (hasNewUpdate) {
-                                        "🚀 BẢN MỚI v${remoteUpdateInfo!!.versionName}"
+                                    text = if (updateInfoSnap != null && updateInfoSnap.versionCode > currentVersionCode) {
+                                        "🚀 BẢN MỚI v${updateInfoSnap.versionName}"
                                     } else {
                                         "🔄 v$currentVersionName"
                                     },
@@ -1278,7 +1359,10 @@ fun HomeScreen(
                                         text = "⏱️ TIẾP TỤC XEM (TỰ NHỚ TẬP & PHÚT ĐANG COI)",
                                         color = TextWhite,
                                         fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                                     )
                                     val clearHistInter = remember { MutableInteractionSource() }
                                     val clearHistFoc by clearHistInter.collectIsFocusedAsState()
@@ -1470,12 +1554,18 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    ) {
                                         Text(
                                             text = "📺 TRUYỀN HÌNH TRỰC TIẾP & BÓNG ĐÁ HD",
                                             color = TextWhite,
                                             fontSize = 18.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Box(
@@ -1523,11 +1613,22 @@ fun HomeScreen(
                                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                                             contentPadding = PaddingValues(horizontal = 4.dp)
                                         ) {
-                                            items(sportsSnapshot.channels, key = { it.id }) { channel ->
+                                            itemsIndexed(sportsSnapshot.channels, key = { idx, ch -> "home_ch_${idx}_${ch.id}" }) { _, channel ->
                                                 TvChannelCard(
                                                     channel = channel,
+                                                    epgMinuteBucket = epgMinuteBucket,
                                                     onClick = {
-                                                        onPlayLiveStream(channel.name, channel.streamUrl, channel.logoUrl, channel.backupUrls)
+                                                        val ranked = AppCacheManager.rankHealthyStreams(channel.name, channel.allStreamUrls())
+                                                        onPlayLiveStream(channel.name, ranked.firstOrNull() ?: channel.streamUrl, channel.logoUrl, ranked.drop(1))
+                                                    },
+                                                    onLongClick = {
+                                                        val nowFav = AppCacheManager.toggleFavoriteChannel(context, channel.name)
+                                                        favChannelsVersion++
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (nowFav) "⭐ Đã ghim '${channel.name}' vào Yêu thích" else "Đã bỏ ghim '${channel.name}'",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
                                                     }
                                                 )
                                             }
@@ -1650,6 +1751,10 @@ fun HomeScreen(
                         }
                     }
 
+                } else if (selectedCategory.id == "fav-movies") {
+                    favoriteMoviesList = AppCacheManager.favoriteMovies
+                    categoryPage = 1
+                    categoryMovies = favoriteMoviesList
                 } else if (selectedCategory.id == "tv-live") {
                     val sports = tvSportsData ?: TvSportsData()
 
@@ -1661,18 +1766,22 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
+                                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                     Text(
                                         text = "⚽ TRỰC TIẾP BÓNG ĐÁ & KÊNH TRUYỀN HÌNH HD",
                                         color = TextWhite,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.ExtraBold
+                                        fontSize = if (screenWidthDp < 600) 16.sp else 20.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = "Gộp kênh trùng & tự nhảy link dự phòng • Đã lọc trận kết thúc • ${sports.channels.size} kênh truyền hình",
                                         color = TextDim,
-                                        fontSize = 12.sp
+                                        fontSize = 12.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
@@ -1711,9 +1820,7 @@ fun HomeScreen(
 
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            val favChannels = sports.channels.filter {
-                                AppCacheManager.isFavoriteChannel(it.name)
-                            }
+                            val favChannels = favChannelsMemo
                             val vtvCount = channelGroupsMemo[0].size
                             val thvlCount = channelGroupsMemo[1].size
                             val htvCount = channelGroupsMemo[2].size
@@ -1790,7 +1897,7 @@ fun HomeScreen(
                     }
 
                     val showChannels = (tvSubFilter == "all" || tvSubFilter == "fav" || tvSubFilter == "tv" || tvSubFilter == "thvl" || tvSubFilter == "vtv" || tvSubFilter == "htv" || tvSubFilter == "sctv" || tvSubFilter == "vtvcab" || tvSubFilter == "quocte" || tvSubFilter == "tinh")
-                    val favChannelList = sports.channels.filter { AppCacheManager.isFavoriteChannel(it.name) }
+                    val favChannelList = favChannelsMemo
                     val vtvChannels = channelGroupsMemo[0]
                     val thvlChannels = channelGroupsMemo[1]
                     val htvChannels = channelGroupsMemo[2]
@@ -1877,11 +1984,22 @@ fun HomeScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                                 contentPadding = PaddingValues(horizontal = 4.dp)
                                             ) {
-                                                items(groupList, key = { it.id }) { channel ->
+                                                itemsIndexed(groupList, key = { idx, ch -> "grp_${groupHeader.hashCode()}_${idx}_${ch.id}" }) { _, channel ->
                                                     TvChannelCard(
                                                         channel = channel,
+                                                        epgMinuteBucket = epgMinuteBucket,
                                                         onClick = {
-                                                            onPlayLiveStream(channel.name, channel.streamUrl, channel.logoUrl, channel.backupUrls)
+                                                            val ranked = AppCacheManager.rankHealthyStreams(channel.name, channel.allStreamUrls())
+                                                            onPlayLiveStream(channel.name, ranked.firstOrNull() ?: channel.streamUrl, channel.logoUrl, ranked.drop(1))
+                                                        },
+                                                        onLongClick = {
+                                                            val nowFav = AppCacheManager.toggleFavoriteChannel(context, channel.name)
+                                                            favChannelsVersion++
+                                                            Toast.makeText(
+                                                                context,
+                                                                if (nowFav) "⭐ Đã ghim '${channel.name}' vào Yêu thích" else "Đã bỏ ghim '${channel.name}'",
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
                                                         }
                                                     )
                                                 }
@@ -1933,21 +2051,23 @@ fun HomeScreen(
 
                     // Chia số cột tự động theo thiết bị (6 cột TV, 5 cột Tablet ngang, 4 cột Fold mở/Tablet dọc, 3 cột Phone dọc)
                     val rows = categoryMovies.chunked(gridColumns)
-                    itemsIndexed(rows, key = { idx, row -> "cat_row_${idx}_${row.firstOrNull()?.slug ?: idx}" }) { index, rowMovies ->
+                    val canPaginateCategory = selectedCategory.id != "fav-movies" && selectedCategory.id != "tv-live" && selectedCategory.id != "all"
+                    itemsIndexed(rows, key = { idx, row -> "cat_row_${selectedCategory.id}_${idx}_${row.firstOrNull()?.slug ?: idx}" }) { index, rowMovies ->
                         // Auto-load next page when user scrolls near the end of loaded rows
-                        if (index >= rows.size - 2 && !isCategoryLoadingMore) {
-                            LaunchedEffect(index) {
+                        if (canPaginateCategory && index >= rows.size - 2 && !isCategoryLoadingMore) {
+                            LaunchedEffect(selectedCategory.id, index) {
                                 loadMoreCategoryMovies()
                             }
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             for (movie in rowMovies) {
                                 MovieCard(
                                     movie = movie,
+                                    cardWidth = null,
                                     onClick = { onMovieSelected(movie.slug) },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1962,52 +2082,54 @@ fun HomeScreen(
                         }
                     }
 
-                    // Bottom "Tải thêm phim" Card
-                    item {
-                        val loadMoreInter = remember { MutableInteractionSource() }
-                        val isLoadMoreFoc by loadMoreInter.collectIsFocusedAsState()
+                    // Bottom "Tải thêm phim" Card (ẩn ở danh sách local Phim Yêu Thích)
+                    if (canPaginateCategory) {
+                        item {
+                            val loadMoreInter = remember { MutableInteractionSource() }
+                            val isLoadMoreFoc by loadMoreInter.collectIsFocusedAsState()
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(56.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (isLoadMoreFoc) AccentRed else CardBg)
-                                .border(
-                                    width = if (isLoadMoreFoc) 2.dp else 0.dp,
-                                    color = Color.White,
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .clickable(interactionSource = loadMoreInter, indication = null) {
-                                    loadMoreCategoryMovies()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isCategoryLoadingMore) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isLoadMoreFoc) AccentRed else CardBg)
+                                    .border(
+                                        width = if (isLoadMoreFoc) 2.dp else 0.dp,
                                         color = Color.White,
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp
+                                        shape = RoundedCornerShape(8.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text("ĐANG TẢI THÊM PHIM MỚI...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "TẢI THÊM 24 PHIM TIẾP THEO (TRANG ${categoryPage + 1})",
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    .clickable(interactionSource = loadMoreInter, indication = null) {
+                                        loadMoreCategoryMovies()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isCategoryLoadingMore) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text("ĐANG TẢI THÊM PHIM MỚI...", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "TẢI THÊM 24 PHIM TIẾP THEO (TRANG ${categoryPage + 1})",
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2019,16 +2141,17 @@ fun HomeScreen(
                 }
             }
         }
+        }
 
         // Thanh điều hướng đáy cho Điện thoại cầm dọc (< 600dp) — tối ưu thao tác 1 tay
-        if (isMobileBottomShell) {
+        if (isMobileBottomShell && !isSeniorModeActive) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(Color(0xEE0B101D))
                     .border(1.dp, Color(0x22FFFFFF))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2037,6 +2160,7 @@ fun HomeScreen(
                     Triple("TV & Bóng", "⚽", selectedCategory.id == "tv-live") to {
                         NAV_CATEGORIES.firstOrNull { it.id == "tv-live" }?.let { switchCategory(it) }
                     },
+                    Triple("Giọng Nói", "🎙️", false) to { com.duytv.app.MainActivity.triggerInAppVoice() },
                     Triple("Tìm Kiếm", "🔍", false) to { onOpenSearch() },
                     Triple("TV Remote", "📡", showTvCompanionDialog) to { showTvCompanionDialog = true }
                 )
@@ -2047,7 +2171,7 @@ fun HomeScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (active) AccentRed.copy(alpha = 0.25f) else Color.Transparent)
                             .clickable { action() }
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(text = emoji, fontSize = 16.sp)
@@ -2055,7 +2179,8 @@ fun HomeScreen(
                             text = label,
                             color = if (active) Color.White else TextDim,
                             fontSize = 10.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
                     }
                 }
@@ -2063,26 +2188,30 @@ fun HomeScreen(
         }
 
         if (isSeniorModeActive) {
+            BackHandler {
+                isSeniorModeActive = false
+                com.duytv.app.util.SeniorModeManager.setSeniorMode(context, false)
+            }
             val seniorChannels = remember(tvSportsData) {
                 com.duytv.app.util.SeniorModeManager.selectSeniorChannels(
-                    (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels).distinctBy { it.id },
+                    (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels)
+                        .distinctBy { MovieRepository.normalizeChannelKey(it.name) },
                     limit = 6
                 )
             }
+            val seniorCols = if (screenWidthDp < 600) 2 else 3
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color(0xF50B101D))
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = if (screenWidthDp < 600) 14.dp else 24.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("👴 CHẾ ĐỘ XEM NHANH GIA ĐÌNH", color = Color(0xFFFDE047), fontSize = 22.sp, fontWeight = FontWeight.Black)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val seniorHeaderButtons: @Composable () -> Unit = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = if (screenWidthDp < 600) Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()) else Modifier
+                    ) {
                         val voiceInter = remember { MutableInteractionSource() }
                         val voiceFoc by voiceInter.collectIsFocusedAsState()
                         Box(
@@ -2091,11 +2220,11 @@ fun HomeScreen(
                                 .background(if (voiceFoc) AccentRed else Color(0xFF059669))
                                 .border(if (voiceFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
                                 .clickable(interactionSource = voiceInter, indication = null) {
-                                    com.duytv.app.MainActivity.dispatchVoiceKeyFromOverlay()
+                                    com.duytv.app.MainActivity.triggerInAppVoice()
                                 }
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Text("🎙️ NÓI ĐỂ MỞ KÊNH", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                            Text("🎙️ NÓI ĐỂ MỞ KÊNH", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
                         }
                         val exitInter = remember { MutableInteractionSource() }
                         val exitFoc by exitInter.collectIsFocusedAsState()
@@ -2110,18 +2239,41 @@ fun HomeScreen(
                                 }
                                 .padding(horizontal = 14.dp, vertical = 10.dp)
                         ) {
-                            Text("Thoát chế độ đơn giản", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("Thoát chế độ đơn giản", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
+                    }
+                }
+                if (screenWidthDp < 600) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("👴 CHẾ ĐỘ XEM NHANH GIA ĐÌNH", color = Color(0xFFFDE047), fontSize = 18.sp, fontWeight = FontWeight.Black)
+                        seniorHeaderButtons()
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "👴 CHẾ ĐỘ XEM NHANH GIA ĐÌNH",
+                            color = Color(0xFFFDE047),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 12.dp)
+                        )
+                        seniorHeaderButtons()
                     }
                 }
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    for (row in seniorChannels.chunked(3)) {
+                    for (row in seniorChannels.chunked(seniorCols)) {
                         Row(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             for (ch in row) {
                                 val tileInter = remember { MutableInteractionSource() }
@@ -2137,23 +2289,24 @@ fun HomeScreen(
                                             val ranked = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
                                             onPlayLiveStream(ch.name, ranked.firstOrNull() ?: ch.streamUrl, ch.logoUrl, ranked.drop(1))
                                         }
-                                        .padding(16.dp),
+                                        .padding(14.dp),
                                     verticalArrangement = Arrangement.Center,
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Text("📺", fontSize = 32.sp)
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("📺", fontSize = if (screenWidthDp < 600) 26.sp else 32.sp)
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = ch.name,
                                         color = Color.White,
-                                        fontSize = 20.sp,
+                                        fontSize = if (screenWidthDp < 600) 16.sp else 20.sp,
                                         fontWeight = FontWeight.Black,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 2
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
+                            repeat(seniorCols - row.size) { Spacer(modifier = Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -2166,7 +2319,17 @@ fun HomeScreen(
                 capabilityProfile = capabilityProfile,
                 isDefaultAssistant = isDefaultVoiceAssistant,
                 isSeniorMode = isSeniorModeActive,
-                channels = (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels).distinctBy { it.id },
+                channels = (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels)
+                    .distinctBy { MovieRepository.normalizeChannelKey(it.name) },
+                onRequestDefaultAssistant = {
+                    try {
+                        assistantRoleLauncher.launch(
+                            com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context)
+                        )
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "Vào Cài đặt -> Ứng dụng mặc định -> Trợ lý kỹ thuật số -> Chọn DuyTV", Toast.LENGTH_LONG).show()
+                    }
+                },
                 onToggleSeniorMode = { enabled ->
                     isSeniorModeActive = enabled
                     com.duytv.app.util.SeniorModeManager.setSeniorMode(context, enabled)
@@ -2217,20 +2380,26 @@ fun HomeScreen(
             val localIp = remember { com.duytv.app.util.DlnaMediaRenderer.getLocalIpv4Address() }
             val webHubUrl = remember(localIp) { "http://$localIp:8888" }
             val qrMatrix = remember(webHubUrl) { com.duytv.app.util.QrCodeGenerator.encode(webHubUrl) }
-            androidx.compose.ui.window.Dialog(onDismissRequest = { showPhoneCastHelpDialog = false }) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = { showPhoneCastHelpDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
                 Box(
                     modifier = Modifier
-                        .width(660.dp)
+                        .widthIn(max = 660.dp)
+                        .fillMaxWidth(0.94f)
                         .background(Color(0xFF151D30), RoundedCornerShape(16.dp))
                         .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(16.dp))
-                        .padding(24.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp)
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             text = "📲 KẾT NỐI & TRUYỀN TỪ ĐIỆN THOẠI",
                             color = Color.White,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Black
+                            fontSize = if (screenWidthDp < 600) 15.sp else 18.sp,
+                            fontWeight = FontWeight.Black,
+                            textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Box(
@@ -2246,17 +2415,10 @@ fun HomeScreen(
                             )
                         }
                         Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color(0xFF0B0F19), RoundedCornerShape(12.dp))
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Cột trái: Mã QR Quét 1 Chạm
+                        val qrBlock: @Composable () -> Unit = {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(end = 16.dp)
+                                modifier = if (screenWidthDp >= 600) Modifier.padding(end = 16.dp) else Modifier.padding(bottom = 12.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -2288,9 +2450,9 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-
-                            // Cột phải: 2 Cách Truyền
-                            Column(modifier = Modifier.weight(1f)) {
+                        }
+                        val instructionsBlock: @Composable (Modifier) -> Unit = { mod ->
+                            Column(modifier = mod) {
                                 Text(
                                     text = "1. TRUYỀN QUA BỘ SƯU TẬP (SAMSUNG / ANDROID):",
                                     color = Color(0xFF00E5FF),
@@ -2313,11 +2475,34 @@ fun HomeScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Đưa Camera điện thoại quét Mã QR bên trái hoặc mở trình duyệt vào:\n$webHubUrl\n(Chọn ảnh/video từ máy là bay lên Tivi ngay!)",
+                                    text = "Đưa Camera điện thoại quét Mã QR hoặc mở trình duyệt vào:\n$webHubUrl\n(Chọn ảnh/video từ máy là bay lên Tivi ngay!)",
                                     color = Color(0xFFE2E8F0),
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp
                                 )
+                            }
+                        }
+                        if (screenWidthDp < 600) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0B0F19), RoundedCornerShape(12.dp))
+                                    .padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                qrBlock()
+                                instructionsBlock(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFF0B0F19), RoundedCornerShape(12.dp))
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                qrBlock()
+                                instructionsBlock(Modifier.weight(1f))
                             }
                         }
                         Spacer(modifier = Modifier.height(16.dp))
@@ -2349,8 +2534,7 @@ fun HomeScreen(
             )
         }
 
-        if (selectedMatchForStreams != null) {
-            val match = selectedMatchForStreams!!
+        selectedMatchForStreams?.let { match ->
             Dialog(
                 onDismissRequest = { selectedMatchForStreams = null },
                 properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2699,10 +2883,11 @@ fun AppUpdateDialog(
                                 }
                             }
 
-                            if (!statusMessage.isNullOrBlank()) {
+                            val currentStatusMsg = statusMessage
+                            if (!currentStatusMsg.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = statusMessage!!,
+                                    text = currentStatusMsg,
                                     color = Color(0xFFFFD600),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2753,16 +2938,18 @@ fun AppUpdateDialog(
                                     downloadProgress = 1
                                     statusMessage = "Đang tải từ máy chủ tốc độ cao..."
                                     scope.launch {
-                                        AppUpdateManager.downloadAndInstallApk(
-                                            context = context,
-                                            versionInfo = targetInfo,
-                                            onProgress = { pct -> downloadProgress = pct },
-                                            onError = { err ->
-                                                isDownloading = false
-                                                statusMessage = err
-                                            }
-                                        )
-                                        isDownloading = false
+                                        try {
+                                            AppUpdateManager.downloadAndInstallApk(
+                                                context = context,
+                                                versionInfo = targetInfo,
+                                                onProgress = { pct -> downloadProgress = pct },
+                                                onError = { err ->
+                                                    statusMessage = err
+                                                }
+                                            )
+                                        } finally {
+                                            isDownloading = false
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -2837,7 +3024,9 @@ fun MovieSwimlaneWithMore(
                 color = TextWhite,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 12.dp)
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(bottom = 12.dp, end = 8.dp)
             )
 
             val seeAllInter = remember { MutableInteractionSource() }
@@ -2859,7 +3048,7 @@ fun MovieSwimlaneWithMore(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(end = 32.dp)
         ) {
-            items(movies, key = { it.slug + it.name }) { movie ->
+            itemsIndexed(movies, key = { idx, m -> "swim_${idx}_${m.source}_${m.slug}" }) { _, movie ->
                 MovieCard(
                     movie = movie,
                     onClick = { onMovieClick(movie.slug) }
@@ -3049,7 +3238,9 @@ fun SourceSettingsDialog(
                     )
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         presets.forEach { (name, url) ->
@@ -3507,7 +3698,9 @@ fun SportsSourceSettingsDialog(
                     )
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         sportsPresets.forEach { (name, url) ->
@@ -3632,7 +3825,10 @@ fun SportsSourceSettingsDialog(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        currentSportsSources.forEachIndexed { index, (name, url) ->
+                        val customSportsSet = remember(refreshKey) {
+                            RemoteConfigManager.getCustomSportsSources(context).toSet()
+                        }
+                        currentSportsSources.forEachIndexed { _, (name, url) ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3641,7 +3837,7 @@ fun SportsSourceSettingsDialog(
                                 Box(modifier = Modifier.weight(1f)) {
                                     SourceItemRow(name = name, url = url)
                                 }
-                                if (index >= 2) {
+                                if (url in customSportsSet) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     val delInter = remember { MutableInteractionSource() }
                                     val delFoc by delInter.collectIsFocusedAsState()
@@ -3675,6 +3871,7 @@ private fun SystemDiagnosticsAndAssistantDialog(
     isDefaultAssistant: Boolean,
     isSeniorMode: Boolean,
     channels: List<TvChannel>,
+    onRequestDefaultAssistant: () -> Unit,
     onToggleSeniorMode: (Boolean) -> Unit,
     onOpenCompanion: () -> Unit,
     onDismiss: () -> Unit
@@ -3692,6 +3889,7 @@ private fun SystemDiagnosticsAndAssistantDialog(
                 .fillMaxWidth()
                 .background(Color(0xFF0F172A), RoundedCornerShape(16.dp))
                 .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -3700,12 +3898,23 @@ private fun SystemDiagnosticsAndAssistantDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🩺 CHẨN ĐOÁN & GIỌNG NÓI MẶC ĐỊNH", color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Black)
+                Text(
+                    text = "🩺 CHẨN ĐOÁN & GIỌNG NÓI MẶC ĐỊNH",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                val closeInter = remember { MutableInteractionSource() }
+                val closeFoc by closeInter.collectIsFocusedAsState()
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF334155))
-                        .clickable { onDismiss() }
+                        .background(if (closeFoc) AccentRed else Color(0xFF334155))
+                        .border(if (closeFoc) 1.5.dp else 0.dp, Color.White, RoundedCornerShape(8.dp))
+                        .clickable(interactionSource = closeInter, indication = null) { onDismiss() }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text("Đóng", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -3736,29 +3945,31 @@ private fun SystemDiagnosticsAndAssistantDialog(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val roleInter = remember { MutableInteractionSource() }
+                val roleFoc by roleInter.collectIsFocusedAsState()
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF059669))
-                        .clickable {
-                            try {
-                                context.startActivity(com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context))
-                            } catch (_: Exception) {
-                                Toast.makeText(context, "Vào Cài đặt -> Ứng dụng mặc định -> Trợ lý kỹ thuật số -> Chọn DuyTV", Toast.LENGTH_LONG).show()
-                            }
+                        .background(if (roleFoc) AccentRed else Color(0xFF059669))
+                        .border(if (roleFoc) 2.dp else 0.dp, Color.White, RoundedCornerShape(8.dp))
+                        .clickable(interactionSource = roleInter, indication = null) {
+                            onRequestDefaultAssistant()
                         }
                         .padding(vertical = 10.dp, horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text("🎙️ Đặt DuyTV làm Trợ Lý Mặc Định", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black, textAlign = TextAlign.Center)
                 }
+                val seniorInter = remember { MutableInteractionSource() }
+                val seniorFoc by seniorInter.collectIsFocusedAsState()
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSeniorMode) AccentRed else Color(0xFF1D4ED8))
-                        .clickable {
+                        .background(if (seniorFoc) AccentRed else if (isSeniorMode) Color(0xFFB91C1C) else Color(0xFF1D4ED8))
+                        .border(if (seniorFoc) 2.dp else 0.dp, Color.White, RoundedCornerShape(8.dp))
+                        .clickable(interactionSource = seniorInter, indication = null) {
                             onToggleSeniorMode(!isSeniorMode)
                             onDismiss()
                         }
@@ -3776,12 +3987,15 @@ private fun SystemDiagnosticsAndAssistantDialog(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val bootInter = remember { MutableInteractionSource() }
+                val bootFoc by bootInter.collectIsFocusedAsState()
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (bootChannelId.isNotBlank()) Color(0xFF0F766E) else Color(0xFF334155))
-                        .clickable {
+                        .background(if (bootFoc) AccentRed else if (bootChannelId.isNotBlank()) Color(0xFF0F766E) else Color(0xFF334155))
+                        .border(if (bootFoc) 2.dp else 0.dp, Color.White, RoundedCornerShape(8.dp))
+                        .clickable(interactionSource = bootInter, indication = null) {
                             val nextId = if (bootChannelId.isNotBlank()) "" else (defaultBootCh?.id ?: "vtv1")
                             bootChannelId = nextId
                             com.duytv.app.util.SeniorModeManager.setBootChannelId(context, nextId)
@@ -3801,12 +4015,15 @@ private fun SystemDiagnosticsAndAssistantDialog(
                         fontWeight = FontWeight.Bold
                     )
                 }
+                val compInter = remember { MutableInteractionSource() }
+                val compFoc by compInter.collectIsFocusedAsState()
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF0284C7))
-                        .clickable { onOpenCompanion() }
+                        .background(if (compFoc) AccentRed else Color(0xFF0284C7))
+                        .border(if (compFoc) 2.dp else 0.dp, Color.White, RoundedCornerShape(8.dp))
+                        .clickable(interactionSource = compInter, indication = null) { onOpenCompanion() }
                         .padding(vertical = 9.dp, horizontal = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -3839,8 +4056,16 @@ private fun TvCompanionRemoteDialog(
             if (target != null && spoken.isNotBlank()) {
                 scope.launch {
                     val ok = com.duytv.app.util.TvCompanionClient.sendVoiceCommand(target.ip, spoken, target.port)
-                    statusText = if (ok) "🎙️ Đã nói tới ${target.name}: \"$spoken\"" else "❌ Không gửi được giọng nói tới ${target.ip}"
+                    if (ok) {
+                        statusText = "🎙️ Đã nói tới ${target.name}: \"$spoken\""
+                        reportSuccess("Đã gửi lệnh: $spoken")
+                    } else {
+                        statusText = "❌ Không gửi được giọng nói tới ${target.ip}"
+                        reportError("Không kết nối được ${target.ip}")
+                    }
                 }
+            } else {
+                reportError("Chưa chọn TV mục tiêu")
             }
         }
     }
@@ -3887,6 +4112,7 @@ private fun TvCompanionRemoteDialog(
                 .fillMaxWidth()
                 .background(Color(0xFF111827), RoundedCornerShape(16.dp))
                 .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(16.dp))
+                .verticalScroll(rememberScrollState())
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.duytv.app.MainActivity
 import com.duytv.app.VoiceOverlayActivity
+import com.duytv.app.util.HardwareOptimizer
 import com.duytv.app.util.LanCommandReceiver
 import com.duytv.app.util.LanMediaServer
 import java.lang.ref.WeakReference
@@ -41,6 +42,8 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
             }
         }
 
+        private const val MAX_BFS_NODES = 300
+
         fun captureScreenContext(maxLabels: Int = 15): ScreenUiSnapshot {
             val svc = instanceRef?.get() ?: return ScreenUiSnapshot()
             val root = try { svc.rootInActiveWindow } catch (_: Exception) { null } ?: return ScreenUiSnapshot()
@@ -48,9 +51,11 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
             val labels = LinkedHashSet<String>()
             val queue = LinkedList<AccessibilityNodeInfo>()
             queue.add(root)
+            var visited = 0
             try {
-                while (queue.isNotEmpty() && labels.size < maxLabels) {
+                while (queue.isNotEmpty() && labels.size < maxLabels && visited < MAX_BFS_NODES) {
                     val node = queue.poll() ?: continue
+                    visited++
                     val rawText = node.text?.toString()?.trim()?.takeIf { it.isNotBlank() }
                         ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }
                     if (rawText != null && rawText.length in 2..60 && (node.isClickable || node.isFocusable)) {
@@ -86,9 +91,11 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
             val root = try { svc.rootInActiveWindow } catch (_: Exception) { null } ?: return false
             val queue = LinkedList<AccessibilityNodeInfo>()
             queue.add(root)
+            var visited = 0
             try {
-                while (queue.isNotEmpty()) {
+                while (queue.isNotEmpty() && visited < MAX_BFS_NODES) {
                     val node = queue.poll() ?: continue
+                    visited++
                     val text = node.text?.toString()?.trim().orEmpty()
                     val desc = node.contentDescription?.toString()?.trim().orEmpty()
                     if (text.contains(q, ignoreCase = true) || desc.contains(q, ignoreCase = true)) {
@@ -100,11 +107,14 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
                                     @Suppress("DEPRECATION")
                                     try { clickableTarget.recycle() } catch (_: Exception) {}
                                 }
-                                if (node !== root) {
-                                    @Suppress("DEPRECATION")
-                                    try { node.recycle() } catch (_: Exception) {}
+                                if (clicked) {
+                                    if (node !== root) {
+                                        @Suppress("DEPRECATION")
+                                        try { node.recycle() } catch (_: Exception) {}
+                                    }
+                                    return true
                                 }
-                                return clicked
+                                break
                             }
                             val nextParent = clickableTarget.parent
                             if (clickableTarget !== node && clickableTarget !== root) {
@@ -113,13 +123,12 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
                             }
                             clickableTarget = nextParent
                         }
-                        if (node.isFocusable) {
-                            val clicked = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        if (node.isFocusable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                             if (node !== root) {
                                 @Suppress("DEPRECATION")
                                 try { node.recycle() } catch (_: Exception) {}
                             }
-                            return clicked
+                            return true
                         }
                     }
                     for (i in 0 until node.childCount) {
@@ -151,9 +160,11 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
             val action = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
             val queue = LinkedList<AccessibilityNodeInfo>()
             queue.add(root)
+            var visited = 0
             try {
-                while (queue.isNotEmpty()) {
+                while (queue.isNotEmpty() && visited < MAX_BFS_NODES) {
                     val node = queue.poll() ?: continue
+                    visited++
                     if (node.isScrollable) {
                         val ok = node.performAction(action)
                         if (node !== root) {
@@ -189,10 +200,12 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
-        try {
-            LanCommandReceiver.start(applicationContext)
-            LanMediaServer.start(applicationContext)
-        } catch (_: Exception) {}
+        if (HardwareOptimizer.isTvDevice(applicationContext)) {
+            try {
+                LanCommandReceiver.start(applicationContext)
+                LanMediaServer.start(applicationContext)
+            } catch (_: Exception) {}
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -264,6 +277,9 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
                     MainActivity.triggerVoiceFromService(applicationContext, event)
                 }
             } else if (event.action == KeyEvent.ACTION_UP) {
+                if (VoiceOverlayActivity.isOverlayActive) {
+                    return false
+                }
                 MainActivity.triggerVoiceFromService(applicationContext, event)
             }
             return true

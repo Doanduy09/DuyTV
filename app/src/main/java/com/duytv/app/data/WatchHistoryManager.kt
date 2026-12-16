@@ -6,13 +6,13 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
 data class WatchHistoryItem(
-    val slug: String,
-    val movieTitle: String,
-    val episodeName: String,
-    val streamUrl: String,
-    val posterUrl: String?,
-    val positionMs: Long,
-    val durationMs: Long,
+    val slug: String = "",
+    val movieTitle: String = "",
+    val episodeName: String = "",
+    val streamUrl: String = "",
+    val posterUrl: String? = null,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -24,9 +24,19 @@ object WatchHistoryManager {
     private var memoryCache: List<WatchHistoryItem>? = null
 
     private fun getPrefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    @Suppress("USELESS_ELVIS")
+    private fun sanitizeItems(raw: List<WatchHistoryItem?>?): List<WatchHistoryItem> {
+        return raw.orEmpty().filterNotNull().filter { item ->
+            !(item.slug as String?).isNullOrBlank() &&
+                !(item.movieTitle as String?).isNullOrBlank() &&
+                !(item.streamUrl as String?).isNullOrBlank()
+        }
+    }
+
+    @Synchronized
     fun saveProgress(
         context: Context,
         slug: String,
@@ -42,6 +52,12 @@ object WatchHistoryManager {
 
         val safePos = maxOf(1000L, positionMs)
         val list = getHistory(context).toMutableList()
+        val existing = list.firstOrNull { it.slug == slug && it.episodeName.equals(episodeName, ignoreCase = true) }
+        val resolvedDur = when {
+            durationMs > 1000L -> maxOf(safePos, durationMs)
+            existing != null && existing.durationMs > 1000L -> maxOf(safePos, existing.durationMs)
+            else -> 0L
+        }
         list.removeAll { it.slug == slug }
         list.add(
             0,
@@ -52,7 +68,7 @@ object WatchHistoryManager {
                 streamUrl = streamUrl,
                 posterUrl = posterUrl,
                 positionMs = safePos,
-                durationMs = maxOf(safePos, durationMs)
+                durationMs = resolvedDur
             )
         )
         // Keep max 20 recent items
@@ -66,6 +82,7 @@ object WatchHistoryManager {
         return getHistory(context).firstOrNull { it.slug == slug }
     }
 
+    @Synchronized
     fun removeHistoryItem(context: Context, slug: String) {
         val list = getHistory(context).filterNot { it.slug == slug }
         memoryCache = list
@@ -73,14 +90,17 @@ object WatchHistoryManager {
         getPrefs(context).edit().putString(KEY_HISTORY, json).apply()
     }
 
+    @Synchronized
     fun clearAllHistory(context: Context) {
         memoryCache = emptyList()
         getPrefs(context).edit().remove(KEY_HISTORY).apply()
     }
 
+    @Synchronized
     fun mergeImportedHistory(context: Context, imported: List<WatchHistoryItem>) {
-        if (imported.isEmpty()) return
-        val merged = (getHistory(context) + imported)
+        val validImported = sanitizeItems(imported)
+        if (validImported.isEmpty()) return
+        val merged = (getHistory(context) + validImported)
             .sortedByDescending { it.timestamp }
             .distinctBy { it.slug }
             .take(20)
@@ -93,12 +113,13 @@ object WatchHistoryManager {
     fun hasNewerEpisode(watchedEp: String?, latestBadgeOrTag: String?): Boolean =
         EpisodeLabel.hasNewer(watchedEp, latestBadgeOrTag)
 
+    @Synchronized
     fun getHistory(context: Context): List<WatchHistoryItem> {
         memoryCache?.let { return it }
         val json = getPrefs(context).getString(KEY_HISTORY, null) ?: return emptyList()
         return try {
             val type = object : TypeToken<List<WatchHistoryItem>>() {}.type
-            val parsed: List<WatchHistoryItem> = gson.fromJson(json, type) ?: emptyList()
+            val parsed = sanitizeItems(gson.fromJson(json, type))
             memoryCache = parsed
             parsed
         } catch (_: Exception) {
@@ -106,34 +127,60 @@ object WatchHistoryManager {
         }
     }
 
+    private fun isLocalLanAvailable(context: Context): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     fun syncWithLanHub(context: Context, gatewayIp: String = "192.168.1.1") {
+        val appCtx = context.applicationContext
+        if (!isLocalLanAvailable(appCtx)) return
+        var getConn: java.net.HttpURLConnection? = null
+        var postConn: java.net.HttpURLConnection? = null
         try {
             val url = java.net.URL("http://$gatewayIp:8996/sync_history")
-            val getConn = url.openConnection() as java.net.HttpURLConnection
-            getConn.connectTimeout = 1500
-            getConn.readTimeout = 1500
+            getConn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 1500
+            }
             if (getConn.responseCode in 200..299) {
                 val remoteRaw = getConn.inputStream.bufferedReader().use { it.readText() }
                 if (remoteRaw.isNotBlank() && remoteRaw.startsWith("[")) {
                     val listType = object : TypeToken<List<WatchHistoryItem>>() {}.type
-                    val remoteItems: List<WatchHistoryItem> = gson.fromJson(remoteRaw, listType) ?: emptyList()
+                    val remoteItems = sanitizeItems(gson.fromJson(remoteRaw, listType))
                     if (remoteItems.isNotEmpty()) {
-                        mergeImportedHistory(context, remoteItems)
+                        mergeImportedHistory(appCtx, remoteItems)
                     }
                 }
             }
             getConn.disconnect()
+            getConn = null
 
-            val localJson = gson.toJson(getHistory(context))
-            val postConn = url.openConnection() as java.net.HttpURLConnection
-            postConn.connectTimeout = 1500
-            postConn.readTimeout = 1500
-            postConn.requestMethod = "POST"
-            postConn.doOutput = true
-            postConn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            val localJson = gson.toJson(getHistory(appCtx))
+            postConn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 1500
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
             postConn.outputStream.use { it.write(localJson.toByteArray(Charsets.UTF_8)) }
-            postConn.responseCode
-            postConn.disconnect()
-        } catch (_: Exception) {}
+            val code = postConn.responseCode
+            try {
+                (if (code in 200..299) postConn.inputStream else postConn.errorStream)?.close()
+            } catch (_: Exception) {}
+        } catch (_: Exception) {
+        } finally {
+            try { getConn?.disconnect() } catch (_: Exception) {}
+            try { postConn?.disconnect() } catch (_: Exception) {}
+        }
     }
 }

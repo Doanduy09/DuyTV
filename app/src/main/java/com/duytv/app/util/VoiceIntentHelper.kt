@@ -98,7 +98,7 @@ object VoiceIntentHelper {
                 (cur + if (isIncrease) steps else -steps).coerceIn(0, max)
             }
 
-            if (isIncrease && targetIdx > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            if (isIncrease && targetIdx > 0 && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
             }
             am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, AudioManager.FLAG_SHOW_UI)
@@ -154,7 +154,7 @@ object VoiceIntentHelper {
                 return getSystemVolumePercent(context)
             }
 
-            if (effectivePct > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+            if (effectivePct > 0 && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
             }
             val targetIdx = Math.round((effectivePct / 100f) * max).coerceIn(0, max)
@@ -214,7 +214,7 @@ object VoiceIntentHelper {
         repository: MovieRepository,
         query: String
     ): Pair<String, AppScreen>? {
-        val results = repository.searchMovies(query)
+        val results = repository.searchAllSources(query).ifEmpty { repository.searchMovies(query) }
         val first = results.firstOrNull() ?: return null
         val detail = repository.getMovieDetail(first.slug)
         val serverGroups = detail?.episodes.orEmpty()
@@ -279,6 +279,7 @@ object VoiceIntentHelper {
         voiceManager.reportSuccess(message)
         onAudioDuck(true)
         val executed = AtomicBoolean(false)
+        val ttsStarted = AtomicBoolean(false)
         val safeDone = {
             if (executed.compareAndSet(false, true)) {
                 onAudioDuck(false)
@@ -287,13 +288,21 @@ object VoiceIntentHelper {
         }
         ttsAssistant.speak(
             text = ttsPhrase,
-            onStart = { onAudioDuck(true) },
+            onStart = {
+                ttsStarted.set(true)
+                onAudioDuck(true)
+            },
             onDone = { safeDone() }
         )
         if (onDone != null) {
             scope.launch {
-                delay(1200)
-                safeDone()
+                delay(1500)
+                if (!ttsStarted.get()) {
+                    safeDone()
+                } else {
+                    delay(4500)
+                    safeDone()
+                }
             }
         }
     }
@@ -558,28 +567,34 @@ object VoiceIntentHelper {
                         }
                         val liveMatches = activeMatches.filter { it.second.status == com.duytv.app.data.MatchStatus.LIVE }
                         val liveCount = liveMatches.size
-                        val isDirectWatchIntent = rawQuery.contains("bật") || rawQuery.contains("mở") ||
-                            rawQuery.contains("xem") || rawQuery.contains("chiếu") || rawQuery.contains("phát")
+                        val lowerRaw = rawQuery.lowercase()
+                        val isDirectWatchIntent = lowerRaw.contains("bật") || lowerRaw.contains("mở") ||
+                            lowerRaw.contains("xem") || lowerRaw.contains("chiếu") || lowerRaw.contains("phát")
 
                         if (isDirectWatchIntent && liveMatches.isNotEmpty()) {
-                            val (topMatch, _) = liveMatches.first()
-                            val primaryStream = topMatch.streams.firstOrNull()?.streamUrl ?: ""
-                            val backups = topMatch.streams.map { it.streamUrl }.filter { it.isNotBlank() }
-                            val ttsMsg = "Dạ anh Duy, đang trực tiếp trận ${topMatch.homeTeam} gặp ${topMatch.awayTeam}. Em mở cho anh xem ngay nhé!"
-                            GeminiVoiceClient.recordTurn(rawQuery, ttsMsg)
-                            val playerScreen = AppScreen.Player(
-                                slug = "match-${topMatch.id}",
-                                movieTitle = "${topMatch.homeTeam} vs ${topMatch.awayTeam}",
-                                episodeName = topMatch.tournament.ifBlank { "Trực Tiếp" },
-                                streamUrl = primaryStream,
-                                posterUrl = topMatch.logo ?: topMatch.awayLogo,
-                                subtitleUrl = null,
-                                initialPositionMs = 0L,
-                                backupUrls = backups,
-                                episodes = emptyList()
-                            )
-                            onNavigateScreen(playerScreen, ttsMsg)
-                            return@launch
+                            val playableMatch = liveMatches.firstOrNull { (m, _) ->
+                                m.streams.any { it.streamUrl.isNotBlank() }
+                            }?.first
+                            if (playableMatch != null) {
+                                val allUrls = playableMatch.streams.map { it.streamUrl }.filter { it.isNotBlank() }.distinct()
+                                val primaryStream = allUrls.first()
+                                val backups = allUrls.drop(1)
+                                val ttsMsg = "Dạ anh Duy, đang trực tiếp trận ${playableMatch.homeTeam} gặp ${playableMatch.awayTeam}. Em mở cho anh xem ngay nhé!"
+                                GeminiVoiceClient.recordTurn(rawQuery, ttsMsg)
+                                val playerScreen = AppScreen.Player(
+                                    slug = "match-${playableMatch.id}",
+                                    movieTitle = "${playableMatch.homeTeam} vs ${playableMatch.awayTeam}",
+                                    episodeName = playableMatch.tournament.ifBlank { "Trực Tiếp" },
+                                    streamUrl = primaryStream,
+                                    posterUrl = playableMatch.logo ?: playableMatch.awayLogo,
+                                    subtitleUrl = null,
+                                    initialPositionMs = 0L,
+                                    backupUrls = backups,
+                                    episodes = emptyList()
+                                )
+                                onNavigateScreen(playerScreen, ttsMsg)
+                                return@launch
+                            }
                         }
                         val sportsChannels = (sports.channels + channels).filter { ch ->
                             val g = ch.groupTitle.uppercase()
@@ -753,8 +768,7 @@ object VoiceIntentHelper {
                                         android.os.PowerManager.ON_AFTER_RELEASE,
                                         "DuyTV:ScreenWakeUpAction"
                                     )
-                                    wl?.acquire(3000)
-                                    wl?.release()
+                                    wl?.acquire(3000L)
                                 } catch (_: Exception) {}
                                 onExternalActionDone()
                             }
@@ -817,7 +831,10 @@ object VoiceIntentHelper {
                             onExternalActionDone()
                         }
                     } else if (rawLower.contains("phim") || rawLower.length >= 3) {
-                        val movieQuery = cmd.rawText.removePrefix("tìm phim").removePrefix("xem phim").removePrefix("mở phim").trim()
+                        val movieQuery = cmd.rawText.replace(
+                            Regex("^(?:tìm phim|xem phim|mở phim|bật phim|coi phim)\\s+", RegexOption.IGNORE_CASE),
+                            ""
+                        ).trim()
                         runAppCommand(VoiceCommand.OpenMovie(movieQuery.ifBlank { cmd.rawText }))
                     } else {
                         speak("Chưa rõ lệnh", "Dạ, em chưa hiểu câu lệnh này, anh Duy nói lại giúp em nhé") {
@@ -921,6 +938,7 @@ object VoiceIntentHelper {
                 if (!tts.isNullOrBlank()) {
                     speak(tts, tts)
                 }
+                var hasAsyncNavigation = false
                 for (step in steps) {
                     val mapped = mapAiStepToCommand(step)
                     if (mapped != null) {
@@ -951,70 +969,116 @@ object VoiceIntentHelper {
                     } else if (step.action == "play_tv") {
                         val q = step.query ?: rawQuery
                         VoiceCommandParser.matchTvChannel(q, channels)?.let {
+                            hasAsyncNavigation = true
                             onNavigateScreen(buildChannelPlayerScreen(it.channel), null)
                         }
                     } else if (step.action == "play_movie") {
                         val q = step.query ?: rawQuery
+                        hasAsyncNavigation = true
                         runAppCommand(VoiceCommand.OpenMovie(q))
                     } else if (step.action == "search_youtube") {
                         launchYouTubeSearch(appContext, step.query ?: rawQuery)
                     }
                     delay(250)
                 }
-                onExternalActionDone()
+                if (!hasAsyncNavigation) {
+                    onExternalActionDone()
+                }
                 return
             }
 
-            val mapped = mapAiStepToCommand(aiAction)
+            val primaryStep = steps.first()
+            val mapped = mapAiStepToCommand(primaryStep)
             if (mapped != null) {
                 if (!tts.isNullOrBlank()) {
-                    speak(tts, tts) { runAppCommand(mapped) }
+                    when (mapped) {
+                        is VoiceCommand.SetVolumePercent -> {
+                            applySystemVolumeTarget(appContext, mapped.percent, mapped.directionHint)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        is VoiceCommand.AdjustVolume -> {
+                            applySystemVolumeAdjust(appContext, mapped.isIncrease, mapped.deltaPercent, mapped.scaleFactor)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        VoiceCommand.ToggleMute -> {
+                            toggleSystemMute(appContext)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        is VoiceCommand.OpenApp -> {
+                            if (mapped.target.contains("duytv", ignoreCase = true) || mapped.target.contains("duy tv", ignoreCase = true)) {
+                                onNavigateScreen(AppScreen.Home, tts)
+                            } else {
+                                launchAppByQuery(appContext, mapped.target)
+                                speak(tts, tts) { onExternalActionDone() }
+                            }
+                        }
+                        is VoiceCommand.OpenSetting -> {
+                            speak(tts, tts) {
+                                launchSettingIntent(appContext, mapped.settingType)
+                                onExternalActionDone()
+                            }
+                        }
+                        is VoiceCommand.SwitchHdmiInput -> {
+                            switchTvInput(appContext, mapped.inputQuery)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        is VoiceCommand.UiClickText -> {
+                            DuyVoiceAccessibilityService.clickNodeByText(mapped.targetText)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        is VoiceCommand.UiScroll -> {
+                            DuyVoiceAccessibilityService.scrollWindow(mapped.forward)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        VoiceCommand.ToggleNightMode -> {
+                            val nextMode = !AppCacheManager.getPreferredNightMode(appContext)
+                            AppCacheManager.savePreferredNightMode(appContext, nextMode)
+                            speak(tts, tts) { onExternalActionDone() }
+                        }
+                        else -> runAppCommand(mapped)
+                    }
                 } else {
                     runAppCommand(mapped)
                 }
                 return
             }
 
-            when (aiAction.action) {
+            when (primaryStep.action) {
                 "search_youtube" -> {
-                    val q = aiAction.query ?: rawQuery
-                    speak("YouTube: ${q.uppercase()}", aiAction.ttsReply ?: "Dạ, em mở trên YouTube cho anh") {
+                    val q = primaryStep.query ?: rawQuery
+                    speak("YouTube: ${q.uppercase()}", tts ?: "Dạ, em mở trên YouTube cho anh") {
                         launchYouTubeSearch(appContext, q)
                         onExternalActionDone()
                     }
                 }
                 "play_tv" -> {
-                    val q = aiAction.query ?: rawQuery
+                    val q = primaryStep.query ?: rawQuery
                     val matched = VoiceCommandParser.matchTvChannel(q, channels)
                     if (matched != null) {
                         onNavigateScreen(
                             buildChannelPlayerScreen(matched.channel),
-                            aiAction.ttsReply ?: "Dạ, đang mở kênh ${matched.channel.name}"
+                            tts ?: "Dạ, đang mở kênh ${matched.channel.name}"
                         )
                     } else {
                         runAppCommand(localCmd)
                     }
                 }
                 "play_movie" -> {
-                    val q = aiAction.query ?: rawQuery
+                    val q = primaryStep.query ?: rawQuery
                     runAppCommand(VoiceCommand.OpenMovie(q))
                 }
                 "chat" -> {
-                    val reply = aiAction.ttsReply ?: "Dạ, em nghe đây anh Duy"
+                    val reply = tts ?: "Dạ, em nghe đây anh Duy"
                     com.duytv.app.MainActivity.showFamilyNotification("🤖 $reply")
                     speak(reply, reply) {
                         onExternalActionDone()
                     }
                 }
                 "playback_control" -> {
-                    val fallbackText = aiAction.query ?: rawQuery
+                    val fallbackText = primaryStep.query ?: rawQuery
                     val reParsedCmd = VoiceCommandParser.parse(fallbackText, channels)
                     if (reParsedCmd !is VoiceCommand.Unknown) {
-                        if (!tts.isNullOrBlank()) {
-                            speak(tts, tts) { runAppCommand(reParsedCmd) }
-                        } else {
-                            runAppCommand(reParsedCmd)
-                        }
+                        runAppCommand(reParsedCmd)
                     } else {
                         runAppCommand(localCmd)
                     }

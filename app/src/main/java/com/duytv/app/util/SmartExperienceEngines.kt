@@ -26,25 +26,30 @@ object MatchAlertEngine {
         "la liga", "manchester", "arsenal", "liverpool", "chelsea", "real madrid", "barcelona"
     )
 
-    fun findHotMatchAlert(matches: List<FootballMatchGroup>): HotMatchAlert? {
-        val playable = matches.filter { it.streams.isNotEmpty() }
+    fun findHotMatchAlert(matches: List<FootballMatchGroup>, nowMillis: Long? = null): HotMatchAlert? {
+        val playable = matches.filter { m ->
+            if (m.streams.isEmpty()) return@filter false
+            if (nowMillis != null) {
+                com.duytv.app.data.MatchStateHelper.calculateMatchState(m.kickoffTime, nowMillis).status != com.duytv.app.data.MatchStatus.FINISHED
+            } else true
+        }
         if (playable.isEmpty()) return null
 
         val scored = playable.map { m ->
             val text = "${m.homeTeam} ${m.awayTeam} ${m.tournament} ${m.kickoffTime}".lowercase()
+            val isLiveNow = m.kickoffTime.contains("LIVE", ignoreCase = true) ||
+                m.kickoffTime.contains("ĐANG ĐÁ", ignoreCase = true) ||
+                (nowMillis != null && com.duytv.app.data.MatchStateHelper.calculateMatchState(m.kickoffTime, nowMillis).status == com.duytv.app.data.MatchStatus.LIVE)
             var score = 0
             if (text.contains("việt nam") || text.contains("vietnam")) score += 100
             if (PRIORITY_KEYWORDS.any { text.contains(it) }) score += 40
-            if (m.kickoffTime.contains("LIVE", ignoreCase = true) || m.kickoffTime.contains("ĐANG ĐÁ", ignoreCase = true)) {
-                score += 30
-            }
+            if (isLiveNow) score += 30
             score += m.streams.size.coerceAtMost(10)
-            m to score
+            Triple(m, score, isLiveNow)
         }.maxByOrNull { it.second } ?: return null
 
-        val top = scored.first
-        val isLiveTag = top.kickoffTime.contains("LIVE", ignoreCase = true) || top.kickoffTime.contains("ĐANG", ignoreCase = true)
-        val badge = if (isLiveTag) "🔴 ĐANG ĐÁ TRỰC TIẾP" else "⚽ TRẬN CẦU ĐINH (${top.kickoffTime})"
+        val (top, _, isLiveNow) = scored
+        val badge = if (isLiveNow) "🔴 ĐANG ĐÁ TRỰC TIẾP" else "⚽ TRẬN CẦU ĐINH (${top.kickoffTime})"
         return HotMatchAlert(
             match = top,
             badgeText = badge,
@@ -137,7 +142,8 @@ object QuickAiAnswerResolver {
                     cal.get(Calendar.MONTH) + 1,
                     cal.get(Calendar.YEAR)
                 )
-                "🌙 Hôm nay là mùng $lunarDay tháng $lunarMonth Âm lịch (${dateFmt.format(Date(nowMs))})"
+                val dayPrefix = if (lunarDay <= 10) "mùng $lunarDay" else "ngày $lunarDay"
+                "🌙 Hôm nay là $dayPrefix tháng $lunarMonth Âm lịch (${dateFmt.format(Date(nowMs))})"
             }
 
             q.contains("ngày mấy") || q.contains("ngay may") || q.contains("thứ mấy") || q.contains("thu may") -> {

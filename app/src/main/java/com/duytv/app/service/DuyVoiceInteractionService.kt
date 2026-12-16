@@ -150,7 +150,15 @@ class DuyVoiceInteractionSession(context: Context) : VoiceInteractionSession(con
                             Intent.FLAG_ACTIVITY_NO_ANIMATION
                     )
                 }
-                context.startActivity(intent)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startAssistantActivity(intent)
+                    } else {
+                        context.startActivity(intent)
+                    }
+                } catch (_: Exception) {
+                    context.startActivity(intent)
+                }
             }
         } catch (e: Exception) {
             Log.w("DuyVoiceAssistant", "onShow launch error: ${e.message}")

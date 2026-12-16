@@ -1,14 +1,13 @@
 package com.duytv.app.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -23,21 +22,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.duytv.app.data.EpgManager
 import com.duytv.app.data.TvChannel
-import com.duytv.app.ui.theme.AccentRed
-import com.duytv.app.ui.theme.CardBg
 import com.duytv.app.util.ChannelLogoResolver
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvChannelCard(
     channel: TvChannel,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    epgMinuteBucket: Long = System.currentTimeMillis() / 60_000L,
+    onLongClick: (() -> Unit)? = null
 ) {
     val inter = remember { MutableInteractionSource() }
     val isFoc by inter.collectIsFocusedAsState()
@@ -55,13 +56,9 @@ fun TvChannelCard(
             .trim()
             .take(12)
     }
-    val currentShow by produceState(initialValue = EpgManager.UNKNOWN, channel.name) {
-        while (true) {
-            val now = System.currentTimeMillis()
-            val title = EpgManager.getCurrentProgram(channel.name, now)
-            value = if (title == EpgManager.UNKNOWN) title else "Dự kiến: $title"
-            kotlinx.coroutines.delay(60_000L - now % 60_000L)
-        }
+    val currentShow = remember(channel.name, epgMinuteBucket) {
+        val title = EpgManager.getCurrentProgram(channel.name, epgMinuteBucket * 60_000L)
+        if (title == EpgManager.UNKNOWN) title else "Dự kiến: $title"
     }
 
     val bgBrush = if (isHighlighted) {
@@ -76,6 +73,7 @@ fun TvChannelCard(
 
     Box(
         modifier = modifier
+            .zIndex(if (isHighlighted) 1f else 0f)
             .width(176.dp)
             .height(112.dp)
             .graphicsLayer {
@@ -90,7 +88,12 @@ fun TvChannelCard(
                 color = if (isHighlighted) Color.White else Color(0x22FFFFFF),
                 shape = RoundedCornerShape(16.dp)
             )
-            .clickable(interactionSource = inter, indication = null, onClick = onClick)
+            .combinedClickable(
+                interactionSource = inter,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         if (totalSources > 1) {
@@ -197,7 +200,7 @@ fun TvChannelCard(
 
                     Text(
                         text = "● LIVE",
-                        color = if (isFoc) Color(0xFF00E676) else Color(0xFFFF5252),
+                        color = if (isHighlighted) Color(0xFF00E676) else Color(0xFFFF5252),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Black
                     )

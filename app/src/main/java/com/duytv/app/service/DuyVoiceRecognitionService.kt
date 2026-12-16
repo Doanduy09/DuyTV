@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -53,8 +54,25 @@ object HybridVoiceVad {
  */
 class DuyVoiceRecognitionService : RecognitionService() {
     @Volatile
-    private var captureActive = false
+    private var activeSessionFlag: AtomicBoolean? = null
+    @Volatile
+    private var activeCancelFlag: AtomicBoolean? = null
+    @Volatile
     private var captureThread: Thread? = null
+
+    private fun stopActiveCapture(cancel: Boolean) {
+        if (cancel) {
+            activeCancelFlag?.set(true)
+        }
+        activeSessionFlag?.set(false)
+        val prevThread = captureThread
+        if (cancel) {
+            prevThread?.interrupt()
+        }
+        if (prevThread != null && prevThread !== Thread.currentThread()) {
+            try { prevThread.join(180L) } catch (_: InterruptedException) {}
+        }
+    }
 
     override fun onStartListening(recognizerIntent: Intent?, listener: Callback?) {
         if (listener == null) return
@@ -62,7 +80,12 @@ class DuyVoiceRecognitionService : RecognitionService() {
             try { listener.error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) } catch (_: Exception) {}
             return
         }
-        captureActive = true
+        stopActiveCapture(cancel = true)
+        val sessionActive = AtomicBoolean(true)
+        val sessionCancelled = AtomicBoolean(false)
+        activeSessionFlag = sessionActive
+        activeCancelFlag = sessionCancelled
+
         captureThread = Thread {
             var recorder: AudioRecord? = null
             try {
@@ -79,23 +102,33 @@ class DuyVoiceRecognitionService : RecognitionService() {
                     minBuf * 2
                 )
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-                    listener.error(SpeechRecognizer.ERROR_AUDIO)
+                    if (!sessionCancelled.get()) {
+                        try { listener.error(SpeechRecognizer.ERROR_AUDIO) } catch (_: Exception) {}
+                    }
                     return@Thread
                 }
                 recorder.startRecording()
-                listener.readyForSpeech(Bundle())
+                if (!sessionCancelled.get()) {
+                    try { listener.readyForSpeech(Bundle()) } catch (_: Exception) {}
+                }
 
                 val buf = ShortArray(1600) // 100ms @ 16kHz
                 val startedAt = System.currentTimeMillis()
                 var lastSpeechAt = startedAt
+                var firstZeroReadAt = 0L
                 var spoke = false
 
-                while (captureActive) {
+                while (sessionActive.get() && !Thread.currentThread().isInterrupted) {
                     val read = recorder.read(buf, 0, buf.size)
+                    if (read < 0) {
+                        Log.w("DuyVoiceRec", "AudioRecord.read error code: $read")
+                        break
+                    }
+                    val now = System.currentTimeMillis()
                     if (read > 0) {
+                        firstZeroReadAt = 0L
                         val db = HybridVoiceVad.computeRmsDb(buf, read)
                         try { listener.rmsChanged(db.toFloat()) } catch (_: Exception) {}
-                        val now = System.currentTimeMillis()
                         if (db >= HybridVoiceVad.SPEECH_RMS_THRESHOLD_DB) {
                             if (!spoke) {
                                 spoke = true
@@ -103,31 +136,54 @@ class DuyVoiceRecognitionService : RecognitionService() {
                             }
                             lastSpeechAt = now
                         }
-                        if (HybridVoiceVad.shouldStopOnSilence(spoke, now - lastSpeechAt, now - startedAt)) {
+                    } else {
+                        // Mic Bluetooth TV có thể trả 0 trong 100-300ms warm-up; chỉ ngắt nếu kẹt 0 liên tiếp > 1.5s
+                        if (firstZeroReadAt == 0L) {
+                            firstZeroReadAt = now
+                        } else if (now - firstZeroReadAt >= 1500L) {
+                            Log.w("DuyVoiceRec", "AudioRecord stalled at 0 samples for >1.5s, aborting capture")
                             break
                         }
+                        try { Thread.sleep(20L) } catch (_: InterruptedException) { break }
+                    }
+                    if (HybridVoiceVad.shouldStopOnSilence(spoke, now - lastSpeechAt, now - startedAt)) {
+                        break
                     }
                 }
-                try { listener.endOfSpeech() } catch (_: Exception) {}
-                // Nếu hệ thống thiếu hoàn toàn bộ STT bên ngoài, báo lỗi không khớp sạch để UI nhắc người dùng dùng Phone-as-TV-Mic
-                listener.error(if (spoke) SpeechRecognizer.ERROR_NO_MATCH else SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                if (!sessionCancelled.get()) {
+                    try { listener.endOfSpeech() } catch (_: Exception) {}
+                    // Nếu hệ thống thiếu hoàn toàn bộ STT bên ngoài, báo lỗi không khớp sạch để UI nhắc người dùng dùng Phone-as-TV-Mic
+                    try {
+                        listener.error(if (spoke) SpeechRecognizer.ERROR_NO_MATCH else SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    } catch (_: Exception) {}
+                }
             } catch (e: Exception) {
                 Log.w("DuyVoiceRec", "AudioRecord fallback error: ${e.message}")
-                try { listener.error(SpeechRecognizer.ERROR_AUDIO) } catch (_: Exception) {}
+                if (!sessionCancelled.get()) {
+                    try { listener.error(SpeechRecognizer.ERROR_AUDIO) } catch (_: Exception) {}
+                }
             } finally {
-                captureActive = false
+                sessionActive.set(false)
                 try { recorder?.stop() } catch (_: Exception) {}
                 try { recorder?.release() } catch (_: Exception) {}
             }
-        }.apply { start() }
+        }.apply {
+            name = "DuyVoiceRecCapture"
+            isDaemon = true
+            start()
+        }
     }
 
     override fun onStopListening(listener: Callback?) {
-        captureActive = false
+        activeSessionFlag?.set(false)
     }
 
     override fun onCancel(listener: Callback?) {
-        captureActive = false
-        captureThread?.interrupt()
+        stopActiveCapture(cancel = true)
+    }
+
+    override fun onDestroy() {
+        stopActiveCapture(cancel = true)
+        super.onDestroy()
     }
 }

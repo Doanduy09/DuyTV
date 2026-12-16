@@ -19,14 +19,27 @@ class VoiceTtsFeedback(private val context: Context) {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
     private var tts: TextToSpeech? = null
+    @Volatile
     private var isReady = false
+    @Volatile
+    private var isDestroyed = false
+    private val utteranceCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val activeCallbacks = java.util.concurrent.ConcurrentHashMap<String, Pair<(() -> Unit)?, (() -> Unit)?>>()
+    @Volatile
+    private var pendingSpeech: Triple<String, (() -> Unit)?, (() -> Unit)?>? = null
 
     init {
         try {
             tts = TextToSpeech(context.applicationContext) { status ->
+                if (isDestroyed) {
+                    try { tts?.shutdown() } catch (_: Exception) {}
+                    tts = null
+                    return@TextToSpeech
+                }
                 if (status == TextToSpeech.SUCCESS) {
-                    val localeVi = Locale("vi", "VN")
+                    val localeVi = Locale.forLanguageTag("vi-VN")
                     val result = tts?.setLanguage(localeVi)
                     if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                         Log.w(TAG, "Ngôn ngữ vi-VN chưa cài đặt hoàn thiện, dùng default Locale")
@@ -40,10 +53,40 @@ class VoiceTtsFeedback(private val context: Context) {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {
+                            val cb = id?.let { activeCallbacks[it] } ?: return
+                            mainHandler.post { cb.first?.invoke() }
+                        }
+
+                        override fun onDone(id: String?) {
+                            val cb = id?.let { activeCallbacks.remove(it) } ?: return
+                            mainHandler.post { cb.second?.invoke() }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            val cb = id?.let { activeCallbacks.remove(it) } ?: return
+                            mainHandler.post { cb.second?.invoke() }
+                        }
+
+                        override fun onStop(id: String?, interrupted: Boolean) {
+                            val cb = id?.let { activeCallbacks.remove(it) } ?: return
+                            mainHandler.post { cb.second?.invoke() }
+                        }
+                    })
                     isReady = true
                     Log.d(TAG, "TextToSpeech initialized successfully")
+                    val queued = pendingSpeech
+                    pendingSpeech = null
+                    if (queued != null) {
+                        speak(queued.first, queued.second, queued.third)
+                    }
                 } else {
                     Log.w(TAG, "TextToSpeech init status: $status")
+                    val queued = pendingSpeech
+                    pendingSpeech = null
+                    queued?.third?.let { done -> mainHandler.post { done() } }
                 }
             }
         } catch (e: Exception) {
@@ -56,30 +99,28 @@ class VoiceTtsFeedback(private val context: Context) {
         onStart: (() -> Unit)? = null,
         onDone: (() -> Unit)? = null
     ) {
-        if (!isReady || tts == null || text.isBlank()) {
+        if (isDestroyed || text.isBlank()) {
             onDone?.invoke()
+            return
+        }
+        if (!isReady || tts == null) {
+            // Chờ engine TextToSpeech khởi tạo xong (tránh rớt câu phản hồi đầu tiên khi cold start)
+            pendingSpeech?.third?.let { prevDone -> mainHandler.post { prevDone() } }
+            pendingSpeech = Triple(text, onStart, onDone)
             return
         }
 
         mainHandler.post {
+            if (isDestroyed) {
+                onDone?.invoke()
+                return@post
+            }
             try {
-                val utteranceId = "duytv_tts_${System.currentTimeMillis()}"
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(id: String?) {
-                        mainHandler.post { onStart?.invoke() }
-                    }
-
-                    override fun onDone(id: String?) {
-                        mainHandler.post { onDone?.invoke() }
-                    }
-
-                    override fun onError(id: String?) {
-                        mainHandler.post { onDone?.invoke() }
-                    }
-                })
-
+                val utteranceId = "duytv_tts_${utteranceCounter.incrementAndGet()}"
+                activeCallbacks[utteranceId] = onStart to onDone
                 val speakResult = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                 if (speakResult != TextToSpeech.SUCCESS) {
+                    activeCallbacks.remove(utteranceId)
                     onDone?.invoke()
                 }
             } catch (e: Exception) {
@@ -90,6 +131,7 @@ class VoiceTtsFeedback(private val context: Context) {
     }
 
     fun stop() {
+        pendingSpeech = null
         mainHandler.post {
             try {
                 tts?.stop()
@@ -98,12 +140,16 @@ class VoiceTtsFeedback(private val context: Context) {
     }
 
     fun destroy() {
+        isDestroyed = true
+        isReady = false
+        pendingSpeech = null
+        activeCallbacks.clear()
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             try {
                 tts?.stop()
                 tts?.shutdown()
                 tts = null
-                isReady = false
             } catch (_: Exception) {}
         }
     }

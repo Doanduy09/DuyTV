@@ -35,11 +35,14 @@ class VoiceAssistantManager(
     private val _state = MutableStateFlow<VoiceState>(VoiceState.Idle)
     val state: StateFlow<VoiceState> = _state.asStateFlow()
 
+    @Volatile
+    private var isDestroyed = false
     private var isListening = false
     private var hasDispatchedResult = false
     private var lastPartialMatches: List<String> = emptyList()
     private var resetRunnable: Runnable? = null
     private var quickTriggerConfirmRunnable: Runnable? = null
+    private var stopResultWatchdog: Runnable? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
     private var audioFocusRequest: android.media.AudioFocusRequest? = null
 
@@ -86,7 +89,9 @@ class VoiceAssistantManager(
     }
 
     fun startListening() {
+        if (isDestroyed) return
         mainHandler.post {
+            if (isDestroyed) return@post
             Log.d(TAG, "startListening invoked. isListening=$isListening, available=${isAvailable()}")
             if (isListening) {
                 Log.d(TAG, "startListening: already listening, skipping redundant invocation.")
@@ -97,6 +102,8 @@ class VoiceAssistantManager(
             resetRunnable?.let { mainHandler.removeCallbacks(it) }
             quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
             quickTriggerConfirmRunnable = null
+            stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+            stopResultWatchdog = null
             mainHandler.removeCallbacks(silenceWatchdog)
             lastPartialMatches = emptyList()
             hasDispatchedResult = false
@@ -154,15 +161,35 @@ class VoiceAssistantManager(
     }
 
     fun stopListening() {
+        if (isDestroyed) return
         mainHandler.post {
+            if (isDestroyed) return@post
             mainHandler.removeCallbacks(silenceWatchdog)
             quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
             quickTriggerConfirmRunnable = null
+            stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+            stopResultWatchdog = null
             if (isListening) {
                 try {
                     speechRecognizer?.stopListening()
                     _state.value = VoiceState.Processing("Đang phân tích...")
+                    val watchdog = Runnable {
+                        if (isDestroyed || hasDispatchedResult) return@Runnable
+                        isListening = false
+                        val fallback = lastPartialMatches
+                        lastPartialMatches = emptyList()
+                        if (fallback.isNotEmpty()) {
+                            hasDispatchedResult = true
+                            this@VoiceAssistantManager.onResult(fallback.first().trim(), fallback)
+                        } else {
+                            abandonAudioDucking()
+                            _state.value = VoiceState.Idle
+                        }
+                    }
+                    stopResultWatchdog = watchdog
+                    mainHandler.postDelayed(watchdog, 3500L)
                 } catch (e: Exception) {
+                    isListening = false
                     Log.e(TAG, "Lỗi dừng nhận diện giọng nói", e)
                 }
             }
@@ -175,6 +202,8 @@ class VoiceAssistantManager(
             resetRunnable?.let { mainHandler.removeCallbacks(it) }
             quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
             quickTriggerConfirmRunnable = null
+            stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+            stopResultWatchdog = null
             mainHandler.removeCallbacks(silenceWatchdog)
             isListening = false
             try {
@@ -185,7 +214,9 @@ class VoiceAssistantManager(
     }
 
     fun reportProcessing(message: String) {
+        if (isDestroyed) return
         mainHandler.post {
+            if (isDestroyed) return@post
             resetRunnable?.let { mainHandler.removeCallbacks(it) }
             isListening = false
             _state.value = VoiceState.Processing(message)
@@ -193,7 +224,9 @@ class VoiceAssistantManager(
     }
 
     fun reportSuccess(message: String) {
+        if (isDestroyed) return
         mainHandler.post {
+            if (isDestroyed) return@post
             isListening = false
             _state.value = VoiceState.Success(message)
             scheduleReset(1600)
@@ -205,18 +238,21 @@ class VoiceAssistantManager(
      */
     fun submitExternalResult(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isNotBlank()) {
+        if (trimmed.isNotBlank() && !isDestroyed) {
             mainHandler.post {
+                if (isDestroyed) return@post
                 isListening = false
-                _state.value = VoiceState.Success(trimmed)
+                hasDispatchedResult = true
+                _state.value = VoiceState.Processing(trimmed)
                 onResult(trimmed, listOf(trimmed))
-                scheduleReset(1600)
             }
         }
     }
 
     fun reportError(message: String) {
+        if (isDestroyed) return
         mainHandler.post {
+            if (isDestroyed) return@post
             isListening = false
             _state.value = VoiceState.Error(message)
             scheduleReset(2500)
@@ -224,18 +260,26 @@ class VoiceAssistantManager(
     }
 
     private fun scheduleReset(delayMs: Long) {
+        if (isDestroyed) return
         resetRunnable?.let { mainHandler.removeCallbacks(it) }
-        resetRunnable = Runnable {
+        val r = Runnable {
+            if (isDestroyed) return@Runnable
             abandonAudioDucking()
             _state.value = VoiceState.Idle
         }
-        mainHandler.postDelayed(resetRunnable!!, delayMs)
+        resetRunnable = r
+        mainHandler.postDelayed(r, delayMs)
     }
 
     fun destroy() {
+        isDestroyed = true
+        hasDispatchedResult = true
+        mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
             abandonAudioDucking()
-            resetRunnable?.let { mainHandler.removeCallbacks(it) }
+            resetRunnable = null
+            quickTriggerConfirmRunnable = null
+            stopResultWatchdog = null
             isListening = false
             try {
                 speechRecognizer?.destroy()
@@ -248,11 +292,13 @@ class VoiceAssistantManager(
     private fun createListener(): RecognitionListener {
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                if (isDestroyed) return
                 Log.d(TAG, "onReadyForSpeech")
                 _state.value = VoiceState.Listening(0f)
             }
 
             override fun onBeginningOfSpeech() {
+                if (isDestroyed) return
                 Log.d(TAG, "onBeginningOfSpeech")
                 mainHandler.removeCallbacks(silenceWatchdog)
                 _state.value = VoiceState.Listening(5f)
@@ -265,6 +311,7 @@ class VoiceAssistantManager(
             override fun onBufferReceived(buffer: ByteArray?) {}
 
             override fun onEndOfSpeech() {
+                if (isDestroyed) return
                 Log.d(TAG, "onEndOfSpeech")
                 mainHandler.removeCallbacks(silenceWatchdog)
                 isListening = false
@@ -272,12 +319,14 @@ class VoiceAssistantManager(
             }
 
             override fun onError(error: Int) {
-                if (hasDispatchedResult) {
-                    Log.d(TAG, "Ignoring onError($error) because result was already dispatched.")
+                if (isDestroyed || hasDispatchedResult) {
+                    Log.d(TAG, "Ignoring onError($error) because destroyed or result already dispatched.")
                     return
                 }
                 Log.w(TAG, "RecognitionListener onError: $error, lastPartial=$lastPartialMatches")
                 mainHandler.removeCallbacks(silenceWatchdog)
+                stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+                stopResultWatchdog = null
                 isListening = false
                 if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                     !hasDispatchedResult && lastPartialMatches.isNotEmpty()
@@ -299,7 +348,7 @@ class VoiceAssistantManager(
                     SpeechRecognizer.ERROR_NO_MATCH -> "Chưa nghe rõ khẩu lệnh. Bấm mic và nói lại nhé!"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Hết thời gian chờ giọng nói."
                     SpeechRecognizer.ERROR_AUDIO -> "Lỗi thu âm từ micro remote."
-                    SpeechRecognizer.ERROR_CLIENT -> "Hệ thống bận. Bấm mic thử lại."
+                    SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Hệ thống đang bận. Bấm mic thử lại."
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Lỗi mạng khi nhận diện giọng nói."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Chưa cấp quyền Micro cho DuyTV."
                     else -> "Chưa nhận diện được ($error)"
@@ -309,9 +358,12 @@ class VoiceAssistantManager(
             }
 
             override fun onResults(results: Bundle?) {
+                if (isDestroyed) return
                 mainHandler.removeCallbacks(silenceWatchdog)
                 quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
                 quickTriggerConfirmRunnable = null
+                stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+                stopResultWatchdog = null
                 isListening = false
                 if (hasDispatchedResult) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
@@ -339,7 +391,7 @@ class VoiceAssistantManager(
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                if (hasDispatchedResult) return
+                if (isDestroyed || hasDispatchedResult) return
                 val partialMatches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                 val partial = partialMatches.firstOrNull()?.trim()
                 if (!partial.isNullOrBlank()) {
@@ -350,8 +402,7 @@ class VoiceAssistantManager(
 
                     // Zero-Latency Ear-Trigger thông minh:
                     // - Lệnh dứt khoát không nối tiếp ("dừng", "vtv3", "htv7", "tắt tiếng"...) -> kích hoạt ngay 0ms.
-                    // - Lệnh âm lượng tự nhiên ("tăng âm", "nhỏ xuống", "to lên" -> có thể nối "...lên mức 70", "...bớt 15") -> chờ 850ms để không cắt cụt câu!
-                    // - Lệnh YouTube ("mở youtube" -> có thể nối "...nhạc bolero") -> chờ 450ms.
+                    // - Lệnh có thể nối tiếp (âm lượng, YouTube, kênh 1 chữ số SCTV1->SCTV14 / VTV1->VTV10 / kênh 1..9, bóng đá) -> chờ ngắn 450-850ms để không cắt giữa câu!
                     if (VoiceCommandParser.isQuickTriggerCommand(partial)) {
                         val normP = VoiceCommandParser.normalizeQuery(partial)
                         val isVolumePrefix = normP.startsWith("tăng âm") || normP.startsWith("giảm âm") ||
@@ -359,10 +410,16 @@ class VoiceAssistantManager(
                             normP == "to hơn" || normP == "to lên" || normP == "lớn hơn" ||
                             normP == "nhỏ hơn" || normP == "nhỏ lại" || normP == "nhỏ xuống"
                         val isYoutubePrefix = normP == "youtube" || normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube"
-                        if (isVolumePrefix || isYoutubePrefix) {
-                            val waitMs = if (isVolumePrefix) 850L else 450L
+                        val isExtendableChannelOrTopic = Regex("""(?:sctv\s*[12]|vtv\s*1|(?:kênh|đài|số)\s*[1-9])$""").containsMatchIn(normP) ||
+                            normP.endsWith("bóng đá") || normP.endsWith("thời sự") || normP.endsWith("tin tức")
+                        if (isVolumePrefix || isYoutubePrefix || isExtendableChannelOrTopic) {
+                            val waitMs = when {
+                                isVolumePrefix -> 850L
+                                isExtendableChannelOrTopic -> 650L
+                                else -> 450L
+                            }
                             val confirm = Runnable {
-                                if (!hasDispatchedResult && isListening) {
+                                if (!isDestroyed && !hasDispatchedResult && isListening) {
                                     mainHandler.removeCallbacks(silenceWatchdog)
                                     isListening = false
                                     hasDispatchedResult = true
