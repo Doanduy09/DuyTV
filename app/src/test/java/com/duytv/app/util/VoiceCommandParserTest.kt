@@ -408,4 +408,68 @@ class VoiceCommandParserTest {
         assertTrue("Expected < 200ms on 1000 channels, took ${elapsedMs}ms", elapsedMs < 200L)
         assertTrue(VoiceCommandParser.isQuickTriggerCommand("YouTube"))
     }
+
+    @Test
+    fun `test v285 SCTV channels voice matching and natural language volume NLU`() {
+        // 1. Khớp chính xác 15 kênh SCTV (tránh đụng độ SCTV2 vs SCTV20)
+        val sctv2 = VoiceCommandParser.parse("mở sctv 2", channels) as VoiceCommand.SwitchChannel
+        assertEquals("sctv2", MovieRepository.normalizeChannelKey(sctv2.channel.name))
+        val sctv20 = VoiceCommandParser.parse("bật sctv hai mươi", channels) as VoiceCommand.SwitchChannel
+        assertEquals("sctv20", MovieRepository.normalizeChannelKey(sctv20.channel.name))
+        val sctv9 = VoiceCommandParser.parse("mở đài sctv chín cho anh", channels) as VoiceCommand.SwitchChannel
+        assertEquals("sctv9", MovieRepository.normalizeChannelKey(sctv9.channel.name))
+        val sctv14 = VoiceCommandParser.parse("xem sctv mười bốn", channels) as VoiceCommand.SwitchChannel
+        assertEquals("sctv14", MovieRepository.normalizeChannelKey(sctv14.channel.name))
+        val sctvpth = VoiceCommandParser.parse("mở sctv phim tổng hợp", channels) as VoiceCommand.SwitchChannel
+        assertEquals("sctvpth", MovieRepository.normalizeChannelKey(sctvpth.channel.name))
+
+        // 2. Âm lượng tự nhiên tuyệt đối (khẩu ngữ số "hai chục", "bảy lăm", "tầm", "cỡ", "khoảng", "còn", "mức")
+        assertEquals(VoiceCommand.SetVolumePercent(75, 0), VoiceCommandParser.parse("tăng âm lượng lên tầm bảy lăm đi em", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(20, -1), VoiceCommandParser.parse("cho nhỏ xuống hai chục thôi em", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(35, 0), VoiceCommandParser.parse("vặn âm thanh khoảng 35 là vừa", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(15, 0), VoiceCommandParser.parse("nhỏ xuống còn 15 giúp anh", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(30, 0), VoiceCommandParser.parse("giảm nhỏ xuống mức 30", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(0, 0), VoiceCommandParser.parse("cho âm lượng về mo", channels))
+
+        // 3. Âm lượng tương đối linh hoạt (thêm/bớt/đi/nấc/tỉ lệ/sắc thái tự nhiên)
+        assertEquals(VoiceCommand.AdjustVolume(true, 20), VoiceCommandParser.parse("tăng thêm 20 phần trăm", channels))
+        assertEquals(VoiceCommand.AdjustVolume(false, 15), VoiceCommandParser.parse("giảm bớt 15 đi em", channels))
+        assertEquals(VoiceCommand.AdjustVolume(false, 10), VoiceCommandParser.parse("nhỏ đi 10 nữa", channels))
+        assertEquals(VoiceCommand.AdjustVolume(true, 25), VoiceCommandParser.parse("tăng 5 nấc", channels))
+        assertEquals(VoiceCommand.AdjustVolume(true, 8), VoiceCommandParser.parse("tăng một chút thôi", channels))
+        assertEquals(VoiceCommand.AdjustVolume(false, 8), VoiceCommandParser.parse("giảm chút xíu cho anh", channels))
+        assertEquals(VoiceCommand.AdjustVolume(true, 25), VoiceCommandParser.parse("tăng nhiều lên em", channels))
+        assertEquals(VoiceCommand.AdjustVolume(false, 25), VoiceCommandParser.parse("giảm mạnh xuống", channels))
+        assertEquals(VoiceCommand.AdjustVolume(false, 50, 0.5f), VoiceCommandParser.parse("giảm một nửa đi em", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(50, 0), VoiceCommandParser.parse("để âm lượng một nửa", channels))
+        assertEquals(VoiceCommand.AdjustVolume(true, 100, 2.0f), VoiceCommandParser.parse("tăng gấp đôi lên", channels))
+
+        // 4. Mức tự nhiên không cần đọc số & Đảo cực phàn nàn tự nhiên
+        assertEquals(VoiceCommand.SetVolumePercent(100, 1), VoiceCommandParser.parse("mở hết cỡ loa", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(45, 0), VoiceCommandParser.parse("cho vừa đủ nghe thôi", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(12, -1), VoiceCommandParser.parse("đêm rồi mở nhỏ xíu thôi", channels))
+        val quietComplaint = VoiceCommandParser.parse("nhỏ quá nghe không rõ gì hết", channels) as VoiceCommand.AdjustVolume
+        assertTrue("Too-quiet complaint must INCREASE volume", quietComplaint.isIncrease)
+        val loudComplaint = VoiceCommandParser.parse("ồn quá điếc hết tai", channels) as VoiceCommand.AdjustVolume
+        assertFalse("Too-loud complaint must DECREASE volume", loudComplaint.isIncrease)
+        assertEquals(25, loudComplaint.deltaPercent)
+
+        // 5. Suy luận thông minh khi tăng/giảm ngược chiều với mức hiện tại
+        assertEquals(55, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 40, requestedPercent = 15, directionHint = 1))
+        assertEquals(65, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 40, requestedPercent = 65, directionHint = 1))
+        assertEquals(20, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 40, requestedPercent = 20, directionHint = -1))
+        assertEquals(40, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 40, requestedPercent = 40, directionHint = -1))
+        assertEquals(40, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 40, requestedPercent = 40, directionHint = 1))
+        assertEquals(0, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 15, requestedPercent = 20, directionHint = -1))
+        assertEquals(15, VoiceIntentHelper.resolveEffectiveVolumeTarget(currentPercent = 40, requestedPercent = 15, directionHint = 0))
+
+        // 6. Chống bắt nhầm (False Positive Guardrails)
+        assertFalse(VoiceCommandParser.parse("mở phim người lớn", channels) is VoiceCommand.AdjustVolume)
+        assertFalse(VoiceCommandParser.parse("bật phụ đề tiếng việt", channels) is VoiceCommand.AdjustVolume)
+        assertEquals(VoiceCommand.SetSleepTimer(120, "120 phút"), VoiceCommandParser.parse("hẹn giờ tắt 2 tiếng", channels))
+        assertEquals(VoiceCommand.UiScroll(forward = true), VoiceCommandParser.parse("cuộn xuống", channels))
+        assertEquals(VoiceCommand.UiScroll(forward = false), VoiceCommandParser.parse("lên trên", channels))
+        assertEquals(VoiceCommand.EnterPip, VoiceCommandParser.parse("thu nhỏ màn hình", channels))
+        assertEquals(VoiceCommand.ToggleStretch, VoiceCommandParser.parse("phóng to màn hình", channels))
+    }
 }

@@ -17,6 +17,8 @@ object ChannelLogoResolver {
 
     private val NON_ALNUM = Regex("[^a-z0-9]+")
     private val DIACRITICS = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val SCTV_NUM_REGEX = Regex("sctv(\\d{1,2})(?:$|[^0-9])")
+    private val SCTV_BUNDLED_NUMS = setOf("2", "3", "4", "6", "7", "9", "11", "12", "13", "14", "16", "18", "19", "20")
 
     private fun normalize(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
@@ -60,6 +62,13 @@ object ChannelLogoResolver {
                 !k.contains("htvc") && k.contains("htv3") -> return "htv3"
                 !k.contains("htvc") && k.contains("htv7") -> return "htv7"
                 !k.contains("htvc") && k.contains("htv9") -> return "htv9"
+
+                // Truyền Hình Cáp SCTV (khớp số nghiêm ngặt để SCTV2 không bắt nhầm SCTV20)
+                k.contains("sctvphim") || k.contains("sctvpth") -> return "sctvpth"
+                k.contains("sctv") -> {
+                    val num = SCTV_NUM_REGEX.find(k)?.groupValues?.get(1)
+                    if (num != null && num in SCTV_BUNDLED_NUMS) return "sctv$num"
+                }
 
                 // An Ninh & Quốc Phòng (dùng startsWith("antv") tránh khớp nhầm "nghe[antv]" hay "long[antv]")
                 k.startsWith("antv") || k.contains("anninh") -> return "antv"

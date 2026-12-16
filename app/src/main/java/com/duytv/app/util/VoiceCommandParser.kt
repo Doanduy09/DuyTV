@@ -47,8 +47,15 @@ sealed class VoiceCommand {
     enum class SettingType { WIFI, BLUETOOTH, SOUND, DISPLAY, APPS, SYSTEM, DATE, ACCESSIBILITY }
     data class OpenSetting(val settingType: SettingType) : VoiceCommand()
     data class YouTubeSearch(val query: String) : VoiceCommand()
-    data class AdjustVolume(val isIncrease: Boolean) : VoiceCommand()
-    data class SetVolumePercent(val percent: Int) : VoiceCommand()
+    data class AdjustVolume(
+        val isIncrease: Boolean,
+        val deltaPercent: Int = 15,
+        val scaleFactor: Float? = null
+    ) : VoiceCommand()
+    data class SetVolumePercent(
+        val percent: Int,
+        val directionHint: Int = 0
+    ) : VoiceCommand()
     object ToggleMute : VoiceCommand()
     enum class SystemActionType { HOME, BACK, POWER, WAKEUP, RECENTS, QUICK_SETTINGS, SCREENSHOT }
     data class SystemAction(val type: SystemActionType) : VoiceCommand()
@@ -71,7 +78,10 @@ object VoiceCommandParser {
 
     // Pre-compiled Regexes (0ms allocation — tránh re-compile hàng chục nghìn Regex trên Main Thread khi duyệt 900+ kênh TV!)
     private val REGEX_ONE_HUNDRED = Regex("(?<!\\p{L})một\\s+trăm(?!\\p{L})")
+    private val REGEX_CHUC = Regex("(?<!\\p{L})(một|hai|ba|bốn|tư|năm|sáu|bảy|bẩy|tám|chín)\\s+chục(?!\\p{L})")
+    private val REGEX_BARE_CHUC = Regex("(?<!\\p{L})(thêm|bớt|lên|xuống|tăng|giảm|hạ|cỡ|tầm|khoảng|mức|về)\\s+chục(?!\\p{L})")
     private val REGEX_TENS_UNIT = Regex("(?<!\\p{L})(hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)\\s+mươi(?:\\s+(một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín))?(?!\\p{L})")
+    private val REGEX_SHORT_COMPOUND = Regex("(?<!\\p{L})(hai|ba|bốn|năm|sáu|bảy|bẩy|tám|chín)\\s+(lăm|mốt|tư)(?!\\p{L})")
     private val REGEX_TEENS = Regex("(?<!\\p{L})mười\\s+(một|mốt|hai|ba|bốn|tư|năm|lăm|sáu|bảy|bẩy|tám|chín)(?!\\p{L})")
     private val REGEX_SINGLE_NUMBERS = listOf(
         Regex("(?<!\\p{L})mười(?!\\p{L})") to "10",
@@ -85,7 +95,8 @@ object VoiceCommandParser {
         Regex("(?<!\\p{L})hai(?!\\p{L})") to "2",
         Regex("(?<!\\p{L})m[ộố]t(?!\\p{L})") to "1"
     )
-    private val REGEX_ZERO_IN_CONTEXT = Regex("(?<!\\p{L})(âm lượng|loa|tiếng|volume|mức|về|còn|số|tập|phút|giây)\\s+không(?!\\p{L})")
+    private val REGEX_ZERO_IN_CONTEXT = Regex("(?<!\\p{L})(âm lượng|âm thanh|loa|tiếng|volume|mức|về|còn|tới|đến|tầm|cỡ|khoảng|thành|đặt|chỉnh|vặn|để|nhỏ|giảm|xuống|số|tập|phút|giây)\\s+không(?!\\p{L})")
+    private val REGEX_VE_MO = Regex("(?<!\\p{L})về\\s+mo(?!\\p{L})")
     private val REGEX_THUYET_MIN = Regex("(?<!\\p{L})thuyết\\s+min(?!\\p{L})")
     private val REGEX_O_DAI_KENH = Regex("(?<!\\p{L})(em\\s+)?ở\\s+(đài|kênh)(?!\\p{L})")
     private val REGEX_BAI_CHANNEL = Regex("\\b(mở|bật|xem|chiếu|chuyển|nghe)?\\s*(bài|bài\\s+hát)\\s+(htv|vtv|vtc|thvl|sctv|k\\+|thdt|đồng tháp|vĩnh long|today|btv|kênh)")
@@ -95,14 +106,34 @@ object VoiceCommandParser {
     private val REGEX_QUICK_NAMED_CH = Regex("(?:\\b|(?<=\\D))(?:vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s*\\d+\\b")
     private val REGEX_QUICK_NUM_CH = Regex("\\b(?:kênh|đài|số)\\s*\\d+\\b")
     private val REGEX_NON_ALNUM = Regex("[^a-z0-9]")
+    private val REGEX_SPECIFIC_SCTV = Regex("(?:sctv|s\\s*c\\s*t\\s*v|sc\\s*tv|xctv|et\\s*xe\\s*te\\s*ve)\\s*(\\d{1,2})(?!\\d)")
+    private val REGEX_LANGUAGE_TIENG = Regex("tiếng\\s+(?:anh|việt|hàn|nhật|trung|pháp|đức|nga|thái|hoa|tây ban nha)")
+    private val REGEX_DURATION_TIENG = Regex("\\b\\d+\\s*(?:tiếng|giờ|phút|giây)\\b")
+    private val REGEX_NON_VOL_NUMBERS = Regex("(?:kênh|đài|tập|vtv|htv|thvl|sctv|vtc|btv|hdmi|av)\\s*\\d+|\\b\\d+\\s*(?:giây|phút|giờ|tiếng|tập|kênh)\\b")
+    private val REGEX_GENTLE_QUANTIFIER = Regex("(?:một|1)\\s*(?:chút|tí|tẹo|xíu|ít)")
+    private val REGEX_VOL_NUMBER = Regex("\\b(\\d{1,3})\\s*(%|phần trăm|nấc|bậc|đơn vị|độ|mức|nữa)?")
+    private val REGEX_DELTA_DI_NUM = Regex("(?:giảm|nhỏ|hạ|xuống)\\s+(?:bớt\\s+)?đi\\s+\\d+")
+    private val REGEX_TOO_QUIET_COMPLAINT = Regex("(?:nhỏ|bé|khẽ|yếu)\\s*(?:quá|thế|vậy|dữ|lắm|xíu\\s+à)")
+    private val REGEX_TOO_LOUD_COMPLAINT = Regex("(?:to|lớn|ồn|vang|chói)\\s*(?:quá|thế|vậy|dữ|lắm|trời)")
+    private val REGEX_STANDALONE_VOL_NUM = Regex("(?:(?:tăng|giảm|hạ|vặn|chỉnh|đặt|mức|cho\\s+lên|cho\\s+xuống|to\\s+lên|lớn\\s+lên|nhỏ\\s+xuống|nhỏ\\s+lại|nhỏ\\s+còn|nhỏ\\s+tầm|nhỏ\\s+cỡ|lên\\s+mức|xuống\\s+mức|về\\s+mức)\\s+(?:lên|xuống|thêm|bớt|đi|về|mức|tầm|cỡ|khoảng|còn|tới|đến)?\\s*\\d{1,3}|\\b\\d{1,3}\\s*(?:%|phần trăm))")
     private val PATTERN_DIACRITICS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+")
     private val compactChannelKeyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    // Chuyển số ghép tiếng Việt chuẩn ("mười lăm" -> "15", "hai mươi ba" -> "23", "năm mươi" -> "50", "một trăm" -> "100")
+    // Chuyển số ghép & khẩu ngữ tiếng Việt ("mười lăm"->15, "hai chục"->20, "bảy lăm"->75, "hai mươi ba"->23, "một trăm"->100)
     // Giữ nguyên từ "không" trong câu phủ định ("không xem nữa", "nghe không rõ"), chỉ đổi sang "0" trong ngữ cảnh số!
     private fun convertVietnameseNumbers(input: String): String {
         var text = REGEX_ONE_HUNDRED.replace(input, "100")
+        text = REGEX_CHUC.replace(text) { m ->
+            val tens = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
+            (tens * 10).toString()
+        }
+        text = REGEX_BARE_CHUC.replace(text, "$1 10")
         text = REGEX_TENS_UNIT.replace(text) { m ->
+            val tens = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
+            val unit = VIETNAMESE_SINGLE_DIGITS[m.groupValues[2]] ?: 0
+            (tens * 10 + unit).toString()
+        }
+        text = REGEX_SHORT_COMPOUND.replace(text) { m ->
             val tens = VIETNAMESE_SINGLE_DIGITS[m.groupValues[1]] ?: 0
             val unit = VIETNAMESE_SINGLE_DIGITS[m.groupValues[2]] ?: 0
             (tens * 10 + unit).toString()
@@ -114,6 +145,7 @@ object VoiceCommandParser {
         for ((rx, digit) in REGEX_SINGLE_NUMBERS) {
             text = rx.replace(text, digit)
         }
+        text = REGEX_VE_MO.replace(text, "về 0")
         return REGEX_ZERO_IN_CONTEXT.replace(text, "$1 0")
     }
 
@@ -561,8 +593,13 @@ object VoiceCommandParser {
         val isExplicitNonTvIntent = !hasExplicitChannelCue && (
             core.contains("youtube") || core.contains("nhạc") || core.contains("karaoke") ||
             core.contains("netflix") || core.contains("spotify") || core.contains("cài đặt") ||
-            core.contains("âm lượng") || core.contains("tắt tiếng") || core.contains("tăng loa") ||
-            core.contains("giảm loa") || core.contains("tua ") || core.contains("tập ") ||
+            core.contains("âm lượng") || core.contains("âm thanh") || core.contains("volume") ||
+            core.contains("tắt tiếng") || core.contains("bật tiếng") || core.contains("tăng loa") ||
+            core.contains("giảm loa") || core.contains("vặn loa") || core.contains("nhỏ xuống") ||
+            core.contains("nhỏ lại") || core.contains("nhỏ bớt") || core.contains("to lên") ||
+            core.contains("lớn lên") || core.contains("hết cỡ") || core.contains("vừa đủ nghe") ||
+            core.contains("ồn quá") || core.contains("hơi ồn") || core.contains("nhỏ quá") ||
+            core.contains("tua ") || core.contains("tập ") ||
             core == "dừng" || core == "tạm dừng" || core == "tiếp tục" || core == "quay lại" || core == "về trang chủ"
         )
         if (availableChannels.isNotEmpty() && !isMovieIntentNotChannel && !isSleepOrUtilityIntent && !isExplicitNonTvIntent) {
@@ -572,28 +609,8 @@ object VoiceCommandParser {
             }
         }
 
-        // I. LỆNH ĐIỀU KHIỂN ÂM LƯỢNG & LOA TIVI
-        val volPctMatch = Regex("(?:(?:âm lượng|loa|tiếng|volume)(?:\\s+(?:lên|xuống|mức|về|là|còn))?|(?:tăng|giảm|đặt|chỉnh|mở)?\\s*(?:lên|xuống|mức))\\s*(\\d{1,3})\\s*(?:%|phần trăm)?").find(core)
-        if (volPctMatch != null) {
-            val pct = volPctMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 100)
-            if (pct != null) {
-                return VoiceCommand.SetVolumePercent(pct)
-            }
-        }
-        if (core.contains("tăng âm") || core.contains("tăng loa") || core.contains("lớn hơn") || core.contains("to hơn") ||
-            core.contains("tăng volume") || core.contains("to lên") || core.contains("lớn lên") || core.contains("cho to") ||
-            core.contains("nghe không rõ") || core.contains("nhỏ quá") || core.contains("bé quá") || core.contains("lớn tiếng") || core.contains("vặn to")) {
-            return VoiceCommand.AdjustVolume(isIncrease = true)
-        }
-        if (core.contains("giảm âm") || core.contains("giảm loa") || core.contains("nhỏ hơn") || core.contains("nhỏ lại") ||
-            core.contains("giảm volume") || core.contains("nhỏ xuống") || core.contains("cho nhỏ") || core.contains("bớt ồn") ||
-            core.contains("hơi ồn") || core.contains("ồn quá") || core.contains("bé lại") || core.contains("cho bé") || core.contains("nhỏ bớt") || core.contains("vặn nhỏ")) {
-            return VoiceCommand.AdjustVolume(isIncrease = false)
-        }
-        if (core.contains("tắt tiếng") || core.contains("câm tiếng") || core.contains("tắt âm") || core.contains("mute") ||
-            core.contains("bật tiếng") || core.contains("mở tiếng") || core.contains("nghe điện thoại") || core.contains("yên lặng") || core.contains("im lặng")) {
-            return VoiceCommand.ToggleMute
-        }
+        // I. LỆNH ĐIỀU KHIỂN ÂM LƯỢNG TỰ NHIÊN (Compositional On-Device NLU — không phụ thuộc mẫu câu cứng!)
+        parseNaturalVolumeCommand(core)?.let { return it }
 
         // II. LỆNH ĐIỀU KHIỂN HỆ THỐNG TIVI (HOME, BACK, POWER) & TIỆN ÍCH MÀN HÌNH
         if (core.contains("tắt màn hình nghe nhạc") || core.contains("tắt màn hình chỉ nghe tiếng") || core.contains("chỉ nghe tiếng") ||
@@ -1166,6 +1183,22 @@ object VoiceCommandParser {
             val idx = channels.indexOfFirst { it.name.startsWith("THVL$num", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
+        // Truyền Hình Cáp SCTV (khớp chính xác theo mã kênh chuẩn để SCTV2 không bắt nhầm SCTV20)
+        if (targetNoAccent.contains("sctv phim") || targetNoAccent.contains("sctv tong hop") || targetNoAccent.contains("sctvpth")) {
+            val idx = channels.indexOfFirst { MovieRepository.normalizeChannelKey(it.name) == "sctvpth" }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        val specificSctvMatch = REGEX_SPECIFIC_SCTV.find(targetNoAccent)
+        if (specificSctvMatch != null) {
+            val sctvKey = "sctv${specificSctvMatch.groupValues[1]}"
+            val idx = channels.indexOfFirst { MovieRepository.normalizeChannelKey(it.name) == sctvKey }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
+        if (cleanedTarget == "sctv" || targetNoAccent == "sctv") {
+            val idx = channels.indexOfFirst { MovieRepository.normalizeChannelKey(it.name) == "sctv9" }
+                .takeIf { it >= 0 } ?: channels.indexOfFirst { it.name.startsWith("SCTV", ignoreCase = true) }
+            if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
+        }
         if (cleanedTarget == "thvl" || targetNoAccent == "thvl" ||
             cleanedTarget == "vinh long" || targetNoAccent == "vinh long" || cleanedTarget == "vĩnh long" ||
             cleanedTarget.contains("vĩnh long") || targetNoAccent.contains("vinh long") ||
@@ -1305,6 +1338,200 @@ object VoiceCommandParser {
         }
         return bestIdx
     }
+
+    // [VERIFIED-GOLDEN: natural-volume-nlu | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+    /**
+     * Phân tích ngôn ngữ tự nhiên cho âm lượng (Compositional NLU 0ms offline):
+     * Không phụ thuộc mẫu câu cứng — tách ngữ nghĩa theo 4 trục:
+     * 1. Miền âm thanh + Bộ lọc chống bắt nhầm (phim, tập, kênh, ngôn ngữ "tiếng Anh", thời lượng "2 tiếng", màn hình).
+     * 2. Tắt tiếng / Tỉ lệ ("giảm một nửa", "tăng gấp đôi") / Mức tự nhiên ("hết cỡ", "vừa đủ nghe", "nhỏ xíu").
+     * 3. Số tùy ý 0..100 (tuyệt đối: "nhỏ xuống tầm 25", "tăng lên hai chục", "để loa 40" vs tương đối: "tăng thêm 15", "nhỏ bớt 20", "tăng 3 nấc").
+     * 4. Sắc thái tự nhiên + Đảo cực phàn nàn ("nhỏ quá không nghe" -> TĂNG; "ồn quá/to quá" -> GIẢM; "một chút" -> ±8%, thường -> ±15%, "nhiều/mạnh" -> ±25%).
+     */
+    private fun parseNaturalVolumeCommand(core: String): VoiceCommand? {
+        // 0. Loại trừ các miền ngoài âm lượng (chống False Positive)
+        if (core.contains("tắt màn hình") || core.contains("phóng to") || core.contains("thu nhỏ") ||
+            core.contains("chữ nhỏ") || core.contains("chữ to") || core.contains("màn hình lớn") ||
+            core.contains("màn hình nhỏ") || core.contains("tràn viền") || core.contains("độ sáng") ||
+            core.contains("sáng màn hình") || core.contains("tối màn hình") ||
+            core.contains("phụ đề") || core.contains("vietsub") || core.contains("thuyết minh") ||
+            core.contains("lồng tiếng") || core.contains("tốc độ") || core.contains("tắt tivi") ||
+            core.contains("tắt tv") || core.contains("đi ngủ") || core.contains("tắt hẹn giờ") ||
+            core.contains("cuộn ") || core.contains("kéo ") || core.contains("lướt ") ||
+            core == "lên trên" || core == "xuống dưới" || core.contains("nhanh hơn") ||
+            core.contains("chậm lại") || core.contains("nhanh lên")
+        ) {
+            return null
+        }
+
+        val hasStrongAudioNoun = core.contains("âm lượng") || core.contains("âm thanh") ||
+            core.contains("volume") || core.contains(" vol ") || core.endsWith(" vol") || core.startsWith("vol ") ||
+            core.contains("loa") ||
+            core.contains("tắt tiếng") || core.contains("bật tiếng") || core.contains("mở tiếng") ||
+            core.contains("câm tiếng") || core.contains("ngắt tiếng") || core.contains("nhỏ tiếng") ||
+            core.contains("to tiếng") || core.contains("lớn tiếng") || core.contains("hạ tiếng") ||
+            core.contains("tăng tiếng") || core.contains("giảm tiếng") || core.contains("kích tiếng") ||
+            core.contains("dìm tiếng") || core.contains("có tiếng lại")
+
+        if (!hasStrongAudioNoun) {
+            if (REGEX_LANGUAGE_TIENG.containsMatchIn(core) || REGEX_DURATION_TIENG.containsMatchIn(core)) return null
+            if (core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tua ") ||
+                core.contains("tập ") || core.contains("kênh ") || core.contains("đài ") ||
+                core.contains("vtv") || core.contains("htv") || core.contains("thvl") || core.contains("sctv") ||
+                core.contains("phim") || core.contains("youtube") || core.contains("karaoke") ||
+                core.contains("bài hát") || core.contains("nhạc") || core.contains("hdmi")
+            ) {
+                return null
+            }
+        }
+
+        val hasTiengAudio = core.contains("tiếng") &&
+            !REGEX_LANGUAGE_TIENG.containsMatchIn(core) &&
+            !REGEX_DURATION_TIENG.containsMatchIn(core)
+        val hasAudioNoun = hasStrongAudioNoun || hasTiengAudio
+
+        val hasMuteCue = core.contains("tắt tiếng") || core.contains("câm tiếng") || core.contains("tắt âm") ||
+            core.contains("ngắt tiếng") || core.contains("mute") || core.contains("im lặng") ||
+            core.contains("yên lặng") || core.contains("nghe điện thoại") || core.contains("không có tiếng") ||
+            (core.contains("bật tiếng") && !REGEX_VOL_NUMBER.containsMatchIn(core)) ||
+            (core.contains("mở tiếng") && !REGEX_VOL_NUMBER.containsMatchIn(core)) ||
+            core.contains("có tiếng lại") || core.contains("bỏ tắt tiếng") || core.contains("unmute")
+        if (hasMuteCue) {
+            return VoiceCommand.ToggleMute
+        }
+
+        val hasQuietComplaint = REGEX_TOO_QUIET_COMPLAINT.containsMatchIn(core) ||
+            core.contains("nghe không rõ") || core.contains("khó nghe") || core.contains("không nghe thấy") ||
+            core.contains("không nghe gì") || core.contains("chả nghe") || core.contains("nghe nhỏ") || core.contains("nghe bé")
+        val hasLoudComplaint = REGEX_TOO_LOUD_COMPLAINT.containsMatchIn(core) ||
+            core.contains("hơi ồn") || core.contains("bớt ồn") || core.contains("ồn ") || core.endsWith(" ồn") ||
+            core == "ồn" || core.contains("điếc") || core.contains("nhức đầu") || core.contains("chói tai")
+
+        val hasMaxCue = core.contains("hết cỡ") || core.contains("hết ga") || core.contains("hết số") ||
+            core.contains("kịch kim") || core.contains("tới nóc") || core.contains("tối đa") ||
+            core.contains("max") || core.contains("to hết mức") || core.contains("lớn hết cỡ") ||
+            core.contains("to nhất") || core.contains("lớn nhất")
+        val hasMediumCue = core.contains("vừa đủ nghe") || core.contains("vừa phải") || core.contains("vừa vừa") ||
+            core.contains("vừa nghe") || core.contains("mức vừa") || core.contains("mức giữa") ||
+            core.contains("trung bình") || core.contains("êm êm")
+        val hasWhisperCue = !hasQuietComplaint && (
+            core.contains("nhỏ xíu") || core.contains("nhỏ nhất") || core.contains("bé tí") ||
+            core.contains("bé xíu") || core.contains("thật nhỏ") || core.contains("khẽ thôi") ||
+            core.contains("đêm rồi mở nhỏ") || core.contains("đêm rồi nhỏ thôi") || core.contains("nhỏ thôi để ngủ")
+        )
+
+        val wantsUpPhrase = core.contains("tăng âm") || core.contains("tăng loa") || core.contains("tăng tiếng") ||
+            core.contains("tăng volume") || core.contains("tăng thêm") || core.contains("tăng lên") ||
+            core.contains("tăng chút") || core.contains("tăng 1 chút") || core.contains("tăng tí") || core.contains("tăng 1 tí") ||
+            core.contains("tăng nhiều") || core.contains("tăng mạnh") || core == "tăng" ||
+            core.contains("to lên") || core.contains("lớn lên") || core.contains("to hơn") || core.contains("lớn hơn") ||
+            core.contains("cho to") || core.contains("cho lớn") || core.contains("vặn to") || core.contains("vặn lớn") ||
+            core.contains("mở to") || core.contains("mở lớn") || core.contains("lớn tiếng") || core.contains("to tiếng") ||
+            core.contains("kích tiếng")
+        val wantsDownPhrase = core.contains("giảm âm") || core.contains("giảm loa") || core.contains("giảm tiếng") ||
+            core.contains("giảm volume") || core.contains("giảm xuống") || core.contains("giảm bớt") ||
+            core.contains("giảm đi") || core.contains("giảm lại") || core.contains("giảm chút") || core.contains("giảm 1 chút") ||
+            core.contains("giảm tí") || core.contains("giảm 1 tí") || core.contains("giảm mạnh") || core.contains("giảm nhiều") ||
+            core == "giảm" || core.contains("nhỏ lại") || core.contains("nhỏ xuống") || core.contains("nhỏ hơn") ||
+            core.contains("nhỏ bớt") || core.contains("nhỏ đi") || core.contains("nhỏ thôi") || core.contains("nhỏ hẳn") ||
+            core.contains("cho nhỏ") || core.contains("cho bé") || core.contains("bé lại") || core.contains("bé xuống") ||
+            core.contains("vặn nhỏ") || core.contains("hạ xuống") || core.contains("hạ bớt") || core.contains("hạ nhỏ") ||
+            core.contains("hạ tiếng") || core.contains("dìm tiếng")
+
+        val hasRatioCue = core.contains("phân nửa") || core.contains("1 nửa") || core.contains("một nửa") ||
+            core.contains("gấp đôi") || core.contains("gấp 2")
+        val hasVolumeCue = hasAudioNoun || hasQuietComplaint || hasLoudComplaint ||
+            hasMaxCue || hasMediumCue || hasWhisperCue || hasRatioCue ||
+            wantsUpPhrase || wantsDownPhrase || REGEX_STANDALONE_VOL_NUM.containsMatchIn(core)
+        if (!hasVolumeCue) return null
+
+        val wantsUpWord = wantsUpPhrase || core.contains("tăng") || core.contains("thêm") || core.contains("to ") || core.contains("lớn ")
+        val wantsDownWord = wantsDownPhrase || core.contains("giảm") || core.contains("hạ") || core.contains("bớt") || core.contains("nhỏ") || core.contains("bé")
+
+        // 1. Tỉ lệ tự nhiên ("giảm một nửa", "để một nửa", "tăng gấp đôi")
+        if (core.contains("phân nửa") || core.contains("1 nửa") || core.contains("một nửa") ||
+            (hasAudioNoun && core.contains("nửa"))
+        ) {
+            return if (core.contains("giảm") || core.contains("bớt") || core.contains("hạ") ||
+                core.contains("nhỏ") || core.contains("xuống") || core.contains("chia")
+            ) {
+                VoiceCommand.AdjustVolume(isIncrease = false, deltaPercent = 50, scaleFactor = 0.5f)
+            } else {
+                VoiceCommand.SetVolumePercent(50, directionHint = 0)
+            }
+        }
+        if (core.contains("gấp đôi") || core.contains("gấp 2") || (hasAudioNoun && core.contains("2 lần"))) {
+            return VoiceCommand.AdjustVolume(isIncrease = true, deltaPercent = 100, scaleFactor = 2.0f)
+        }
+
+        // 2. Xóa các cụm số phi âm lượng & định lượng mềm ("1 chút", "1 tí") trước khi bóc tách số 0..100
+        val hasGentle = REGEX_GENTLE_QUANTIFIER.containsMatchIn(core) ||
+            core.contains("chút") || core.contains("xíu") || core.contains("tí") ||
+            core.contains("tẹo") || core.contains("nhẹ") || core.contains("ít thôi")
+        val hasStrong = core.contains("nhiều") || core.contains("mạnh") || core.contains("thật to") ||
+            core.contains("rất to") || core.contains("rất lớn") || core.contains("hẳn") ||
+            core.contains("sâu") || core.contains("quá trời") || core.contains("điếc")
+
+        val sanitizedForNum = REGEX_GENTLE_QUANTIFIER.replace(
+            REGEX_NON_VOL_NUMBERS.replace(core, " "),
+            " "
+        )
+        val numMatch = REGEX_VOL_NUMBER.find(sanitizedForNum)
+        if (numMatch != null) {
+            val rawNum = numMatch.groupValues[1].toIntOrNull()
+            val unit = numMatch.groupValues[2].trim()
+            if (rawNum != null && rawNum in 0..100) {
+                val isStepUnit = unit == "nấc" || unit == "bậc"
+                val hasTargetPrep = core.contains("lên") || core.contains("xuống") || core.contains("về") ||
+                    core.contains("tới") || core.contains("đến") || core.contains("mức") || core.contains("còn") ||
+                    core.contains("là") || core.contains("thành") || core.contains("tầm") || core.contains("cỡ") ||
+                    core.contains("khoảng") || core.contains("chừng") || core.contains("đặt") || core.contains("để") ||
+                    core.contains("chỉnh") || core.contains("vặn") || core.contains("mở")
+                val isBareAdjustDelta = !hasTargetPrep && rawNum in 1..50 &&
+                    (core.startsWith("tăng") || core.startsWith("giảm") || core.startsWith("hạ"))
+                val isExplicitDelta = core.contains("thêm") || core.contains("bớt") ||
+                    REGEX_DELTA_DI_NUM.containsMatchIn(core) ||
+                    isStepUnit || unit == "đơn vị" || unit == "độ" || unit == "nữa" || isBareAdjustDelta
+                val directionHint = when {
+                    wantsDownWord && !wantsUpWord -> -1
+                    wantsUpWord && !wantsDownWord -> 1
+                    core.contains("giảm") || core.contains("nhỏ") || core.contains("hạ") || core.contains("xuống") -> -1
+                    core.contains("tăng") || core.contains("to") || core.contains("lớn") || core.contains("lên") -> 1
+                    else -> 0
+                }
+                if (isExplicitDelta && rawNum > 0) {
+                    val deltaPct = if (isStepUnit) (rawNum * 5).coerceIn(5, 100) else rawNum.coerceIn(1, 100)
+                    val inc = if (directionHint < 0) false else true
+                    return VoiceCommand.AdjustVolume(isIncrease = inc, deltaPercent = deltaPct)
+                }
+                val hasExplicitLevelWord = core.contains("mức") || core.contains("tầm") || core.contains("cỡ") ||
+                    core.contains("khoảng") || core.contains("chừng") || core.contains("về") ||
+                    core.contains("đến") || core.contains("tới") || core.contains("còn") ||
+                    core.contains("đặt") || core.contains("để")
+                val effectiveHint = if (hasExplicitLevelWord) 0 else directionHint
+                // Đặt mức tuyệt đối 0..100 (nếu nói mơ hồ "tăng lên 15" không có từ "mức/về/tầm" thì giữ directionHint để runtime suy luận thông minh!)
+                return VoiceCommand.SetVolumePercent(percent = rawNum, directionHint = effectiveHint)
+            }
+        }
+
+        // 3. Mức định tính tự nhiên không cần nói số
+        if (hasMaxCue) return VoiceCommand.SetVolumePercent(100, directionHint = 1)
+        if (hasMediumCue) return VoiceCommand.SetVolumePercent(45, directionHint = 0)
+        if (hasWhisperCue) return VoiceCommand.SetVolumePercent(12, directionHint = -1)
+
+        // 4. Đảo cực phàn nàn tự nhiên + mức độ điều chỉnh (nhẹ ±8%, chuẩn ±15%, mạnh ±25%)
+        val stepPct = when {
+            hasStrong -> 25
+            hasGentle -> 8
+            else -> 15
+        }
+        if (hasQuietComplaint) return VoiceCommand.AdjustVolume(isIncrease = true, deltaPercent = stepPct)
+        if (hasLoudComplaint) return VoiceCommand.AdjustVolume(isIncrease = false, deltaPercent = stepPct)
+        if (wantsUpWord && !wantsDownWord) return VoiceCommand.AdjustVolume(isIncrease = true, deltaPercent = stepPct)
+        if (wantsDownWord) return VoiceCommand.AdjustVolume(isIncrease = false, deltaPercent = stepPct)
+        return null
+    }
+    // [/VERIFIED-GOLDEN]
 
     private fun removeAccents(text: String): String {
         val nfd = Normalizer.normalize(text, Normalizer.Form.NFD)

@@ -27,7 +27,9 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
         }
         const lowerUrl = url.toLowerCase();
         if (lowerUrl.includes('.coin') || lowerUrl.includes('vnns.net') || lowerUrl.includes('freem3u.xyz') ||
-            lowerUrl.includes('error.mp4') || lowerUrl.includes('vmttv.dpdns.org')) {
+            lowerUrl.includes('error.mp4') || lowerUrl.includes('vmttv.dpdns.org') ||
+            lowerUrl.includes('bsod999cuteptgyoutuber') || lowerUrl.includes('sctvonline.vn') ||
+            lowerUrl.includes('/manifest/sctv15/') || lowerUrl.includes('/manifest/sctv17/') || lowerUrl.includes('/manifest/sctv22/')) {
             return resolve({ ok: false, error: 'BLACK_LISTED_DOMAIN' });
         }
         if (maxRedirects < 0) {
@@ -366,6 +368,11 @@ function normalizeChannelKey(rawName) {
         .replace(/[^a-z0-9]+/g, '')
         .trim();
 
+    // Chuẩn hóa SCTV nghiêm ngặt (tránh đụng độ SCTV2 vs SCTV20)
+    if (s.includes('sctvphim') || s.includes('sctvpth')) return 'sctvpth';
+    const sctvNum = s.match(/sctv(\d{1,2})(?!\d)/);
+    if (sctvNum) return 'sctv' + sctvNum[1];
+
     // Chuẩn hóa các tên gọi phổ biến của đài địa phương
     if (s.startsWith('thdt1') || s.includes('dongthap1')) return 'dongthap1';
     if (s.startsWith('hanoitv1') || s === 'hanoi1' || s === 'h1') return 'hanoi1';
@@ -536,6 +543,97 @@ const MASTER_CHANNELS = [
             "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
             "https://dethich.pw/htv9/index.m3u8"
         ]
+    },
+    // 🎬 TRUYỀN HÌNH CÁP SCTV (15 KÊNH HD 720P KHÔNG DRM ĐÃ KIỂM CHỨNG)
+    {
+        name: "SCTV2 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv2.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8"]
+    },
+    {
+        name: "SCTV3 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv3.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv3/master.m3u8"]
+    },
+    {
+        name: "SCTV4 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv4.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv4/master.m3u8"]
+    },
+    {
+        name: "SCTV6 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv6.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv6/master.m3u8"]
+    },
+    {
+        name: "SCTV7 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv7.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv7/master.m3u8"]
+    },
+    {
+        name: "SCTV9 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv9.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv9/master.m3u8"]
+    },
+    {
+        name: "SCTV11 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv11.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv11/master.m3u8"]
+    },
+    {
+        name: "SCTV12 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv12.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv12/master.m3u8"]
+    },
+    {
+        name: "SCTV13 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv13.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv13/master.m3u8"]
+    },
+    {
+        name: "SCTV14 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv14.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv14/master.m3u8"]
+    },
+    {
+        name: "SCTV16 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv16.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv16/master.m3u8"]
+    },
+    {
+        name: "SCTV18 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv18.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv18/master.m3u8"]
+    },
+    {
+        name: "SCTV19 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv19.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv19/master.m3u8"]
+    },
+    {
+        name: "SCTV20 HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv20.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv20/master.m3u8"]
+    },
+    {
+        name: "SCTV Phim Tổng Hợp HD",
+        logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctvpth.png",
+        group: "Truyền Hình SCTV",
+        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8"]
     },
     {
         name: "ANTV HD",

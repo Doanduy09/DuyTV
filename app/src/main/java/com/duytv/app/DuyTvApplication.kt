@@ -22,9 +22,9 @@ class DuyTvApplication : Application(), ImageLoaderFactory {
         // Dọn sạch Coil disk cache cũ 1 lần duy nhất khi nâng cấp sang logo bundled offline để xóa ảnh Imgur removed.png
         try {
             val prefs = getSharedPreferences("duytv_app_prefs", MODE_PRIVATE)
-            if (prefs.getInt("logo_cache_epoch", 0) < 2) {
+            if (prefs.getInt("logo_cache_epoch", 0) < 3) {
                 cacheDir.resolve("image_cache").deleteRecursively()
-                prefs.edit().putInt("logo_cache_epoch", 2).apply()
+                prefs.edit().putInt("logo_cache_epoch", 3).apply()
             }
         } catch (_: Exception) {}
 

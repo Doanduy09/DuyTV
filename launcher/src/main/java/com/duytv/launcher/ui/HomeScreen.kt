@@ -436,6 +436,111 @@ private val DEFAULT_TV_CHANNELS = listOf(
         logoUrl = "file:///android_asset/logos/angiang.png",
         streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8",
         groupTitle = "Đài Tỉnh Thành"
+    ),
+    TvChannelItem(
+        id = "sctv2_hd",
+        name = "SCTV2 HD",
+        logoUrl = "file:///android_asset/logos/sctv2.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv3_hd",
+        name = "SCTV3 HD",
+        logoUrl = "file:///android_asset/logos/sctv3.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv3/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv4_hd",
+        name = "SCTV4 HD",
+        logoUrl = "file:///android_asset/logos/sctv4.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv4/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv6_hd",
+        name = "SCTV6 HD",
+        logoUrl = "file:///android_asset/logos/sctv6.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv6/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv7_hd",
+        name = "SCTV7 HD",
+        logoUrl = "file:///android_asset/logos/sctv7.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv7/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv9_hd",
+        name = "SCTV9 HD",
+        logoUrl = "file:///android_asset/logos/sctv9.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv9/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv11_hd",
+        name = "SCTV11 HD",
+        logoUrl = "file:///android_asset/logos/sctv11.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv11/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv12_hd",
+        name = "SCTV12 HD",
+        logoUrl = "file:///android_asset/logos/sctv12.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv12/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv13_hd",
+        name = "SCTV13 HD",
+        logoUrl = "file:///android_asset/logos/sctv13.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv13/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv14_hd",
+        name = "SCTV14 HD",
+        logoUrl = "file:///android_asset/logos/sctv14.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv14/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv16_hd",
+        name = "SCTV16 HD",
+        logoUrl = "file:///android_asset/logos/sctv16.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv16/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv18_hd",
+        name = "SCTV18 HD",
+        logoUrl = "file:///android_asset/logos/sctv18.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv18/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv19_hd",
+        name = "SCTV19 HD",
+        logoUrl = "file:///android_asset/logos/sctv19.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv19/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctv20_hd",
+        name = "SCTV20 HD",
+        logoUrl = "file:///android_asset/logos/sctv20.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv20/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
+    ),
+    TvChannelItem(
+        id = "sctvpth_hd",
+        name = "SCTV Phim Tổng Hợp HD",
+        logoUrl = "file:///android_asset/logos/sctvpth.png",
+        streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8",
+        groupTitle = "Truyền Hình SCTV"
     )
 )
 
