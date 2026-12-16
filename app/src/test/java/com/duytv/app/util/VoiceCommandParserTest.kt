@@ -342,4 +342,51 @@ class VoiceCommandParserTest {
         assertTrue(VoiceCommandParser.isQuickTriggerCommand("đổi sang vietsub"))
         assertTrue(VoiceCommandParser.isQuickTriggerCommand("về trang chủ"))
     }
+
+    @Test
+    fun `test v282 compound Vietnamese numbers, THVL2-4, regional channels and STT accuracy`() {
+        // 1. Số ghép tiếng Việt (11..100) không còn bị tách sai thành "10 lăm" hay "2 10 3"
+        assertEquals(VoiceCommand.SwitchEpisode(15), VoiceCommandParser.parse("mở tập mười lăm", channels))
+        assertEquals(VoiceCommand.SwitchEpisode(23), VoiceCommandParser.parse("xem tập hai mươi ba", channels))
+        assertEquals(VoiceCommand.SetVolumePercent(50), VoiceCommandParser.parse("đặt âm lượng năm mươi phần trăm", channels))
+        assertEquals(VoiceCommand.SetSleepTimer(45, "45 phút"), VoiceCommandParser.parse("hẹn giờ bốn mươi lăm phút", channels))
+
+        // 2. Từ "không" trong câu phủ định không còn bị biến thành số "0"
+        assertEquals(VoiceCommand.AdjustVolume(true), VoiceCommandParser.parse("nghe không rõ", channels))
+        assertEquals(VoiceCommand.SeekDelta(-15, "-15s"), VoiceCommandParser.parse("nghe không kịp", channels))
+        assertEquals(VoiceCommand.SystemAction(VoiceCommand.SystemActionType.BACK), VoiceCommandParser.parse("không xem nữa", channels))
+
+        // 3. THVL2, THVL3, THVL4 không còn bị cướp về THVL1
+        val thvl2 = VoiceCommandParser.parse("mở đài vĩnh long 2", channels) as VoiceCommand.SwitchChannel
+        assertTrue("Expected THVL2, got ${thvl2.channel.name}", thvl2.channel.name.startsWith("THVL2", ignoreCase = true))
+        val thvl3 = VoiceCommandParser.parse("bật thvl3", channels) as VoiceCommand.SwitchChannel
+        assertTrue("Expected THVL3, got ${thvl3.channel.name}", thvl3.channel.name.startsWith("THVL3", ignoreCase = true))
+        val thvl4 = VoiceCommandParser.parse("xem vĩnh long bốn", channels) as VoiceCommand.SwitchChannel
+        assertTrue("Expected THVL4, got ${thvl4.channel.name}", thvl4.channel.name.startsWith("THVL4", ignoreCase = true))
+
+        // 4. Đài quốc gia & tỉnh thành + lỗi phát âm STT thực tế
+        val antv = VoiceCommandParser.parse("mở an ninh tivi", channels) as VoiceCommand.SwitchChannel
+        assertTrue(antv.channel.name.contains("ANTV", ignoreCase = true))
+        val qpvn = VoiceCommandParser.parse("bật quốc phòng việt nam", channels) as VoiceCommand.SwitchChannel
+        assertTrue(qpvn.channel.name.contains("QPVN", ignoreCase = true))
+        val hn1 = VoiceCommandParser.parse("mở đài hà nội", channels) as VoiceCommand.SwitchChannel
+        assertTrue(hn1.channel.name.contains("Hà Nội 1", ignoreCase = true))
+        val dn1 = VoiceCommandParser.parse("xem đài đà nẵng", channels) as VoiceCommand.SwitchChannel
+        assertTrue(dn1.channel.name.contains("Đà Nẵng", ignoreCase = true))
+        val ct = VoiceCommandParser.parse("mở đài cần thơ", channels) as VoiceCommand.SwitchChannel
+        assertTrue(ct.channel.name.contains("Cần Thơ", ignoreCase = true))
+
+        // 5. Lỗi phát âm YouTube trên remote TV & chống ngắt sớm câu tìm phim
+        val ytTypo = VoiceCommandParser.parse("mở iu túp nhạc bolero", channels)
+        assertTrue("Expected YouTubeSearch, got $ytTypo", ytTypo is VoiceCommand.YouTubeSearch)
+        assertFalse(VoiceCommandParser.isQuickTriggerCommand("mở phim bóng đá"))
+        assertFalse(VoiceCommandParser.isQuickTriggerCommand("tìm phim đồng tháp"))
+
+        // 6. Lattice rescoring ưu tiên ứng viên cấu trúc chuẩn
+        val bestLattice = VoiceCommandParser.selectBestCandidate(
+            listOf("em ở đâu thế", "mở tập hai mươi ba"),
+            channels
+        )
+        assertEquals(VoiceCommand.SwitchEpisode(23), VoiceCommandParser.parse(bestLattice, channels))
+    }
 }

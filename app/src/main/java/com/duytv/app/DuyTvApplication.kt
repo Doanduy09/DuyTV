@@ -19,6 +19,15 @@ class DuyTvApplication : Application(), ImageLoaderFactory {
             android.util.Log.e("CrashShield", "Uncaught exception on thread ${thread.name}: ${throwable.message}", throwable)
             defaultHandler?.uncaughtException(thread, throwable)
         }
+        // Dọn sạch Coil disk cache cũ 1 lần duy nhất khi nâng cấp sang logo bundled offline để xóa ảnh Imgur removed.png
+        try {
+            val prefs = getSharedPreferences("duytv_app_prefs", MODE_PRIVATE)
+            if (prefs.getInt("logo_cache_epoch", 0) < 2) {
+                cacheDir.resolve("image_cache").deleteRecursively()
+                prefs.edit().putInt("logo_cache_epoch", 2).apply()
+            }
+        } catch (_: Exception) {}
+
         AppCacheManager.init(this, MovieRepository.getVerifiedOfficialChannels())
         com.duytv.app.util.GeminiVoiceClient.init(this)
 

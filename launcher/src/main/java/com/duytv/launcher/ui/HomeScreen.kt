@@ -10,6 +10,7 @@ import android.net.Network
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -97,10 +98,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Size
 import com.duytv.launcher.R
@@ -109,6 +112,7 @@ import com.duytv.launcher.data.AppRepository
 import com.duytv.launcher.data.LauncherMatchItem
 import com.duytv.launcher.data.MatchLiveStatus
 import com.duytv.launcher.data.SportsRepository
+import com.duytv.launcher.utils.ChannelLogoResolver
 import com.duytv.launcher.utils.LunarCalendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -277,7 +281,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv1_hd",
         name = "VTV1 HD",
-        logoUrl = "https://i.postimg.cc/F1FvzstX/V1.png",
+        logoUrl = "file:///android_asset/logos/vtv1.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8")
@@ -285,7 +289,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv3_hd",
         name = "VTV3 HD",
-        logoUrl = "https://i.postimg.cc/B8cWZRM0/V3.png",
+        logoUrl = "file:///android_asset/logos/vtv3.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv3/index.m3u8")
@@ -293,7 +297,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv2_hd",
         name = "VTV2 HD",
-        logoUrl = "",
+        logoUrl = "file:///android_asset/logos/vtv2.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv2/index.m3u8")
@@ -301,42 +305,42 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "thvl1_hd",
         name = "THVL1 HD",
-        logoUrl = "https://i.imgur.com/q3fjpYc.png",
+        logoUrl = "file:///android_asset/logos/thvl1.png",
         streamUrl = "https://dethich.pw/thvl1/index.m3u8",
         groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "thvl2_hd",
         name = "THVL2 HD",
-        logoUrl = "https://i.imgur.com/zGv54Ed.png",
+        logoUrl = "file:///android_asset/logos/thvl2.png",
         streamUrl = "https://dethich.pw/thvl2/index.m3u8",
         groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "thvl3_hd",
         name = "THVL3 HD",
-        logoUrl = "https://i.imgur.com/44c1Yoz.png",
+        logoUrl = "file:///android_asset/logos/thvl3.png",
         streamUrl = "https://dethich.pw/thvl3/index.m3u8",
         groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "thvl4_hd",
         name = "THVL4 HD",
-        logoUrl = "https://i.imgur.com/JWDsJxB.png",
+        logoUrl = "file:///android_asset/logos/thvl4.png",
         streamUrl = "https://dethich.pw/thvl4/index.m3u8",
         groupTitle = "THVL Vĩnh Long"
     ),
     TvChannelItem(
         id = "htv7_hd",
         name = "HTV7 HD",
-        logoUrl = "https://i.imgur.com/n2PEK28.png",
+        logoUrl = "file:///android_asset/logos/htv7.png",
         streamUrl = "https://dethich.pw/htv7/index.m3u8",
         groupTitle = "HTV TP.HCM"
     ),
     TvChannelItem(
         id = "htv9_hd",
         name = "HTV9 HD",
-        logoUrl = "https://i.imgur.com/6GSN524.png",
+        logoUrl = "file:///android_asset/logos/htv9.png",
         streamUrl = "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
         groupTitle = "HTV TP.HCM",
         backupUrls = listOf("https://dethich.pw/htv9/index.m3u8")
@@ -344,7 +348,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv4_hd",
         name = "VTV4 HD",
-        logoUrl = "https://i.postimg.cc/Wqzxnzj0/V4.png",
+        logoUrl = "file:///android_asset/logos/vtv4.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv4/index.m3u8")
@@ -352,7 +356,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv5_hd",
         name = "VTV5 HD",
-        logoUrl = "https://i.postimg.cc/68ngzDsM/V5TNB.png",
+        logoUrl = "file:///android_asset/logos/vtv5.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv5/index.m3u8")
@@ -360,7 +364,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv7_hd",
         name = "VTV7 HD",
-        logoUrl = "",
+        logoUrl = "file:///android_asset/logos/vtv7.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv7/index.m3u8")
@@ -368,7 +372,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv8_hd",
         name = "VTV8 HD",
-        logoUrl = "",
+        logoUrl = "file:///android_asset/logos/vtv8.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv8/index.m3u8")
@@ -376,7 +380,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "vtv9_hd",
         name = "VTV9 HD",
-        logoUrl = "https://i.postimg.cc/phT0NSS6/V9.png",
+        logoUrl = "file:///android_asset/logos/vtv9.png",
         streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
         groupTitle = "VTV Quốc Gia",
         backupUrls = listOf("https://dethich.pw/vtv9/index.m3u8")
@@ -384,21 +388,21 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "antv_hd",
         name = "ANTV HD",
-        logoUrl = "",
+        logoUrl = "file:///android_asset/logos/antv.png",
         streamUrl = "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8",
         groupTitle = "VTV Quốc Gia"
     ),
     TvChannelItem(
         id = "qpvn_hd",
         name = "QPVN HD",
-        logoUrl = "https://i.imgur.com/qWWpYRR.png",
+        logoUrl = "file:///android_asset/logos/qpvn.png",
         streamUrl = "https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8",
         groupTitle = "VTV Quốc Gia"
     ),
     TvChannelItem(
         id = "hanoi1_hd",
         name = "Hà Nội 1 HD",
-        logoUrl = "https://i.postimg.cc/hvL15x02/Hanoi-TV1.png",
+        logoUrl = "file:///android_asset/logos/hanoi1.png",
         streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/D8F673B9DBBAECC4D440A0B4/index.m3u8",
         groupTitle = "Đài Tỉnh Thành",
         backupUrls = listOf("https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8")
@@ -406,7 +410,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "dongthap_1_hd",
         name = "Đồng Tháp 1 HD",
-        logoUrl = "https://i.imgur.com/vZYlGIW.png",
+        logoUrl = "file:///android_asset/logos/dongthap.png",
         streamUrl = "https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8",
         groupTitle = "Đài Tỉnh Thành",
         backupUrls = listOf("https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8")
@@ -414,14 +418,14 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "danang_1_hd",
         name = "Đà Nẵng 1 HD",
-        logoUrl = "",
+        logoUrl = "file:///android_asset/logos/danang1.png",
         streamUrl = "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8",
         groupTitle = "Đài Tỉnh Thành"
     ),
     TvChannelItem(
         id = "cantho_tv_cdn",
         name = "Cần Thơ HD",
-        logoUrl = "https://i.imgur.com/qWWpYRR.png",
+        logoUrl = "file:///android_asset/logos/cantho.png",
         streamUrl = "https://live.canthotv.vn/live/tv/chunklist.m3u8",
         groupTitle = "Đài Tỉnh Thành",
         backupUrls = listOf("https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8")
@@ -429,7 +433,7 @@ private val DEFAULT_TV_CHANNELS = listOf(
     TvChannelItem(
         id = "angiang_sd_fpt",
         name = "An Giang TV",
-        logoUrl = "https://i.imgur.com/vZYlGIW.png",
+        logoUrl = "file:///android_asset/logos/angiang.png",
         streamUrl = "https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8",
         groupTitle = "Đài Tỉnh Thành"
     )
@@ -467,7 +471,7 @@ private fun parseCleanM3uChannels(rawM3u: String): List<TvChannelItem> {
                 primaryMap[baseId] = TvChannelItem(
                     id = baseId,
                     name = name,
-                    logoUrl = fallbackLogo.ifBlank { logo },
+                    logoUrl = ChannelLogoResolver.resolveEffectiveLogo(baseId, name, fallbackLogo.ifBlank { logo }),
                     streamUrl = line,
                     groupTitle = group
                 )
@@ -1490,6 +1494,15 @@ fun HomeScreen() {
             }
         }
 
+        // Cho phép bấm phím BACK trên remote thoát ngay mọi màn hình phủ (cập nhật, nghỉ đêm, nhập số kênh)
+        BackHandler(enabled = showLauncherUpdateDialog || isNightScreenOff || numberInputBuffer.isNotEmpty()) {
+            when {
+                showLauncherUpdateDialog -> showLauncherUpdateDialog = false
+                isNightScreenOff -> isNightScreenOff = false
+                numberInputBuffer.isNotEmpty() -> numberInputBuffer = ""
+            }
+        }
+
         // === DIALOG 1: SINGLE APP ACTION DIALOG (UNINSTALL / HIDE / MANAGE ALL / DETAILS) ===
         appToManage?.let { targetApp ->
             AppActionDialog(
@@ -1573,10 +1586,14 @@ private fun LauncherUpdateDialog(
     var progress by remember { mutableIntStateOf(0) }
     var statusText by remember { mutableStateOf<String?>(null) }
     val installFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
+    val hasNew = info != null && info!!.versionCode > currentCode
 
     LaunchedEffect(Unit) {
         delay(100L)
-        try { installFocusRequester.requestFocus() } catch (_: Exception) {}
+        try {
+            if (hasNew) installFocusRequester.requestFocus() else closeFocusRequester.requestFocus()
+        } catch (_: Exception) {}
         val fetched = LauncherUpdateManager.checkForUpdate()
         if (fetched != null) {
             info = fetched
@@ -1584,106 +1601,125 @@ private fun LauncherUpdateDialog(
         }
     }
 
-    val hasNew = info != null && info!!.versionCode > currentCode
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xCC000000))
-            .focusProperties { canFocus = false }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { if (!isDownloading) onDismiss() },
-        contentAlignment = Alignment.Center
+    Dialog(
+        onDismissRequest = { if (!isDownloading) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !isDownloading,
+            dismissOnClickOutside = !isDownloading,
+            usePlatformDefaultWidth = false
+        )
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .width(500.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF141824))
-                .border(2.dp, if (hasNew) Color(0xFF00E676) else Color(0xFF38BDF8), RoundedCornerShape(16.dp))
-                .focusProperties { canFocus = false }
-                .padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = if (hasNew) "🚀 CẬP NHẬT DUY LAUNCHER v${info!!.versionName}" else "🔄 DUY LAUNCHER v$currentName",
-                color = if (hasNew) Color(0xFF00E676) else Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Black
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = info?.releaseNotes?.ifBlank { "Đã ở phiên bản mới nhất (#$currentCode)." }
-                    ?: "Đang kiểm tra phiên bản mới từ GitHub...",
-                color = Color(0xFFCBD5E1),
-                fontSize = 12.sp
-            )
-            if (isDownloading) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("⬇️ Đang tải & kiểm tra SHA-256... $progress%", color = Color(0xFF00E676), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-            if (!statusText.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(statusText!!, color = Color(0xFFFACC15), fontSize = 12.sp)
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                val upInter = remember { MutableInteractionSource() }
-                val upFoc by upInter.collectIsFocusedAsState()
-                Box(
-                    modifier = Modifier
-                        .weight(1.5f)
-                        .height(44.dp)
-                        .focusRequester(installFocusRequester)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (upFoc) Color(0xFFE50914) else if (hasNew) Color(0xFF00C853) else Color(0xFF1E293B))
-                        .border(if (upFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = upInter, indication = null, enabled = !isDownloading) {
-                            val target = info
-                            if (!hasNew || target == null) {
-                                onDismiss()
-                            } else {
-                                isDownloading = true
-                                statusText = null
-                                scope.launch {
-                                    LauncherUpdateManager.downloadAndInstall(
-                                        context = context,
-                                        info = target,
-                                        onProgress = { progress = it },
-                                        onError = { err ->
-                                            isDownloading = false
-                                            statusText = err
-                                        }
-                                    )
-                                    isDownloading = false
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isDownloading) "⏳ $progress%" else if (hasNew) "⬇️ CẬP NHẬT NGAY" else "✅ ĐÃ MỚI NHẤT",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                .fillMaxSize()
+                .background(Color(0xCC000000))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (!isDownloading && keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK ||
+                            keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE)
+                    ) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
                 }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { if (!isDownloading) onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(500.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF141824))
+                    .border(2.dp, if (hasNew) Color(0xFF00E676) else Color(0xFF38BDF8), RoundedCornerShape(16.dp))
+                    .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = if (hasNew) "🚀 CẬP NHẬT DUY LAUNCHER v${info!!.versionName}" else "🔄 DUY LAUNCHER v$currentName",
+                    color = if (hasNew) Color(0xFF00E676) else Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = info?.releaseNotes?.ifBlank { "Đã ở phiên bản mới nhất (#$currentCode)." }
+                        ?: "Đang kiểm tra phiên bản mới từ GitHub...",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 12.sp
+                )
+                if (isDownloading) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("⬇️ Đang tải & kiểm tra SHA-256... $progress%", color = Color(0xFF00E676), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                if (!statusText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(statusText!!, color = Color(0xFFFACC15), fontSize = 12.sp)
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    val upInter = remember { MutableInteractionSource() }
+                    val upFoc by upInter.collectIsFocusedAsState()
+                    Box(
+                        modifier = Modifier
+                            .weight(1.5f)
+                            .height(44.dp)
+                            .focusRequester(installFocusRequester)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (upFoc) Color(0xFFE50914) else if (hasNew) Color(0xFF00C853) else Color(0xFF1E293B))
+                            .border(if (upFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
+                            .focusable(enabled = !isDownloading, interactionSource = upInter)
+                            .clickable(interactionSource = upInter, indication = null, enabled = !isDownloading) {
+                                val target = info
+                                if (!hasNew || target == null) {
+                                    onDismiss()
+                                } else {
+                                    isDownloading = true
+                                    statusText = null
+                                    scope.launch {
+                                        LauncherUpdateManager.downloadAndInstall(
+                                            context = context,
+                                            info = target,
+                                            onProgress = { progress = it },
+                                            onError = { err ->
+                                                isDownloading = false
+                                                statusText = err
+                                            }
+                                        )
+                                        isDownloading = false
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isDownloading) "⏳ $progress%" else if (hasNew) "⬇️ CẬP NHẬT NGAY" else "✅ ĐÃ MỚI NHẤT",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
 
-                val closeInter = remember { MutableInteractionSource() }
-                val closeFoc by closeInter.collectIsFocusedAsState()
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (closeFoc) Color(0xFFE50914) else Color(0xFF334155))
-                        .border(if (closeFoc) 2.dp else 0.dp, Color.White, RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = closeInter, indication = null, enabled = !isDownloading) { onDismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("ĐÓNG", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    val closeInter = remember { MutableInteractionSource() }
+                    val closeFoc by closeInter.collectIsFocusedAsState()
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .focusRequester(closeFocusRequester)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (closeFoc) Color(0xFFE50914) else Color(0xFF334155))
+                            .border(if (closeFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
+                            .focusable(enabled = !isDownloading, interactionSource = closeInter)
+                            .clickable(interactionSource = closeInter, indication = null, enabled = !isDownloading) { onDismiss() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("ĐÓNG", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -1763,7 +1799,10 @@ fun TvChannelCard(
     var okDownTime by remember { mutableStateOf(0L) }
     var longPressTriggered by remember { mutableStateOf(false) }
     var holdJob by remember { mutableStateOf<Job?>(null) }
-    var logoFailed by remember(channel.logoUrl) { mutableStateOf(false) }
+    val effectiveLogo = remember(channel.id, channel.name, channel.logoUrl) {
+        ChannelLogoResolver.resolveEffectiveLogo(channel.id, channel.name, channel.logoUrl)
+    }
+    var logoFailed by remember(effectiveLogo) { mutableStateOf(false) }
     val totalSources = remember(channel) { 1 + channel.backupUrls.size }
     val callSign = remember(channel.name) {
         channel.name.substringBefore(" - ")
@@ -1903,19 +1942,29 @@ fun TvChannelCard(
         ) {
             Spacer(modifier = Modifier.height(1.dp))
 
-            if (channel.logoUrl.isNotBlank() && !logoFailed) {
+            if (effectiveLogo.isNotBlank() && !logoFailed) {
                 val logoCtx = LocalContext.current
-                val logoReq = remember(channel.logoUrl) {
+                val isLocalAsset = effectiveLogo.startsWith("file:///android_asset/")
+                val logoReq = remember(effectiveLogo) {
                     ImageRequest.Builder(logoCtx)
-                        .data(channel.logoUrl)
+                        .data(effectiveLogo)
                         .addHeader("User-Agent", "Mozilla/5.0")
                         .size(220, 120)
                         .allowRgb565(false)
+                        .diskCachePolicy(if (isLocalAsset) CachePolicy.DISABLED else CachePolicy.ENABLED)
                         .build()
                 }
                 AsyncImage(
                     model = logoReq,
                     contentDescription = channel.name,
+                    onSuccess = { state ->
+                        if (!isLocalAsset) {
+                            val d = state.result.drawable
+                            if (ChannelLogoResolver.isImgurRemovedPlaceholder(d.intrinsicWidth, d.intrinsicHeight)) {
+                                logoFailed = true
+                            }
+                        }
+                    },
                     onError = { logoFailed = true },
                     modifier = Modifier
                         .height(36.dp)

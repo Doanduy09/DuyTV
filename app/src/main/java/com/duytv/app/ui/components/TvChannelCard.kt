@@ -25,11 +25,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.duytv.app.data.EpgManager
 import com.duytv.app.data.TvChannel
 import com.duytv.app.ui.theme.AccentRed
 import com.duytv.app.ui.theme.CardBg
+import com.duytv.app.util.ChannelLogoResolver
 
 @Composable
 fun TvChannelCard(
@@ -42,7 +44,10 @@ fun TvChannelCard(
     val isPress by inter.collectIsPressedAsState()
     val isHighlighted = isFoc || isPress
     val totalSources = remember(channel) { channel.allStreamUrls().size }
-    var logoFailed by remember(channel.logoUrl) { mutableStateOf(false) }
+    val effectiveLogo = remember(channel.id, channel.name, channel.logoUrl) {
+        ChannelLogoResolver.resolveEffectiveLogo(channel.id, channel.name, channel.logoUrl)
+    }
+    var logoFailed by remember(effectiveLogo) { mutableStateOf(false) }
     val callSign = remember(channel.name) {
         channel.name.substringBefore(" - ")
             .replace(" HD", "", ignoreCase = true)
@@ -112,19 +117,29 @@ fun TvChannelCard(
             Spacer(modifier = Modifier.height(2.dp))
 
             // Channel Logo centered large & crisp like TV Dock (giới hạn decode 240x160 giữ kênh Alpha PNG)
-            if (!channel.logoUrl.isNullOrBlank() && !logoFailed) {
+            if (!effectiveLogo.isNullOrBlank() && !logoFailed) {
                 val context = LocalContext.current
-                val logoRequest = remember(channel.logoUrl) {
+                val isLocalAsset = effectiveLogo.startsWith("file:///android_asset/")
+                val logoRequest = remember(effectiveLogo) {
                     ImageRequest.Builder(context)
-                        .data(channel.logoUrl)
+                        .data(effectiveLogo)
                         .addHeader("User-Agent", "Mozilla/5.0")
                         .size(240, 160)
                         .allowRgb565(false)
+                        .diskCachePolicy(if (isLocalAsset) CachePolicy.DISABLED else CachePolicy.ENABLED)
                         .build()
                 }
                 AsyncImage(
                     model = logoRequest,
                     contentDescription = channel.name,
+                    onSuccess = { state ->
+                        if (!isLocalAsset) {
+                            val d = state.result.drawable
+                            if (ChannelLogoResolver.isImgurRemovedPlaceholder(d.intrinsicWidth, d.intrinsicHeight)) {
+                                logoFailed = true
+                            }
+                        }
+                    },
                     onError = { logoFailed = true },
                     modifier = Modifier
                         .height(54.dp)
