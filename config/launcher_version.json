@@ -1,7 +1,7 @@
 {
   "versionCode": 4,
   "versionName": "1.1.1",
-  "sha256": "A9345981639074544FEF07C283B82AAADFD5742389576B82EA1B7BE73A29F6DF",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.1-build-125/DuyLauncher-Latest.apk",
+  "sha256": "1F82BE1F5F8CDE39DD032FED7E4E46B8F08F3E3FA0CA022404641AEFEF619192",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.8.2-build-126/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v1.1.1: 33 logo đài TV chính hãng offline 0ms (hết lỗi mất logo), sửa bấm BACK/ĐÓNG thoát hộp thoại mượt mà, cải tiến giọng nói tiếng Việt chính xác hơn."
 }
