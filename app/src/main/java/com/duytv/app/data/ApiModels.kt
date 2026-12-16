@@ -30,6 +30,12 @@ data class SourcesContainer(
     @SerializedName("iptv") val iptv: SourceConfig? = null
 )
 
+data class SportsSourceConfig(
+    @SerializedName("name") val name: String = "",
+    @SerializedName("type") val type: String = "m3u",
+    @SerializedName("url") val url: String = ""
+)
+
 data class RemoteConfig(
     @SerializedName("version") val version: String = "1",
     @SerializedName("sources") val sources: SourcesContainer = SourcesContainer(),
@@ -39,7 +45,8 @@ data class RemoteConfig(
         "https://phimimg.com"
     ),
     @SerializedName("image_cdn") val imageCdn: String = "https://phimimg.com",
-    @SerializedName("tv_channels_clean_url") val tvChannelsCleanUrl: String? = null
+    @SerializedName("tv_channels_clean_url") val tvChannelsCleanUrl: String? = null,
+    @SerializedName("sports_sources") val sportsSources: List<SportsSourceConfig>? = null
 )
 
 data class MovieListResponse(

@@ -9,7 +9,10 @@ import java.util.concurrent.TimeUnit
 
 object RemoteConfigManager {
     private const val REMOTE_CONFIG_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/sources.json"
+    private const val REMOTE_CONFIG_CDN_FALLBACK = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/sources.json"
     private const val RAW_DOT_CONFIG_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/.config"
+    private const val RAW_DOT_CONFIG_CDN_FALLBACK = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/.config"
+    const val DUYTV_CLEAN_TV_M3U_CDN_FALLBACK = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/tv_channels_clean.m3u"
 
     private val httpClient: OkHttpClient by lazy {
         com.duytv.app.util.SharedHttpClients.newClientBuilder()
@@ -57,89 +60,96 @@ object RemoteConfigManager {
     }
 
     suspend fun fetchRemoteConfig(): RemoteConfig = withContext(Dispatchers.IO) {
-        // 1. Thử nạp cấu hình JSON đầy đủ
-        try {
-            val request = Request.Builder()
-                .url(REMOTE_CONFIG_URL)
-                .header("User-Agent", "DuyTV-AndroidTV/1.0")
-                .build()
+        // 1. Nạp cấu hình JSON đầy đủ từ GitHub (có fallback sang jsDelivr CDN khi ISP VN bóp raw.githubusercontent.com)
+        for (cfgUrl in listOf(REMOTE_CONFIG_URL, REMOTE_CONFIG_CDN_FALLBACK)) {
+            try {
+                val request = Request.Builder()
+                    .url(cfgUrl)
+                    .header("User-Agent", "DuyTV-AndroidTV/2.8.6")
+                    .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    response.body?.string()?.let { json ->
-                        val parsed = parseRemoteConfigJson(json)
+                val loaded = httpClient.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        val json = response.body?.string()
+                        val parsed = json?.let { parseRemoteConfigJson(it) }
                         if (parsed != null) {
                             currentConfig = parsed
-                        }
-                    }
+                            true
+                        } else false
+                    } else false
                 }
-            }
-        } catch (_: Exception) {}
+                if (loaded) break
+            } catch (_: Exception) {}
+        }
 
-        // 2. Tự động đọc file .config dạng dòng đơn giản của Anh Duy
-        try {
-            val req = Request.Builder()
-                .url(RAW_DOT_CONFIG_URL)
-                .header("User-Agent", "DuyTV-AndroidTV/1.0")
-                .build()
-            httpClient.newCall(req).execute().use { res ->
-                if (res.isSuccessful) {
-                    val text = res.body?.string() ?: ""
-                    val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }
-                    for (line in lines) {
-                        var clean = line
-                        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-                            clean = "https://$clean"
-                        }
-                        if (clean.endsWith("/")) clean = clean.dropLast(1)
-                        val lower = clean.lowercase()
+        // 2. Tự động đọc file .config dạng dòng đơn giản của Anh Duy (kèm jsDelivr fallback)
+        for (dotUrl in listOf(RAW_DOT_CONFIG_URL, RAW_DOT_CONFIG_CDN_FALLBACK)) {
+            try {
+                val req = Request.Builder()
+                    .url(dotUrl)
+                    .header("User-Agent", "DuyTV-AndroidTV/2.8.6")
+                    .build()
+                val ok = httpClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val text = res.body?.string() ?: ""
+                        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }
+                        for (line in lines) {
+                            var clean = line
+                            if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+                                clean = "https://$clean"
+                            }
+                            if (clean.endsWith("/")) clean = clean.dropLast(1)
+                            val lower = clean.lowercase()
 
-                        when {
-                            lower.contains("vsmov") -> {
-                                val vsmovApi = if (lower.endsWith("/api")) clean else "$clean/api"
-                                currentConfig = currentConfig.copy(
-                                    sources = currentConfig.sources.copy(
-                                        vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
+                            when {
+                                lower.contains("vsmov") -> {
+                                    val vsmovApi = if (lower.endsWith("/api")) clean else "$clean/api"
+                                    currentConfig = currentConfig.copy(
+                                        sources = currentConfig.sources.copy(
+                                            vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
+                                        )
                                     )
-                                )
-                            }
-                            lower.contains("ophim") -> {
-                                currentConfig = currentConfig.copy(
-                                    sources = currentConfig.sources.copy(
-                                        ophim = currentConfig.sources.ophim.copy(apiBase = clean)
+                                }
+                                lower.contains("ophim") -> {
+                                    currentConfig = currentConfig.copy(
+                                        sources = currentConfig.sources.copy(
+                                            ophim = currentConfig.sources.ophim.copy(apiBase = clean)
+                                        )
                                     )
-                                )
-                            }
-                            lower.contains("phimapi") -> {
-                                currentConfig = currentConfig.copy(
-                                    primaryDomain = clean,
-                                    sources = currentConfig.sources.copy(
-                                        kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)
+                                }
+                                lower.contains("phimapi") -> {
+                                    currentConfig = currentConfig.copy(
+                                        primaryDomain = clean,
+                                        sources = currentConfig.sources.copy(
+                                            kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)
+                                        )
                                     )
-                                )
-                            }
-                            lower.contains("nguonc") || lower.contains("phim.nguon") -> {
-                                currentConfig = currentConfig.copy(
-                                    sources = currentConfig.sources.copy(
-                                        nguonc = currentConfig.sources.nguonc.copy(apiBase = clean)
+                                }
+                                lower.contains("nguonc") || lower.contains("phim.nguon") -> {
+                                    currentConfig = currentConfig.copy(
+                                        sources = currentConfig.sources.copy(
+                                            nguonc = currentConfig.sources.nguonc.copy(apiBase = clean)
+                                        )
                                     )
-                                )
-                            }
-                            lower.contains("cobe") -> {
-                                currentConfig = currentConfig.copy(
-                                    sources = currentConfig.sources.copy(
-                                        cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)
+                                }
+                                lower.contains("cobe") -> {
+                                    currentConfig = currentConfig.copy(
+                                        sources = currentConfig.sources.copy(
+                                            cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)
+                                        )
                                     )
-                                )
-                            }
-                            lower.contains("a3iptv") || (lower.contains(".m3u") && !lower.contains("coban") && !lower.contains("coocaa")) -> {
-                                remoteIptvUrl = clean
+                                }
+                                lower.contains("a3iptv") || (lower.contains(".m3u") && !lower.contains("coban") && !lower.contains("coocaa")) -> {
+                                    remoteIptvUrl = clean
+                                }
                             }
                         }
-                    }
+                        true
+                    } else false
                 }
-            }
-        } catch (_: Exception) {}
+                if (ok) break
+            } catch (_: Exception) {}
+        }
 
         currentConfig
     }
@@ -175,6 +185,33 @@ object RemoteConfigManager {
         currentConfig.tvChannelsCleanUrl?.trim()
             ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
             ?: DUYTV_CLEAN_TV_M3U
+
+    /**
+     * Lấy danh sách API Bóng đá JSON sống động do GitHub Auto-Pilot cập nhật hàng ngày trong config/sources.json.
+     * Tự động loại bỏ link chết và ưu tiên link mới sống, fallback mặc định nếu offline.
+     */
+    fun getSportsJsonEndpoints(): List<String> {
+        val remote = currentConfig.sportsSources.orEmpty()
+            .filter { it.type.equals("json", ignoreCase = true) && it.url.startsWith("http", ignoreCase = true) }
+            .map { it.url.trim() }
+            .distinct()
+        return remote.ifEmpty {
+            listOf(KHOGA_LIVE_API_PRIMARY, KHOGA_ALL_LIVE_API, KHOGA_LIVE_API_MIRROR)
+        }
+    }
+
+    /**
+     * Lấy danh sách nguồn M3U Bóng đá & Thể thao động do GitHub Auto-Pilot cập nhật hàng ngày.
+     */
+    fun getSportsM3uEndpoints(): List<String> {
+        val remote = currentConfig.sportsSources.orEmpty()
+            .filter { it.type.equals("m3u", ignoreCase = true) && it.url.startsWith("http", ignoreCase = true) }
+            .map { it.url.trim() }
+            .distinct()
+        return remote.ifEmpty {
+            listOf(COOCAA_SPORTS_M3U, GIANGNAM_IPTV_M3U, IPTV_ORG_SPORTS_M3U)
+        }
+    }
     fun getYtsMirrors(): List<String> =
         currentConfig.sources.torrent4k.mirrors?.filter { it.startsWith("http") }?.takeIf { it.isNotEmpty() }
             ?: listOf("https://yts.gg", "https://yts.bz", "https://yts.lt", "https://movies-api.accel.li")

@@ -96,15 +96,15 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
             stream.on('data', chunk => {
                 if (resolved) return;
                 if (!firstBytes) firstBytes = chunk;
-                if (body.length < 4096) body += chunk.toString('utf8');
-                const hasValidM3uTag = body.includes('#EXTM3U') || body.includes('#EXTINF');
+                if (body.length < 8192) body += chunk.toString('utf8');
                 const isTsSync = isTsStreamCt && firstBytes && firstBytes.length >= 189 && firstBytes[0] === 0x47 && firstBytes[188] === 0x47;
-                if (hasValidM3uTag || isTsSync) {
+                if (isTsSync) {
                     finish({
                         ok: true,
                         status: res.statusCode,
                         latency: Date.now() - start,
                         isM3u: true,
+                        isDrm: false,
                         error: null
                     });
                 }
@@ -116,11 +116,23 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
 
             stream.on('end', () => {
                 const isM3u = body.includes('#EXTM3U') || body.includes('#EXTINF');
+                const lowerBody = body.toLowerCase();
+                // Chỉ chặn DRM khóa cứng (SigmaDRM / Widevine / PlayReady / FairPlay / SAMPLE-AES); vẫn cho phép AES-128 mở chuẩn ExoPlayer
+                const isLockedDrm = lowerBody.includes('license.sigmadrm.com') ||
+                    lowerBody.includes('method=sample-aes') ||
+                    lowerBody.includes('widevine') ||
+                    lowerBody.includes('playready') ||
+                    lowerBody.includes('fairplay');
+                if (isLockedDrm) {
+                    return finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, isDrm: true, error: 'LOCKED_DRM' });
+                }
                 finish({
                     ok: ok && isM3u,
                     status: res.statusCode,
                     latency: Date.now() - start,
                     isM3u,
+                    isDrm: false,
+                    body: isM3u ? body : '',
                     error: (ok && isM3u) ? null : 'NOT_VALID_M3U'
                 });
             });
@@ -139,6 +151,29 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
             finish({ ok: false, status: 0, latency: Date.now() - start, isM3u: false, error: err.message });
         });
     });
+}
+
+// Kiểm tra sâu 1 tầng child playlist để lọc DRM khóa cứng (SigmaDRM/Widevine) nhưng không xóa nhầm khi CDN VN timeout từ IP Mỹ
+async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 4500) {
+    const first = await probeStream(url, maxRedirects, timeoutMs);
+    if (!first.ok || !first.isM3u) return first;
+    if (first.body && first.body.includes('#EXT-X-STREAM-INF')) {
+        const lines = first.body.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        const variantLine = lines.find(l => !l.startsWith('#'));
+        if (variantLine) {
+            try {
+                const variantUrl = new URL(variantLine, url).href;
+                const child = await probeStream(variantUrl, 2, timeoutMs);
+                if (child.isDrm) {
+                    return { ok: false, status: child.status, latency: first.latency, isM3u: false, isDrm: true, error: 'CHILD_LOCKED_DRM' };
+                }
+                if (!child.ok && (child.status === 400 || child.status === 404 || child.status === 410)) {
+                    return { ok: false, status: child.status, latency: first.latency, isM3u: false, error: `CHILD_HTTP_${child.status}` };
+                }
+            } catch {}
+        }
+    }
+    return first;
 }
 
 // 2. HTTP probe cho API Phim (với Anti-Poisoning Filter)
@@ -696,11 +731,14 @@ async function runAutoPilot() {
     console.log('--- BƯỚC 0: TỰ ĐỘNG KIỂM ĐỊNH, THÊM MỚI & XÓA LINK CHẾT BÓNG ĐÁ / THỂ THAO ---');
     const defaultFootballEndpoints = [
         { name: 'Kho Gà & Xôi Chè Live API #1', type: 'json', url: 'https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart' },
+        { name: 'Kho Gà Live All Matches API', type: 'json', url: 'https://khoga1.live/api/matches/?status=live&page_size=40' },
         { name: 'Kho Gà Live Mirror API #2', type: 'json', url: 'https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart' },
         { name: 'CooCaa Bóng Đá Việt & ON Sports', type: 'm3u', url: 'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u' },
+        { name: 'GiangNam IPTV & Thể Thao Việt', type: 'm3u', url: 'https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u' },
         { name: 'IPTV-Org Global Sports Backup', type: 'm3u', url: 'https://iptv-org.github.io/iptv/categories/sports.m3u' }
     ];
     const prevSports = Array.isArray(sourcesConfig.sports_sources) ? sourcesConfig.sports_sources : [];
+    const prevSportUrlSet = new Set(prevSports.map(x => x && x.url).filter(Boolean));
     const seenSportUrls = new Set();
     const sportCandidates = [];
     for (const item of [...prevSports, ...defaultFootballEndpoints]) {
@@ -711,15 +749,20 @@ async function runAutoPilot() {
     }
     const aliveSports = [];
     for (const fb of sportCandidates) {
-        const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.8.1' }, 3, 7000);
+        const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.8.6' }, 3, 7000);
         const body = (res.body || '').trim();
         const valid = res.ok && !isPoisonedOrGambling(body) && (
             fb.type === 'm3u'
                 ? (body.includes('#EXTM3U') || body.includes('#EXTINF'))
                 : (body.startsWith('{') || body.startsWith('['))
         );
+        // Bảo vệ chống IP runner Mỹ bị Cloudflare 403/429 xóa nhầm nguồn VN vốn đang sống trước đó; xóa hẳn nếu 404/410/5xx/DNS lỗi/cá độ
+        const softGeoBlocked = !valid && prevSportUrlSet.has(fb.url) && (res.status === 403 || res.status === 429);
         if (valid) {
             console.log(`⚽ [${fb.name}]: ✅ SỐNG (HTTP ${res.status})`);
+            aliveSports.push({ name: fb.name, type: fb.type || (fb.url.endsWith('.m3u') ? 'm3u' : 'json'), url: fb.url });
+        } else if (softGeoBlocked) {
+            console.log(`⚽ [${fb.name}]: 🛡️ GIỮ NGUYÊN (HTTP ${res.status} từ IP Mỹ — vẫn dùng tốt tại VN)`);
             aliveSports.push({ name: fb.name, type: fb.type || (fb.url.endsWith('.m3u') ? 'm3u' : 'json'), url: fb.url });
         } else {
             console.log(`⚽ [${fb.name}]: ❌ CHẾT (HTTP ${res.status || 0}) ➔ Đã loại bỏ khỏi danh sách`);
@@ -998,10 +1041,10 @@ async function runAutoPilot() {
         process.stdout.write(`📺 Kiểm tra kênh [${ch.name}]... `);
         const aliveCandidates = []; // { url, latency, isCommunity }
 
-        // 1. Thử các luồng ưu tiên (static primary) trước
+        // 1. Thử các luồng ưu tiên (static primary) trước — lọc sâu DRM khóa cứng
         for (let idx = 0; idx < ch.streams.length; idx++) {
             const streamUrl = ch.streams[idx];
-            const probe = await probeStream(streamUrl, 3, 4000);
+            const probe = await probeStreamDeep(streamUrl, 3, 4500);
             if (probe.ok && probe.isM3u) {
                 aliveCandidates.push({ url: streamUrl, latency: probe.latency, isCommunity: false, rank: idx });
             }
@@ -1016,7 +1059,7 @@ async function runAutoPilot() {
 
             if (discoveredUrls.length > 0) {
                 const probeResults = await Promise.all(
-                    discoveredUrls.map(async (u) => ({ url: u, res: await probeStream(u, 3, 4000) }))
+                    discoveredUrls.map(async (u) => ({ url: u, res: await probeStreamDeep(u, 3, 4500) }))
                 );
                 for (const item of probeResults) {
                     if (item.res.ok && item.res.isM3u) {

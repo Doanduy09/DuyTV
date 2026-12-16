@@ -41,7 +41,6 @@
       "mirrors": [
         "https://yts.gg",
         "https://yts.bz",
-        "https://yts.lt",
         "https://movies-api.accel.li"
       ],
       "enabled": true
@@ -73,6 +72,16 @@
       "name": "IPTV-Org Global Sports Backup",
       "type": "m3u",
       "url": "https://iptv-org.github.io/iptv/categories/sports.m3u"
+    },
+    {
+      "name": "Kho Gà Live All Matches API",
+      "type": "json",
+      "url": "https://khoga1.live/api/matches/?status=live&page_size=40"
+    },
+    {
+      "name": "GiangNam IPTV & Thể Thao Việt",
+      "type": "m3u",
+      "url": "https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u"
     }
   ]
 }

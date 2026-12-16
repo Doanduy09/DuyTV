@@ -73,9 +73,22 @@ class MovieRepository {
 
         val khogaApiDef = async { fetchLimit.withPermit { fetchKhoGaLiveApiMatches(now) } }
         val giangnamDef = async { fetchPlaylistText(giangnamUrl, "TiviMate/4.7.0") }
-        val duytvCleanTvDef = async { fetchPlaylistText(duytvCleanTvUrl, "TiviMate/4.7.0") }
+        val duytvCleanTvDef = async {
+            fetchPlaylistText(duytvCleanTvUrl, "TiviMate/4.7.0")
+                ?: fetchPlaylistText(RemoteConfigManager.DUYTV_CLEAN_TV_M3U_CDN_FALLBACK, "TiviMate/4.7.0")
+        }
         val a3IptvDef = async { fetchPlaylistText(a3IptvUrl, "TiviMate/4.7.0") }
-        val sportsDef = async { fetchPlaylistText(sportsUrl, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/1.0", noCache = true) }
+        val dynamicSportsM3uUrls = RemoteConfigManager.getSportsM3uEndpoints()
+            .filterNot { it == coocaaUrl || it == giangnamUrl || it == iptvOrgSportsUrl }
+        val sportsDef = async {
+            val urls = buildList {
+                if (sportsUrl.isNotBlank()) add(sportsUrl)
+                addAll(dynamicSportsM3uUrls)
+            }.distinct()
+            urls.mapNotNull { u -> fetchPlaylistText(u, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.8.6", noCache = true) }
+                .joinToString("\n")
+                .ifBlank { null }
+        }
         val tvDef = async { fetchPlaylistText(tvUrl, "TiviMate/4.7.0") }
         val coocaaDef = async { fetchPlaylistText(coocaaUrl, "TiviMate/4.7.0") }
         val iptvOrgVnDef = async { fetchPlaylistText(iptvOrgVnUrl, "TiviMate/4.7.0") }
@@ -997,11 +1010,7 @@ class MovieRepository {
      * Lấy trực tiếp danh sách trận đấu đang LIVE & sắp đá từ Kho Gà / Xôi Chè JSON API (đa luồng HLS .m3u8 + FLV dự phòng)
      */
     private suspend fun fetchKhoGaLiveApiMatches(nowMillis: Long): List<FootballMatchGroup> = withContext(Dispatchers.IO) {
-        val apiUrls = listOf(
-            RemoteConfigManager.KHOGA_LIVE_API_PRIMARY,
-            RemoteConfigManager.KHOGA_ALL_LIVE_API,
-            RemoteConfigManager.KHOGA_LIVE_API_MIRROR
-        )
+        val apiUrls = RemoteConfigManager.getSportsJsonEndpoints()
         val collected = mutableListOf<FootballMatchGroup>()
         val tzVN = java.util.TimeZone.getTimeZone("GMT+7")
         val isoFormats = listOf(

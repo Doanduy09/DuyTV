@@ -471,5 +471,15 @@ class VoiceCommandParserTest {
         assertEquals(VoiceCommand.UiScroll(forward = false), VoiceCommandParser.parse("lên trên", channels))
         assertEquals(VoiceCommand.EnterPip, VoiceCommandParser.parse("thu nhỏ màn hình", channels))
         assertEquals(VoiceCommand.ToggleStretch, VoiceCommandParser.parse("phóng to màn hình", channels))
+
+        // 7. Đổi tên TV / TV Box bằng giọng nói tự nhiên
+        assertEquals(
+            VoiceCommand.RenameDevice("Phòng Khách"),
+            VoiceCommandParser.parse("đổi tên tivi này thành phòng khách đi em", channels)
+        )
+        assertEquals(
+            VoiceCommand.RenameDevice("Phòng Ngủ"),
+            VoiceCommandParser.parse("đặt tên thiết bị là phòng ngủ cho anh", channels)
+        )
     }
 }

@@ -102,7 +102,52 @@ class SystemHardeningTest {
         assertTrue(LanCommandReceiver.shouldWakeScreenForPayload("notify", ""))
         assertFalse(LanCommandReceiver.shouldWakeScreenForPayload(null, ""))
         assertFalse(LanCommandReceiver.shouldWakeScreenForPayload(null, "tắt tivi phòng ngủ đi ngủ"))
+        assertFalse(LanCommandReceiver.shouldWakeScreenForPayload("ping", ""))
+        assertFalse(LanCommandReceiver.shouldWakeScreenForPayload("info", ""))
+        assertFalse(LanCommandReceiver.shouldWakeScreenForPayload("discover", ""))
+        assertFalse(LanCommandReceiver.shouldWakeScreenForPayload("rename", ""))
         assertEquals("", GeminiVoiceClient.DEFAULT_LAN_HOST_URL)
+    }
+
+    @Test
+    fun `HardwareOptimizer auto-identifies multi-brand Smart TVs and TV Boxes accurately`() {
+        val casper = HardwareOptimizer.classifyDeviceProfile("CASPER", "ATV R1", "R1", "rtd284o", isTv = true, hasTvTunerInputs = true)
+        assertEquals("SMART_TV", casper.first)
+        assertTrue(casper.second.contains("Casper", ignoreCase = true))
+
+        val shield = HardwareOptimizer.classifyDeviceProfile("NVIDIA", "SHIELD Android TV", "darcy", "tegra", isTv = true, hasTvTunerInputs = false)
+        assertEquals("TV_BOX", shield.first)
+        assertEquals("NVIDIA Shield TV", shield.second)
+
+        val mibox = HardwareOptimizer.classifyDeviceProfile("Xiaomi", "MIBOX3", "once", "amlogic", isTv = true, hasTvTunerInputs = false)
+        assertEquals("TV_BOX", mibox.first)
+        assertEquals("Xiaomi Mi Box", mibox.second)
+
+        val sharp = HardwareOptimizer.classifyDeviceProfile("SHARP", "AQUOS-4KTV", "sharp", "mt5891", isTv = true, hasTvTunerInputs = true)
+        assertEquals("SMART_TV", sharp.first)
+        assertTrue(sharp.second.contains("Sharp", ignoreCase = true))
+
+        val genericBox = HardwareOptimizer.classifyDeviceProfile("Amlogic", "TX3 Mini", "tx3", "meson", isTv = true, hasTvTunerInputs = false)
+        assertEquals("TV_BOX", genericBox.first)
+    }
+
+    @Test
+    fun `RemoteConfigManager parses dynamic sports_sources from GitHub sources json`() {
+        val json = """
+            {
+              "version": "2.8.6",
+              "tv_channels_clean_url": "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u",
+              "sports_sources": [
+                { "name": "Kho Ga API", "type": "json", "url": "https://khoga1.live/api/matches/" },
+                { "name": "CooCaa M3U", "type": "m3u", "url": "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u" }
+              ]
+            }
+        """.trimIndent()
+        val parsed = com.duytv.app.data.RemoteConfigManager.parseRemoteConfigJson(json)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.sportsSources?.size)
+        assertEquals("json", parsed.sportsSources?.get(0)?.type)
+        assertEquals("m3u", parsed.sportsSources?.get(1)?.type)
     }
 
     @Test
