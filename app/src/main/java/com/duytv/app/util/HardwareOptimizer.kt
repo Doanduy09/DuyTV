@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 
 enum class SocFamily(val displayName: String) {
+    NVIDIA("NVIDIA Tegra / Shield TV"),
     QUALCOMM("Qualcomm Snapdragon (Adreno GPU)"),
     AMLOGIC("Amlogic Multimedia SoC"),
     ROCKCHIP("Rockchip VPU SoC"),
@@ -60,6 +61,10 @@ object HardwareOptimizer {
             val fingerprint = "$hw $board $socManufacturer $socModel $abis"
 
             val socFamily = when {
+                fingerprint.contains("tegra") || fingerprint.contains("foster") ||
+                    fingerprint.contains("darcy") || fingerprint.contains("shield") ||
+                    fingerprint.contains("nvidia") -> SocFamily.NVIDIA
+
                 fingerprint.contains("qcom") || fingerprint.contains("qualcomm") ||
                     fingerprint.contains("sm8") || fingerprint.contains("sm7") ||
                     fingerprint.contains("sdm") || fingerprint.contains("kona") ||
@@ -433,4 +438,144 @@ object HardwareOptimizer {
             gridMinCardWidthDp = minCardW
         )
     }
+
+    // [VERIFIED-GOLDEN: multi-tv-device-identity | 2026-12-16 | DO NOT MODIFY UNLESS TARGETED]
+    private const val PREFS_DEVICE_IDENTITY = "duytv_device_identity"
+    private const val KEY_CUSTOM_DEVICE_NAME = "custom_device_name"
+
+    data class TvDeviceIdentity(
+        val deviceId: String,
+        val brand: String,
+        val model: String,
+        val formFactor: String, // "SMART_TV", "TV_BOX", "MOBILE"
+        val autoName: String,
+        val customName: String,
+        val displayName: String,
+        val socName: String,
+        val totalRamMb: Long,
+        val isLowRam: Boolean
+    )
+
+    internal fun classifyDeviceProfile(
+        manufacturer: String,
+        model: String,
+        device: String,
+        hardware: String,
+        isTv: Boolean,
+        hasTvTunerInputs: Boolean
+    ): Pair<String, String> {
+        val mfgClean = manufacturer.trim()
+        val modelClean = model.trim()
+        val fp = "$mfgClean $modelClean $device $hardware".lowercase()
+
+        if (!isTv) {
+            val mobileName = listOf(mfgClean, modelClean).filter { it.isNotBlank() }.distinct().joinToString(" ").ifBlank { "Android Device" }
+            return "MOBILE" to mobileName
+        }
+
+        val knownBox = fp.contains("shield") || fp.contains("mibox") || fp.contains("mi box") ||
+            fp.contains("mdz-") || fp.contains("chromecast") || fp.contains("sabrina") ||
+            fp.contains("boreal") || fp.contains("onn") || fp.contains("mecool") ||
+            fp.contains("tx3") || fp.contains("h96") || fp.contains("x96") ||
+            fp.contains("ugoos") || fp.contains("tanix") || fp.contains("fpt") ||
+            fp.contains("viettel") || fp.contains("tv360") || fp.contains("fire tv") ||
+            fp.contains("aft") || fp.contains("box") || fp.contains("dongle") || fp.contains("stb")
+
+        val knownSmartTv = hasTvTunerInputs ||
+            fp.contains("casper") || fp.contains("sharp") || fp.contains("aquos") ||
+            fp.contains("sony") || fp.contains("bravia") || fp.contains("tcl") ||
+            fp.contains("hisense") || fp.contains("skyworth") || fp.contains("coocaa") ||
+            fp.contains("asanzo") || fp.contains("panasonic") || fp.contains("philips") ||
+            fp.contains("toshiba") || fp.contains("samsung") || fp.contains("lg ") ||
+            fp.contains("realtek") || fp.contains("rtd28")
+
+        val formFactor = when {
+            knownBox && !hasTvTunerInputs -> "TV_BOX"
+            knownSmartTv -> "SMART_TV"
+            else -> "TV_BOX"
+        }
+
+        val autoName = when {
+            fp.contains("shield") -> "NVIDIA Shield TV"
+            fp.contains("mibox") || fp.contains("mi box") || fp.contains("mdz-") -> "Xiaomi Mi Box"
+            fp.contains("casper") -> "TV Casper ${modelClean.replace("ATV", "", ignoreCase = true).trim().ifBlank { "Smart" }}".trim()
+            fp.contains("sharp") || fp.contains("aquos") -> "TV Sharp ${modelClean.takeIf { it.length <= 16 && !it.equals("sharp", true) }.orEmpty()}".trim()
+            fp.contains("sony") || fp.contains("bravia") -> "TV Sony Bravia"
+            fp.contains("tcl") -> "TV TCL ${modelClean.takeIf { it.length <= 16 }.orEmpty()}".trim()
+            fp.contains("hisense") -> "TV Hisense"
+            fp.contains("coocaa") -> "TV Coocaa"
+            fp.contains("skyworth") -> "TV Skyworth"
+            fp.contains("chromecast") || fp.contains("sabrina") -> "Google Chromecast TV"
+            fp.contains("fpt") -> "FPT Play Box"
+            fp.contains("viettel") -> "Viettel TV Box"
+            formFactor == "SMART_TV" -> {
+                val label = if (modelClean.startsWith(mfgClean, ignoreCase = true)) modelClean else "$mfgClean $modelClean".trim()
+                "TV ${label.ifBlank { "Android" }}"
+            }
+            else -> {
+                val label = if (modelClean.startsWith(mfgClean, ignoreCase = true)) modelClean else "$mfgClean $modelClean".trim()
+                "TV Box ${label.ifBlank { "Android" }}"
+            }
+        }
+        return formFactor to autoName
+    }
+
+    fun saveCustomDeviceName(context: Context, newName: String): String {
+        val cleaned = newName.trim().take(48)
+        try {
+            context.applicationContext.getSharedPreferences(PREFS_DEVICE_IDENTITY, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CUSTOM_DEVICE_NAME, cleaned)
+                .apply()
+        } catch (_: Exception) {}
+        return cleaned
+    }
+
+    fun getCustomDeviceName(context: Context): String {
+        return try {
+            context.applicationContext.getSharedPreferences(PREFS_DEVICE_IDENTITY, Context.MODE_PRIVATE)
+                .getString(KEY_CUSTOM_DEVICE_NAME, "")?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun getDeviceIdentity(context: Context): TvDeviceIdentity {
+        val profile = getProfile(context)
+        val isTv = isTvDevice(context)
+        val hasTuner = try {
+            val tim = context.getSystemService(Context.TV_INPUT_SERVICE) as? android.media.tv.TvInputManager
+            tim?.tvInputList?.any { !it.isPassthroughInput || it.id.contains("hdmi", ignoreCase = true) } == true
+        } catch (_: Exception) {
+            false
+        }
+        val (formFactor, autoName) = classifyDeviceProfile(
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            device = Build.DEVICE.orEmpty(),
+            hardware = Build.HARDWARE.orEmpty(),
+            isTv = isTv,
+            hasTvTunerInputs = hasTuner
+        )
+        val customName = getCustomDeviceName(context)
+        val androidId = try {
+            android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+                ?.take(12).orEmpty()
+        } catch (_: Exception) { "" }
+        val stableId = androidId.ifBlank { "${Build.MANUFACTURER}_${Build.MODEL}".replace(Regex("[^a-zA-Z0-9_-]"), "").take(12) }
+
+        return TvDeviceIdentity(
+            deviceId = stableId,
+            brand = Build.MANUFACTURER.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            formFactor = formFactor,
+            autoName = autoName,
+            customName = customName,
+            displayName = customName.ifBlank { autoName },
+            socName = profile.socFamily.displayName,
+            totalRamMb = profile.totalRamMb,
+            isLowRam = profile.isLowRamDevice
+        )
+    }
+    // [/VERIFIED-GOLDEN]
 }

@@ -1741,6 +1741,11 @@ private fun PlayerScreenContent(
                         val msg = if (cmd.forward) "Đã cuộn xuống" else "Đã cuộn lên"
                         speakAndReport(msg, "Dạ, $msg")
                     }
+                    is VoiceCommand.RenameDevice -> {
+                        val saved = com.duytv.app.util.HardwareOptimizer.saveCustomDeviceName(context, cmd.newName)
+                        com.duytv.app.util.LanCommandReceiver.announceDevicePresence(context)
+                        speakAndReport("Tên thiết bị: $saved", "Dạ, em đã đổi tên thiết bị này thành $saved rồi ạ")
+                    }
                     is VoiceCommand.SystemAction -> {
                         when (cmd.type) {
                             VoiceCommand.SystemActionType.HOME -> {

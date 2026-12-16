@@ -64,6 +64,7 @@ sealed class VoiceCommand {
     data class GlobalMediaControl(val action: MediaKeyAction) : VoiceCommand()
     data class UiClickText(val targetText: String) : VoiceCommand()
     data class UiScroll(val forward: Boolean) : VoiceCommand()
+    data class RenameDevice(val newName: String) : VoiceCommand()
     
     data class Unknown(val rawText: String) : VoiceCommand()
 }
@@ -105,6 +106,7 @@ object VoiceCommandParser {
     private val REGEX_MERGE_CHANNEL_DIGITS = Regex("(?<!\\p{L})(vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s+(\\d+)")
     private val REGEX_QUICK_NAMED_CH = Regex("(?:\\b|(?<=\\D))(?:vtv|htv|vtc|thvl|sctv|btv|thdt|on|k)\\s*\\d+\\b")
     private val REGEX_QUICK_NUM_CH = Regex("\\b(?:kênh|đài|số)\\s*\\d+\\b")
+    private val REGEX_RENAME_DEVICE = Regex("^(?:đổi|đặt|gọi|lưu)\\s+tên\\s+(?:tivi|tv|thiết bị|box|tivi box|máy)(?:\\s+này)?\\s+(?:thành|là)\\s+(.+)$")
     private val REGEX_NON_ALNUM = Regex("[^a-z0-9]")
     private val REGEX_SPECIFIC_SCTV = Regex("(?:sctv|s\\s*c\\s*t\\s*v|sc\\s*tv|xctv|et\\s*xe\\s*te\\s*ve)\\s*(\\d{1,2})(?!\\d)")
     private val REGEX_LANGUAGE_TIENG = Regex("tiếng\\s+(?:anh|việt|hàn|nhật|trung|pháp|đức|nga|thái|hoa|tây ban nha)")
@@ -593,6 +595,7 @@ object VoiceCommandParser {
         val isExplicitNonTvIntent = !hasExplicitChannelCue && (
             core.contains("youtube") || core.contains("nhạc") || core.contains("karaoke") ||
             core.contains("netflix") || core.contains("spotify") || core.contains("cài đặt") ||
+            core.contains("đổi tên") || core.contains("đặt tên") ||
             core.contains("âm lượng") || core.contains("âm thanh") || core.contains("volume") ||
             core.contains("tắt tiếng") || core.contains("bật tiếng") || core.contains("tăng loa") ||
             core.contains("giảm loa") || core.contains("vặn loa") || core.contains("nhỏ xuống") ||
@@ -606,6 +609,20 @@ object VoiceCommandParser {
             val channelMatch = matchTvChannel(core, availableChannels)
             if (channelMatch != null) {
                 return channelMatch
+            }
+        }
+
+        // 0.06 Đổi tên TV / TV Box bằng giọng nói tự nhiên ("đổi tên tivi này thành Phòng Khách")
+        val renameMatch = REGEX_RENAME_DEVICE.find(core)
+        if (renameMatch != null) {
+            val rawNewName = renameMatch.groupValues[1]
+                .replace(Regex("\\s+(?:đi em|nhé|nha|cho anh|giúp anh|đi)$"), "")
+                .trim()
+            if (rawNewName.length in 2..48) {
+                val titled = rawNewName.split(Regex("\\s+")).joinToString(" ") { w ->
+                    w.replaceFirstChar { ch -> ch.uppercase() }
+                }
+                return VoiceCommand.RenameDevice(titled)
             }
         }
 

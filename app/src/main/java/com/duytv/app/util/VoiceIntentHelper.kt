@@ -713,6 +713,13 @@ object VoiceIntentHelper {
                         onExternalActionDone()
                     }
                 }
+                is VoiceCommand.RenameDevice -> {
+                    val saved = HardwareOptimizer.saveCustomDeviceName(appContext, cmd.newName)
+                    LanCommandReceiver.announceDevicePresence(appContext)
+                    speak("Tên thiết bị: $saved", "Dạ, em đã đổi tên thiết bị này thành $saved rồi ạ") {
+                        onExternalActionDone()
+                    }
+                }
                 is VoiceCommand.SystemAction -> {
                     when (cmd.type) {
                         VoiceCommand.SystemActionType.HOME -> {

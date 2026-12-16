@@ -546,6 +546,8 @@ private val DEFAULT_TV_CHANNELS = listOf(
 
 private const val LAUNCHER_CLEAN_M3U_URL =
     "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"
+private const val LAUNCHER_CLEAN_M3U_CDN_FALLBACK =
+    "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/tv_channels_clean.m3u"
 private const val LAUNCHER_M3U_PREF = "duytv_launcher_m3u_cache"
 
 private fun parseCleanM3uChannels(rawM3u: String): List<TvChannelItem> {
@@ -601,26 +603,29 @@ private fun loadCachedLauncherChannels(context: Context): List<TvChannelItem> {
 }
 
 private fun fetchAndCacheLauncherChannels(context: Context): List<TvChannelItem>? {
-    return try {
-        val conn = java.net.URL(LAUNCHER_CLEAN_M3U_URL).openConnection() as java.net.HttpURLConnection
-        conn.connectTimeout = 5000
-        conn.readTimeout = 5000
-        conn.setRequestProperty("User-Agent", "DuyTV-Launcher/2.8.0")
-        if (conn.responseCode in 200..299) {
-            val raw = conn.inputStream.bufferedReader().use { it.readText() }
-            val parsed = parseCleanM3uChannels(raw)
-            if (parsed.isNotEmpty()) {
-                context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("raw_m3u", raw)
-                    .apply()
-                return parsed
+    for (url in listOf(LAUNCHER_CLEAN_M3U_URL, LAUNCHER_CLEAN_M3U_CDN_FALLBACK)) {
+        try {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            conn.setRequestProperty("User-Agent", "DuyTV-Launcher/1.1.4")
+            if (conn.responseCode in 200..299) {
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                val parsed = parseCleanM3uChannels(raw)
+                if (parsed.isNotEmpty()) {
+                    context.getSharedPreferences(LAUNCHER_M3U_PREF, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("raw_m3u", raw)
+                        .apply()
+                    return parsed
+                }
+            } else {
+                conn.disconnect()
             }
-        }
-        null
-    } catch (_: Exception) {
-        null
+        } catch (_: Exception) {}
     }
+    return null
 }
 
 /**

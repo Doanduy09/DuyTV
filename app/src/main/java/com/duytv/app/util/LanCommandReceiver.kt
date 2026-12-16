@@ -26,6 +26,11 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -37,11 +42,14 @@ import java.net.Socket
 object LanCommandReceiver {
     private const val TAG = "LanCommandReceiver"
     const val PORT = 8990
+    const val DISCOVERY_UDP_PORT = 8991
     internal const val MAX_COMMAND_BYTES = 8192
 
     private var serverJob: Job? = null
+    private var udpJob: Job? = null
     private var beaconJob: Job? = null
     private var serverSocket: ServerSocket? = null
+    private var udpSocket: DatagramSocket? = null
     private val connectionSemaphore = Semaphore(6)
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
@@ -108,6 +116,50 @@ object LanCommandReceiver {
             }
         }
 
+        if (HardwareOptimizer.isTvDevice(context) && (udpJob == null || udpJob?.isActive != true)) {
+            val appCtx = context.applicationContext
+            udpJob = scope.launch {
+                val buf = ByteArray(1024) // Buffer cố định 1KB — không cấp phát lặp gây GC trên TV 1.5GB RAM
+                while (isActive) {
+                    try {
+                        val ds = DatagramSocket(null).apply {
+                            reuseAddress = true
+                            broadcast = true
+                            soTimeout = 3000
+                            bind(InetSocketAddress(DISCOVERY_UDP_PORT))
+                        }
+                        udpSocket = ds
+                        Log.i(TAG, "DuyTV UDP Auto-Discovery đang lắng nghe tại cổng $DISCOVERY_UDP_PORT")
+                        sendUdpAnnouncePacket(appCtx, ds)
+                        while (isActive && !ds.isClosed) {
+                            try {
+                                val packet = DatagramPacket(buf, buf.size)
+                                ds.receive(packet)
+                                val senderIp = packet.address?.hostAddress
+                                if (!LanMediaServer.isPrivateOrLoopbackIp(senderIp)) continue
+                                val msg = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
+                                if (msg.contains("DUYTV_DISCOVER", ignoreCase = true) ||
+                                    msg.contains("\"discover\"", ignoreCase = true) ||
+                                    msg.equals("PING", ignoreCase = true)
+                                ) {
+                                    val replyBytes = buildDeviceInfoJson(appCtx).toString().toByteArray(Charsets.UTF_8)
+                                    ds.send(DatagramPacket(replyBytes, replyBytes.size, packet.address, packet.port))
+                                }
+                            } catch (_: java.net.SocketTimeoutException) {
+                                // Tiếp tục vòng lặp kiểm tra isActive
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.d(TAG, "UDP discovery exception: ${e.message}. Thử lại sau 4s...")
+                    } finally {
+                        try { udpSocket?.close() } catch (_: Exception) {}
+                        udpSocket = null
+                    }
+                    delay(4000)
+                }
+            }
+        }
+
         if (HardwareOptimizer.isTvDevice(context) && (beaconJob == null || beaconJob?.isActive != true)) {
             val appCtx = context.applicationContext
             beaconJob = scope.launch {
@@ -120,7 +172,10 @@ object LanCommandReceiver {
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(ctx: Context?, intent: Intent?) {
                         if (intent?.action == Intent.ACTION_SCREEN_ON) {
-                            scope.launch { sendHubRegistrationBeacon(appCtx) }
+                            scope.launch {
+                                sendHubRegistrationBeacon(appCtx)
+                                sendUdpAnnouncePacket(appCtx, udpSocket)
+                            }
                         }
                     }
                 }
@@ -145,14 +200,87 @@ object LanCommandReceiver {
         return "192.168.1.1"
     }
 
+    private fun resolveLocalLanIp(): String {
+        return try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    val ip = addr.hostAddress.orEmpty()
+                    if (!addr.isLoopbackAddress && !ip.contains(':') && LanMediaServer.isPrivateOrLoopbackIp(ip)) {
+                        return ip
+                    }
+                }
+            }
+            ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    internal fun buildDeviceInfoJson(context: Context): JSONObject {
+        val identity = HardwareOptimizer.getDeviceIdentity(context)
+        val versionName = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "2.8.6"
+        } catch (_: Exception) { "2.8.6" }
+        return JSONObject().apply {
+            put("status", "ok")
+            put("app", "DuyTV")
+            put("version", versionName)
+            put("id", identity.deviceId)
+            put("name", identity.displayName)
+            put("auto_name", identity.autoName)
+            put("custom_name", identity.customName)
+            put("brand", identity.brand)
+            put("model", identity.model)
+            put("device_type", identity.formFactor)
+            put("soc", identity.socName)
+            put("ram_mb", identity.totalRamMb)
+            put("low_ram", identity.isLowRam)
+            put("ip", resolveLocalLanIp())
+            put("port", PORT)
+            put("udp_discovery_port", DISCOVERY_UDP_PORT)
+            put("http_port", 8888)
+            put("volume_percent", VoiceIntentHelper.getSystemVolumePercent(context))
+        }
+    }
+
+    private fun sendUdpAnnouncePacket(context: Context, existingSocket: DatagramSocket?) {
+        try {
+            val payload = buildDeviceInfoJson(context).put("event", "duytv_announce").toString().toByteArray(Charsets.UTF_8)
+            val bcastAddr = InetAddress.getByName("255.255.255.255")
+            val packet = DatagramPacket(payload, payload.size, bcastAddr, DISCOVERY_UDP_PORT)
+            if (existingSocket != null && !existingSocket.isClosed) {
+                existingSocket.send(packet)
+            } else {
+                DatagramSocket().use { s ->
+                    s.broadcast = true
+                    s.send(packet)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun announceDevicePresence(context: Context) {
+        val appCtx = context.applicationContext
+        scope.launch {
+            sendHubRegistrationBeacon(appCtx)
+            sendUdpAnnouncePacket(appCtx, udpSocket)
+        }
+    }
+
     private fun sendHubRegistrationBeacon(context: Context) {
         try {
             val gw = resolveGatewayIp(context)
-            val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-                ?.take(12).orEmpty().ifBlank { Build.MODEL.replace(" ", "_") }
-            val encModel = java.net.URLEncoder.encode(Build.MODEL.orEmpty(), "UTF-8")
-            val encBrand = java.net.URLEncoder.encode(Build.MANUFACTURER.orEmpty(), "UTF-8")
-            val url = "http://$gw:8996/register?id=$androidId&model=$encModel&brand=$encBrand&port=$PORT&http_port=8888"
+            val identity = HardwareOptimizer.getDeviceIdentity(context)
+            val encName = java.net.URLEncoder.encode(identity.displayName, "UTF-8")
+            val encModel = java.net.URLEncoder.encode(identity.model, "UTF-8")
+            val encBrand = java.net.URLEncoder.encode(identity.brand, "UTF-8")
+            val encType = java.net.URLEncoder.encode(identity.formFactor, "UTF-8")
+            val url = "http://$gw:8996/register?id=${identity.deviceId}&name=$encName&model=$encModel&brand=$encBrand&type=$encType&ram=${identity.totalRamMb}&port=$PORT&http_port=8888"
             val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 1500
             conn.readTimeout = 1500
@@ -177,6 +305,9 @@ object LanCommandReceiver {
 
     internal fun shouldWakeScreenForPayload(action: String?, rawText: String): Boolean {
         val act = action?.lowercase().orEmpty()
+        if (act == "ping" || act == "info" || act == "discover" || act == "rename") {
+            return false
+        }
         if (act == "cast_image" || act == "cast_photo" || act == "cast_video" || act == "notify" || act == "family_hud") {
             return true
         }
@@ -202,7 +333,7 @@ object LanCommandReceiver {
             if (!line.isNullOrBlank()) {
                 val json = try { JSONObject(line) } catch (_: Exception) { null }
                 val action = json?.optString("action")?.lowercase()
-                val rawText = if (action in listOf("cast_image", "cast_photo", "cast_video", "notify", "family_hud")) {
+                val rawText = if (action in listOf("ping", "info", "discover", "rename", "cast_image", "cast_photo", "cast_video", "notify", "family_hud")) {
                     ""
                 } else {
                     json?.optString("raw_text")?.takeIf { it.isNotBlank() }
@@ -210,12 +341,25 @@ object LanCommandReceiver {
                         ?: line.trim()
                 }
 
-                // Chỉ đánh thức màn hình sau khi xác nhận nguồn LAN và lệnh hợp lệ (không tự bật màn hình khi quét cổng hoặc lệnh tắt TV)
+                // Chỉ đánh thức màn hình sau khi xác nhận nguồn LAN và lệnh hợp lệ (không tự bật màn hình khi quét ping/info hoặc lệnh tắt TV)
                 if (shouldWakeScreenForPayload(action, rawText)) {
                     wakeUpScreenIfAsleep(context)
                 }
 
                 when (action) {
+                    "ping", "info", "discover" -> {
+                        writer.write(buildDeviceInfoJson(context).toString() + "\n")
+                    }
+                    "rename" -> {
+                        val newName = json?.optString("name")?.trim().orEmpty()
+                        if (newName.isNotBlank()) {
+                            val saved = HardwareOptimizer.saveCustomDeviceName(context, newName)
+                            announceDevicePresence(context)
+                            writer.write(buildDeviceInfoJson(context).put("action", "rename").put("name", saved).toString() + "\n")
+                        } else {
+                            writer.write(JSONObject().put("status", "error").put("message", "Missing name").toString() + "\n")
+                        }
+                    }
                     "cast_image", "cast_photo" -> {
                         val url = json.optString("url")
                         val title = json.optString("title", "Ảnh từ điện thoại")
@@ -321,6 +465,12 @@ object LanCommandReceiver {
     fun stop() {
         beaconJob?.cancel()
         beaconJob = null
+        udpJob?.cancel()
+        udpJob = null
+        try {
+            udpSocket?.close()
+        } catch (_: Exception) {}
+        udpSocket = null
         try {
             screenOnReceiver?.let { registeredAppContext?.unregisterReceiver(it) }
         } catch (_: Exception) {}

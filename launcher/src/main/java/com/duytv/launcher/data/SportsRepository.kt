@@ -88,6 +88,8 @@ object SportsRepository {
     const val LAUNCHER_PREFS_NAME = "duytv_launcher_prefs"
     /** Optional user-configured HTTPS M3U playlist URL stored only on-device in SharedPreferences. */
     const val KEY_EXTRA_SPORTS_M3U_URL = "extra_sports_m3u_url"
+    private const val REMOTE_SOURCES_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/sources.json"
+    private const val REMOTE_SOURCES_CDN_FALLBACK = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/sources.json"
     private val KHOGA_API_URLS = listOf(
         "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart",
         "https://khoga1.live/api/matches/?status=live&page_size=40",
@@ -98,6 +100,39 @@ object SportsRepository {
         "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u",
         "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
     )
+
+    private fun fetchRemoteSportsConfig(): Pair<List<String>, List<String>> {
+        for (url in listOf(REMOTE_SOURCES_URL, REMOTE_SOURCES_CDN_FALLBACK)) {
+            try {
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4500
+                    setRequestProperty("User-Agent", "DuyTV-Launcher/1.1.4")
+                }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    val root = JSONObject(body)
+                    val arr = root.optJSONArray("sports_sources") ?: continue
+                    val jsonUrls = mutableListOf<String>()
+                    val m3uUrls = mutableListOf<String>()
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val u = obj.optString("url", "").trim()
+                        val t = obj.optString("type", "").lowercase()
+                        if (!u.startsWith("http")) continue
+                        if (t == "json") jsonUrls.add(u) else m3uUrls.add(u)
+                    }
+                    if (jsonUrls.isNotEmpty() || m3uUrls.isNotEmpty()) {
+                        return Pair(jsonUrls.distinct(), m3uUrls.distinct())
+                    }
+                } else {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {}
+        }
+        return Pair(emptyList(), emptyList())
+    }
 
     fun filterAndSortActiveMatches(matches: List<LauncherMatchItem>): List<LauncherMatchItem> {
         return matches
@@ -175,21 +210,26 @@ object SportsRepository {
         val rawMatches = mutableListOf<LauncherMatchItem>()
         val nowMillis = System.currentTimeMillis()
 
-        // 1. Ưu tiên số 1: Kho Gà & Xôi Chè Real-time JSON API (có cả HLS .m3u8 và FLV dự phòng)
-        rawMatches.addAll(fetchKhoGaApiMatches(nowMillis))
+        // Đồng bộ danh sách nguồn Bóng Đá động từ GitHub Auto-Pilot (config/sources.json)
+        val (remoteJsonApis, remoteM3uSources) = fetchRemoteSportsConfig()
+        val activeJsonApis = remoteJsonApis.ifEmpty { KHOGA_API_URLS }
+        val activeM3uBase = (remoteM3uSources + SPORTS_SOURCES).distinct()
+
+        // 1. Ưu tiên số 1: Kho Gà & Xôi Chè Real-time JSON API (tự đồng bộ từ GitHub mỗi ngày)
+        rawMatches.addAll(fetchKhoGaApiMatches(nowMillis, activeJsonApis))
 
         // 2. Ưu tiên số 2: Thập Cẩm TV / AntLive Real-time (4 Server Tencent & Alibaba CDN)
         rawMatches.addAll(fetchThapCamMatches(nowMillis))
 
-        // 3. Nguồn dự phòng M3U (Kho Gà Paste, CooCaa, All-In-One IPTV + optional local SharedPreferences key extra_sports_m3u_url)
+        // 3. Nguồn dự phòng M3U (GitHub Auto-Pilot + CooCaa + All-In-One IPTV + optional local SharedPreferences key)
         val extraSource = try {
             context.getSharedPreferences(LAUNCHER_PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_EXTRA_SPORTS_M3U_URL, "")?.trim().orEmpty()
         } catch (_: Exception) { "" }
         val sourcesToFetch = if (extraSource.startsWith("http://") || extraSource.startsWith("https://")) {
-            SPORTS_SOURCES + extraSource
+            (activeM3uBase + extraSource).distinct()
         } else {
-            SPORTS_SOURCES
+            activeM3uBase
         }
         for (sourceUrl in sourcesToFetch) {
             try {
@@ -236,7 +276,7 @@ object SportsRepository {
         activeSorted
     }
 
-    private fun fetchKhoGaApiMatches(nowMillis: Long): List<LauncherMatchItem> {
+    private fun fetchKhoGaApiMatches(nowMillis: Long, apiUrls: List<String> = KHOGA_API_URLS): List<LauncherMatchItem> {
         val list = mutableListOf<LauncherMatchItem>()
         val tzVN = TimeZone.getTimeZone("GMT+7")
         val isoFormats = listOf(
@@ -245,7 +285,7 @@ object SportsRepository {
         )
         val hhmmFormat = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply { timeZone = tzVN }
 
-        for (apiUrl in KHOGA_API_URLS) {
+        for (apiUrl in apiUrls) {
             try {
                 val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 5000
