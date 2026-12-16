@@ -63,12 +63,17 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.automirrored.filled.ViewQuilt
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextAlign
+import com.duytv.launcher.utils.AmbientSpotlightSpec
+import com.duytv.launcher.utils.LauncherDesignEngine
+import com.duytv.launcher.utils.LauncherLayoutMode
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -842,6 +847,7 @@ fun HomeScreen() {
     var focusedMatch by remember { mutableStateOf<LauncherMatchItem?>(null) }
     var focusedApp by remember { mutableStateOf<AppItem?>(null) }
     var focusedRowType by remember { mutableStateOf(FocusedRowType.CHANNEL) }
+    var layoutMode by remember { mutableStateOf(LauncherDesignEngine.getLayoutMode(context)) }
 
     var appToManage by remember { mutableStateOf<AppItem?>(null) }
     var showVisibilityManagerDialog by remember { mutableStateOf(false) }
@@ -1121,16 +1127,53 @@ fun HomeScreen() {
             modifier = Modifier.fillMaxSize()
         )
 
-        // Gradient overlay (tự động đổi tông màu theo mùa)
+        val spotlightSpec: AmbientSpotlightSpec = remember(focusedRowType, focusedChannel, focusedMatch, focusedApp, tvChannels, matches, apps) {
+            when (focusedRowType) {
+                FocusedRowType.CHANNEL -> {
+                    val ch = focusedChannel ?: tvChannels.firstOrNull()
+                    if (ch != null) {
+                        val idx = tvChannels.indexOfFirst { it.id == ch.id }.coerceAtLeast(0)
+                        LauncherDesignEngine.resolveChannelSpotlight(ch, idx)
+                    } else {
+                        AmbientSpotlightSpec("DUYTV 4K CINEMA", "Sẵn sàng giải trí", "Chọn kênh truyền hình hoặc bấm nút giọng nói trên remote", "▶ KHÁM PHÁ", 0x5538BDF8L, 0xFF38BDF8L)
+                    }
+                }
+                FocusedRowType.FOOTBALL -> {
+                    val m = focusedMatch ?: matches.firstOrNull()
+                    if (m != null) LauncherDesignEngine.resolveMatchSpotlight(m)
+                    else AmbientSpotlightSpec("BÓNG ĐÁ TRỰC TIẾP", "Lịch thi đấu hôm nay", "Tự động đồng bộ từ 6 nguồn thể thao HD", "⚽ TẢI LỊCH", 0x661D4ED8L, 0xFFFBBF24L)
+                }
+                FocusedRowType.APP -> {
+                    val a = focusedApp ?: apps.firstOrNull()
+                    if (a != null) LauncherDesignEngine.resolveAppSpotlight(a)
+                    else AmbientSpotlightSpec("ỨNG DỤNG PHÒNG KHÁCH", "DuyTV Universal", "Giải trí 4K, truyền hình và trợ lý giọng nói AI", "▶ MỞ NGAY", 0x66E50914L, 0xFF38BDF8L)
+                }
+            }
+        }
+
+        // Gradient Cinema Vignette + Monet Dynamic Ambient Glow (GPU thuần 60fps, không blur nặng RAM)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color(seasonalTheme.topTintHex),
-                            Color(seasonalTheme.midTintHex),
-                            Color(seasonalTheme.bottomTintHex)
+                            Color(seasonalTheme.topTintHex).copy(alpha = 0.58f),
+                            Color(seasonalTheme.midTintHex).copy(alpha = 0.45f),
+                            Color(0xE0060B16)
+                        )
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            Color(spotlightSpec.glowColorHex).copy(alpha = 0.34f),
+                            Color.Transparent,
+                            Color(0x55060B16)
                         )
                     )
                 )
@@ -1155,18 +1198,39 @@ fun HomeScreen() {
                 .padding(start = 44.dp, top = 16.dp)
         )
 
-        // === TOP-RIGHT: MINIMALIST 4-ICON CAPSULE (ZERO TEXT CLUTTER, NO OVERLAP) ===
+        // === TOP-RIGHT: LIQUID GLASS ACTION CAPSULE (CÓ NÚT ĐỔI 3 KIỂU GIAO DIỆN) ===
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 44.dp, top = 22.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0x2EFFFFFF))
-                .border(1.dp, Color(0x3AFFFFFF), RoundedCornerShape(22.dp))
+                .padding(end = 44.dp, top = 20.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Color(0x400B1324))
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x22FFFFFF))),
+                    shape = RoundedCornerShape(24.dp)
+                )
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            TopBarIconButton(
+                icon = {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ViewQuilt,
+                        contentDescription = "Đổi kiểu giao diện Launcher",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = {
+                    val nextMode = layoutMode.next()
+                    layoutMode = nextMode
+                    LauncherDesignEngine.saveLayoutMode(context, nextMode)
+                    Toast.makeText(context, "🎨 Kiểu màn hình: ${nextMode.label} (${nextMode.tagline})", Toast.LENGTH_SHORT).show()
+                }
+            )
+
             TopBarIconButton(
                 icon = {
                     Icon(
@@ -1279,186 +1343,142 @@ fun HomeScreen() {
             )
         }
 
-        // === BOTTOM: 3 DEDICATED DISTINCT BOXES (Ô 1: TRUYỀN HÌNH, Ô 2: LỊCH BÓNG ĐÁ, Ô 3: ỨNG DỤNG) ===
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp, start = 44.dp, end = 44.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // ==========================================
-            // Ô 1: ĐÀI TRUYỀN HÌNH (DEDICATED TV CHANNELS BOX)
-            // ==========================================
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0x240F172A))
-                    .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(18.dp))
-                    .padding(vertical = 6.dp, horizontal = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .width(64.dp)
-                            .height(72.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF0284C7).copy(alpha = 0.78f))
-                            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.85f), RoundedCornerShape(12.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.Tv,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "TRUYỀN",
-                                color = Color.White,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                            Text(
-                                text = "HÌNH",
-                                color = Color(0xFFBAE6FD),
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    LazyRow(
-                        state = channelsListState,
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        // =========================================================================
+        // 3 CHẾ ĐỘ GIAO DIỆN THIÊN TÀI: CINEMA GLASS | ZEN PHÒNG KHÁCH | GIA ĐÌNH
+        // =========================================================================
+        when (layoutMode) {
+            LauncherLayoutMode.CINEMA_GLASS -> {
+                // --- TOP-SHELF CINEMA SPOTLIGHT (APPLE tvOS 26 + DISPATCH) ---
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 46.dp, end = 46.dp, top = 82.dp)
+                        .fillMaxWidth(0.74f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(tvChannels, key = { _, item -> item.id }) { index, ch ->
-                            TvChannelCard(
-                                channel = ch,
-                                channelNumber = index + 1,
-                                isLastWatched = ch.id == lastWatchedId,
-                                focusRequester = if (index == 0) initialFocusRequester else null,
-                                onFocused = {
-                                    focusedChannel = ch
-                                    focusedRowType = FocusedRowType.CHANNEL
-                                },
-                                onClick = {
-                                    lastWatchedId = ch.id
-                                    lastWatchedName = ch.name
-                                    launchTvChannel(context, ch)
-                                },
-                                onLongClick = {
-                                    showVisibilityManagerDialog = true
-                                }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(spotlightSpec.accentHex).copy(alpha = 0.22f))
+                                .border(
+                                    0.9.dp,
+                                    Color(spotlightSpec.accentHex).copy(alpha = 0.78f),
+                                    RoundedCornerShape(20.dp)
+                                )
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = spotlightSpec.eyebrow,
+                                color = Color(spotlightSpec.accentHex),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.7.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = "· ${layoutMode.label}",
+                            color = Color.White.copy(alpha = 0.55f),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = spotlightSpec.headline,
+                        color = Color.White,
+                        fontSize = 27.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-0.5).sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .border(
+                                    1.dp,
+                                    Brush.verticalGradient(listOf(Color(0xAAFFFFFF), Color(0x28FFFFFF))),
+                                    RoundedCornerShape(18.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = spotlightSpec.ctaLabel,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        Text(
+                            text = spotlightSpec.subtitle,
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-            }
 
-            // ==========================================
-            // Ô 2: LỊCH BÓNG ĐÁ TRỰC TIẾP (AUTO-UPDATED ON TV WAKE/BOOT)
-            // ==========================================
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0x240F172A))
-                    .border(1.dp, Color(0x40F59E0B), RoundedCornerShape(18.dp))
-                    .padding(vertical = 6.dp, horizontal = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .width(64.dp)
-                            .height(74.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFFB45309).copy(alpha = 0.82f))
-                            .border(1.dp, Color(0xFFFBBF24).copy(alpha = 0.9f), RoundedCornerShape(12.dp))
-                            .clickable {
-                                reloadSportsAsync(showToast = true)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.SportsSoccer,
-                                contentDescription = "Lịch Bóng Đá",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "LỊCH",
-                                color = Color.White,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                            Text(
-                                text = "BÓNG ĐÁ",
-                                color = Color(0xFFFDE68A),
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    if (matches.isEmpty()) {
+                // --- 3 HÀNG KÍNH NỔI KHÔNG KHUNG HỘP (APPLE tvOS / PROJECTIVY SHELVES) ---
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp, start = 44.dp, end = 44.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // HÀNG 1: TRUYỀN HÌNH TRỰC TIẾP
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(74.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x1FFFFFFF))
-                                .clickable { reloadSportsAsync(showToast = true) }
-                                .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 4.dp)
                         ) {
-                            Text(
-                                text = if (isSyncingMatches) {
-                                    "⚽ Đang tự động cập nhật lịch thi đấu bóng đá hôm nay..."
-                                } else {
-                                    "⚽ Chưa có lịch bóng đá hoặc đang chờ kết nối mạng — Bấm [OK] để tải lại ngay"
-                                },
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF38BDF8))
                             )
                             Text(
-                                text = "TẢI LẠI",
-                                color = Color(0xFFFBBF24),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Black
+                                text = "TRUYỀN HÌNH TRỰC TIẾP · ${tvChannels.size} KÊNH HD",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.sp
                             )
                         }
-                    } else {
                         LazyRow(
-                            state = matchesListState,
-                            contentPadding = PaddingValues(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            state = channelsListState,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            itemsIndexed(matches, key = { idx, item -> "${item.id}_$idx" }) { _, match ->
-                                FootballMatchCardItem(
-                                    match = match,
+                            itemsIndexed(tvChannels, key = { _, item -> item.id }) { index, ch ->
+                                TvChannelCard(
+                                    channel = ch,
+                                    channelNumber = index + 1,
+                                    isLastWatched = ch.id == lastWatchedId,
+                                    focusRequester = if (index == 0) initialFocusRequester else null,
                                     onFocused = {
-                                        focusedMatch = match
-                                        focusedRowType = FocusedRowType.FOOTBALL
+                                        focusedChannel = ch
+                                        focusedRowType = FocusedRowType.CHANNEL
                                     },
                                     onClick = {
-                                        launchFootballMatch(context, match)
+                                        lastWatchedId = ch.id
+                                        lastWatchedName = ch.name
+                                        launchTvChannel(context, ch)
                                     },
                                     onLongClick = {
                                         showVisibilityManagerDialog = true
@@ -1467,109 +1487,306 @@ fun HomeScreen() {
                             }
                         }
                     }
-                }
-            }
 
-            // ==========================================
-            // Ô 3: ỨNG DỤNG (APPS BOX + TÙY CHỌN ẨN / HIỆN APP THEO MONG MUỐN)
-            // ==========================================
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0x240F172A))
-                    .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(18.dp))
-                    .padding(vertical = 6.dp, horizontal = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    var isAppsHeaderFocused by remember { mutableStateOf(false) }
-                    Box(
-                        modifier = Modifier
-                            .width(64.dp)
-                            .height(72.dp)
-                            .graphicsLayer {
-                                val s = if (isAppsHeaderFocused) 1.07f else 1.0f
-                                scaleX = s
-                                scaleY = s
-                            }
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isAppsHeaderFocused) Color(0xFF10B981) else Color(0xFF059669).copy(alpha = 0.8f))
-                            .border(
-                                width = if (isAppsHeaderFocused) 2.5.dp else 1.dp,
-                                color = if (isAppsHeaderFocused) Color(0xFFFDE047) else Color(0xFF34D399).copy(alpha = 0.85f),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .onFocusChanged { isAppsHeaderFocused = it.isFocused }
-                            .onPreviewKeyEvent { event ->
-                                if (isTvOkKey(event.nativeKeyEvent.keyCode)) {
-                                    if (event.type == KeyEventType.KeyUp) {
-                                        showVisibilityManagerDialog = true
-                                    }
-                                    true
-                                } else false
-                            }
-                            .focusable(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.Visibility,
-                                contentDescription = "Quản lý Ứng dụng",
-                                tint = if (isAppsHeaderFocused) Color(0xFFFDE047) else Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "ỨNG DỤNG",
-                                color = Color.White,
-                                fontSize = 8.sp,
-                                fontWeight = FontWeight.Black
+                    // HÀNG 2: BÓNG ĐÁ HÔM NAY
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFF59E0B))
                             )
                             Text(
-                                text = "ẨN / HIỆN",
-                                color = if (isAppsHeaderFocused) Color(0xFFFDE047) else Color(0xFFA7F3D0),
-                                fontSize = 7.5.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                text = if (matches.isNotEmpty()) "LỊCH BÓNG ĐÁ TRỰC TIẾP · ${matches.size} TRẬN" else "LỊCH BÓNG ĐÁ TRỰC TIẾP",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.sp
                             )
+                        }
+                        if (matches.isEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0x880B1324))
+                                    .border(
+                                        1.dp,
+                                        Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x18FFFFFF))),
+                                        RoundedCornerShape(16.dp)
+                                    )
+                                    .clickable { reloadSportsAsync(showToast = true) }
+                                    .padding(horizontal = 18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (isSyncingMatches) {
+                                        "⚽ Đang đồng bộ lịch thi đấu từ 6 nguồn thể thao HD..."
+                                    } else {
+                                        "⚽ Chưa có trận đang đá — Bấm [OK] để tải lịch mới nhất"
+                                    },
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text("TẢI LẠI", color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.Black)
+                            }
+                        } else {
+                            LazyRow(
+                                state = matchesListState,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                itemsIndexed(matches, key = { idx, item -> "${item.id}_$idx" }) { _, match ->
+                                    FootballMatchCardItem(
+                                        match = match,
+                                        onFocused = {
+                                            focusedMatch = match
+                                            focusedRowType = FocusedRowType.FOOTBALL
+                                        },
+                                        onClick = { launchFootballMatch(context, match) },
+                                        onLongClick = { showVisibilityManagerDialog = true }
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    LazyRow(
-                        state = appsListState,
-                        contentPadding = PaddingValues(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        itemsIndexed(apps, key = { _, item -> item.id }) { _, app ->
-                            AppCardItem(
-                                app = app,
-                                focusRequester = null,
-                                onFocused = {
-                                    focusedApp = app
-                                    focusedRowType = FocusedRowType.APP
-                                },
-                                onClick = {
-                                    app.launch(context)
-                                },
-                                onLongClick = {
-                                    appToManage = app
-                                }
+                    // HÀNG 3: SMART DOCK ỨNG DỤNG PHÒNG KHÁCH (ĐÃ LỌC SẠCH APP RÁC HỆ THỐNG)
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(start = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF34D399))
+                            )
+                            Text(
+                                text = "ỨNG DỤNG PHÒNG KHÁCH · GIỮ OK ĐỂ ẨN/QUẢN LÝ",
+                                color = Color(0xFFA7F3D0),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 1.sp
                             )
                         }
+                        LazyRow(
+                            state = appsListState,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            itemsIndexed(apps, key = { _, item -> item.id }) { _, app ->
+                                AppCardItem(
+                                    app = app,
+                                    focusRequester = null,
+                                    onFocused = {
+                                        focusedApp = app
+                                        focusedRowType = FocusedRowType.APP
+                                    },
+                                    onClick = { app.launch(context) },
+                                    onLongClick = { appToManage = app }
+                                )
+                            }
+                            item(key = "manage_app_visibility_card") {
+                                ManageAppsVisibilityCard(
+                                    onFocused = { focusedRowType = FocusedRowType.APP },
+                                    onClick = { showVisibilityManagerDialog = true }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
-                        // Thẻ chuyên dụng "Ẩn / Hiện App" ngay trong Ô Ứng Dụng
-                        item(key = "manage_app_visibility_card") {
-                            ManageAppsVisibilityCard(
-                                onFocused = {
-                                    focusedRowType = FocusedRowType.APP
-                                },
-                                onClick = {
-                                    showVisibilityManagerDialog = true
+            LauncherLayoutMode.ZEN_GALLERY -> {
+                // --- CHẾ ĐỘ 2: ZEN PHÒNG KHÁCH (PROJECTIVY SIÊU THOÁNG + 1 THANH DOCK KÍNH ĐÁY) ---
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 52.dp, bottom = 74.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "KHÔNG GIAN PHÒNG KHÁCH · ${seasonalTheme.badgeText}",
+                        color = Color(seasonalTheme.accentHex),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.4.sp
+                    )
+                    Text(
+                        text = LunarCalendar.getGreetingString(),
+                        color = Color.White,
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = (-0.8).sp
+                    )
+                    val topMatch = matches.firstOrNull()
+                    if (topMatch != null) {
+                        Text(
+                            text = "⚽ Trận nổi bật: ${topMatch.homeTeam} vs ${topMatch.awayTeam} (${topMatch.kickoffTime})",
+                            color = Color(0xFFFDE68A),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else {
+                        Text(
+                            text = "📺 Kênh gần nhất: $lastWatchedName · Bấm số 1–9 hoặc Mic để mở ngay",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                // Thanh Floating Liquid Glass Dock duy nhất sát đáy
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 26.dp, start = 44.dp, end = 44.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color(0x990B1324))
+                        .border(
+                            1.2.dp,
+                            Brush.verticalGradient(listOf(Color(0x99FFFFFF), Color(0x22FFFFFF))),
+                            RoundedCornerShape(24.dp)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val zenDockApps = apps.take(5)
+                    zenDockApps.forEachIndexed { idx, app ->
+                        AppCardItem(
+                            app = app,
+                            focusRequester = if (idx == 0) initialFocusRequester else null,
+                            onFocused = {
+                                focusedApp = app
+                                focusedRowType = FocusedRowType.APP
+                            },
+                            onClick = { app.launch(context) },
+                            onLongClick = { appToManage = app }
+                        )
+                    }
+                    ManageAppsVisibilityCard(
+                        onFocused = { focusedRowType = FocusedRowType.APP },
+                        onClick = { showVisibilityManagerDialog = true }
+                    )
+                }
+            }
+
+            LauncherLayoutMode.FAMILY_SENIOR -> {
+                // --- CHẾ ĐỘ 3: GIA ĐÌNH / ÔNG BÀ (6 Ô KHỔNG LỒ DỄ BẤM) ---
+                val famChannels = remember(tvChannels) { LauncherDesignEngine.selectFamilyChannels(tvChannels) }
+                val duytvApp = remember(apps) { apps.firstOrNull { it.packageName == "com.duytv.app" } }
+                val youtubeApp = remember(apps) {
+                    apps.firstOrNull { it.packageName == "com.google.android.youtube.tv" || it.packageName.contains("youtube") }
+                }
+                val seniorTiles: List<Triple<String, String, () -> Unit>> = listOf(
+                    Triple("🎬 DUYTV 4K", "Kho Phim Chiếu Rạp & TV", {
+                        duytvApp?.launch(context) ?: resumeLastWatched(context)
+                    }),
+                    Triple("📺 ${famChannels.getOrNull(0)?.name ?: "VTV1 HD"}", "Thời Sự & Tin Tức", {
+                        famChannels.getOrNull(0)?.let { launchTvChannel(context, it) } ?: resumeLastWatched(context)
+                    }),
+                    Triple("🎞️ ${famChannels.getOrNull(1)?.name ?: "SCTV Phim"}", "Phim Truyện Hấp Dẫn", {
+                        famChannels.getOrNull(1)?.let { launchTvChannel(context, it) } ?: resumeLastWatched(context)
+                    }),
+                    Triple("⚽ BÓNG ĐÁ LIVE", matches.firstOrNull()?.let { "${it.homeTeam} vs ${it.awayTeam}" } ?: "Xem Trực Tiếp Bóng Đá", {
+                        matches.firstOrNull()?.let { launchFootballMatch(context, it) } ?: reloadSportsAsync(showToast = true)
+                    }),
+                    Triple("▶ YOUTUBE", "Nhạc Bolero & Giải Trí", {
+                        youtubeApp?.launch(context) ?: Toast.makeText(context, "Chưa cài YouTube TV", Toast.LENGTH_SHORT).show()
+                    }),
+                    Triple("🎨 ĐỔI GIAO DIỆN", "Quay lại Cinema Glass", {
+                        layoutMode = LauncherLayoutMode.CINEMA_GLASS
+                        LauncherDesignEngine.saveLayoutMode(context, LauncherLayoutMode.CINEMA_GLASS)
+                    })
+                )
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = 48.dp, end = 48.dp, top = 96.dp, bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    seniorTiles.chunked(3).forEachIndexed { rowIdx, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(164.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            rowItems.forEachIndexed { colIdx, (title, sub, onAction) ->
+                                var tileFocused by remember { mutableStateOf(false) }
+                                val tileScale by animateFloatAsState(if (tileFocused) 1.05f else 1.0f, label = "seniorTile")
+                                val tileShape = RoundedCornerShape(22.dp)
+                                var tileMod = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .graphicsLayer { scaleX = tileScale; scaleY = tileScale }
+                                if (rowIdx == 0 && colIdx == 0) {
+                                    tileMod = tileMod.focusRequester(initialFocusRequester)
                                 }
-                            )
+                                Column(
+                                    modifier = tileMod
+                                        .clip(tileShape)
+                                        .background(
+                                            if (tileFocused) Color(0xEBDC2626) else Color(0xBB0B1324)
+                                        )
+                                        .border(
+                                            width = if (tileFocused) 3.dp else 1.2.dp,
+                                            brush = Brush.verticalGradient(
+                                                if (tileFocused) listOf(Color.White, Color(0xFFFDE047))
+                                                else listOf(Color(0x99FFFFFF), Color(0x22FFFFFF))
+                                            ),
+                                            shape = tileShape
+                                        )
+                                        .onFocusChanged { tileFocused = it.isFocused }
+                                        .onPreviewKeyEvent { ev ->
+                                            if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
+                                                if (ev.type == KeyEventType.KeyUp) onAction()
+                                                true
+                                            } else false
+                                        }
+                                        .clickable { onAction() }
+                                        .focusable()
+                                        .padding(18.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = title,
+                                        color = Color.White,
+                                        fontSize = 21.sp,
+                                        fontWeight = FontWeight.Black,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = sub,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1943,15 +2160,15 @@ fun TvChannelCard(
     }
 
     val bgBrush = if (isFocused) {
-        Brush.verticalGradient(colors = listOf(Color(0xFF475569), Color(0xFF1E293B)))
+        Brush.verticalGradient(colors = listOf(Color(0xEE1E3254), Color(0xE80E1A30)))
     } else {
-        Brush.verticalGradient(colors = listOf(Color(0xFF161A24), Color(0xFF10131B)))
+        Brush.verticalGradient(colors = listOf(Color(0xB80E1628), Color(0xB0090E1B)))
     }
 
-    val cardShape = RoundedCornerShape(13.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     var modifier = Modifier
-        .width(138.dp)
-        .height(72.dp)
+        .width(146.dp)
+        .height(74.dp)
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
@@ -1966,8 +2183,14 @@ fun TvChannelCard(
             .clip(cardShape)
             .background(brush = bgBrush)
             .border(
-                width = if (isFocused) 2.2.dp else if (isLastWatched) 1.5.dp else 1.dp,
-                color = if (isFocused) Color.White else if (isLastWatched) Color(0xFFFBBF24) else Color(0x28FFFFFF),
+                width = if (isFocused) 2.2.dp else if (isLastWatched) 1.4.dp else 1.dp,
+                brush = Brush.verticalGradient(
+                    when {
+                        isFocused -> listOf(Color.White, Color(0xFF7DD3FC))
+                        isLastWatched -> listOf(Color(0xFFFDE047), Color(0x66F59E0B))
+                        else -> listOf(Color(0x77FFFFFF), Color(0x16FFFFFF))
+                    }
+                ),
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
@@ -2013,42 +2236,9 @@ fun TvChannelCard(
                 }
             }
             .focusable(interactionSource = interactionSource)
-            .padding(horizontal = 8.dp, vertical = 5.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
-        // Nhãn số thứ tự kênh (1-9) hoặc ★ VỪA XEM ở góc trên bên trái
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .background(
-                    if (isLastWatched) Color(0xFFD97706) else Color(0x990F172A),
-                    RoundedCornerShape(4.dp)
-                )
-                .padding(horizontal = 4.dp, vertical = 1.dp)
-        ) {
-            Text(
-                text = if (isLastWatched) "★ VỪA XEM" else "#$channelNumber",
-                color = if (isLastWatched) Color.White else Color(0xFF93C5FD),
-                fontSize = 7.sp,
-                fontWeight = FontWeight.Black
-            )
-        }
-
-        if (totalSources > 1) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .background(Color(0x99000000), RoundedCornerShape(4.dp))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            ) {
-                Text(
-                    text = "$totalSources link",
-                    color = Color(0xFF00E676),
-                    fontSize = 7.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
+        // Giữ khoảng thở sạch chuẩn Apple tvOS — không đặt badge chồng đè lên logo VTV/SCTV
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
@@ -2081,8 +2271,8 @@ fun TvChannelCard(
                     },
                     onError = { logoFailed = true },
                     modifier = Modifier
-                        .height(36.dp)
-                        .fillMaxWidth(0.86f),
+                        .height(32.dp)
+                        .fillMaxWidth(0.76f),
                     contentScale = ContentScale.Fit
                 )
             } else {
@@ -2099,17 +2289,17 @@ fun TvChannelCard(
                 }
                 Box(
                     modifier = Modifier
-                        .height(34.dp)
-                        .fillMaxWidth(0.9f)
-                        .clip(RoundedCornerShape(6.dp))
+                        .height(32.dp)
+                        .fillMaxWidth(0.84f)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(badgeBg)
-                        .border(1.dp, badgeBorder, RoundedCornerShape(6.dp)),
+                        .border(1.dp, badgeBorder, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = callSign,
                         color = Color.White,
-                        fontSize = if (callSign.length <= 6) 14.sp else 11.sp,
+                        fontSize = if (callSign.length <= 6) 13.sp else 10.5.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -2123,8 +2313,8 @@ fun TvChannelCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = channel.name,
-                    color = Color.White,
+                    text = if (isLastWatched) "★ ${channel.name}" else "$channelNumber. ${channel.name}",
+                    color = if (isLastWatched) Color(0xFFFDE047) else Color.White.copy(alpha = 0.92f),
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -2132,11 +2322,11 @@ fun TvChannelCard(
                     modifier = Modifier.weight(1f)
                 )
 
-                Text(
-                    text = "● LIVE",
-                    color = if (isFocused) Color(0xFF00E676) else Color(0xFFFF5252),
-                    fontSize = 7.5.sp,
-                    fontWeight = FontWeight.Black
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isFocused) Color(0xFF00E676) else Color(0xFFEF4444))
                 )
             }
         }
@@ -2176,23 +2366,17 @@ fun FootballMatchCardItem(
     }
 
     val bgBrush = when {
-        isFocused -> Brush.verticalGradient(colors = listOf(Color(0xFF1E3A8A), Color(0xFF0F172A)))
-        status == MatchLiveStatus.LIVE -> Brush.verticalGradient(colors = listOf(Color(0xFF2A1215), Color(0xFF141824)))
-        else -> Brush.verticalGradient(colors = listOf(Color(0xFF172033), Color(0xFF0F1420)))
+        isFocused -> Brush.verticalGradient(colors = listOf(Color(0xEE1E3A8A), Color(0xE80F172A)))
+        status == MatchLiveStatus.LIVE -> Brush.verticalGradient(colors = listOf(Color(0xCC3B1117), Color(0xC00E1320)))
+        else -> Brush.verticalGradient(colors = listOf(Color(0xB8111D33), Color(0xB0090F1D)))
     }
 
-    val borderColor = when {
-        isFocused -> Color(0xFFFBBF24)
-        status == MatchLiveStatus.LIVE -> Color(0x99EF4444)
-        else -> Color(0x3338BDF8)
-    }
-
-    val cardShape = RoundedCornerShape(13.dp)
+    val cardShape = RoundedCornerShape(16.dp)
 
     Box(
         modifier = Modifier
-            .width(196.dp)
-            .height(74.dp)
+            .width(210.dp)
+            .height(76.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -2201,7 +2385,13 @@ fun FootballMatchCardItem(
             .background(brush = bgBrush)
             .border(
                 width = if (isFocused) 2.2.dp else 1.dp,
-                color = borderColor,
+                brush = Brush.verticalGradient(
+                    when {
+                        isFocused -> listOf(Color.White, Color(0xFFFBBF24))
+                        status == MatchLiveStatus.LIVE -> listOf(Color(0xCCEF4444), Color(0x28EF4444))
+                        else -> listOf(Color(0x77FFFFFF), Color(0x16FFFFFF))
+                    }
+                ),
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
@@ -2439,9 +2629,9 @@ fun AppCardItem(
         }
     }
 
-    val cardShape = RoundedCornerShape(13.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     var modifier = Modifier
-        .width(138.dp)
+        .width(142.dp)
         .height(72.dp)
         .graphicsLayer {
             scaleX = scale
@@ -2457,16 +2647,19 @@ fun AppCardItem(
             .clip(cardShape)
             .background(
                 if (app.packageName == "com.google.android.youtube.tv") {
-                    if (isFocused) Color.White else Color.White.copy(alpha = 0.9f)
+                    if (isFocused) Color.White else Color.White.copy(alpha = 0.92f)
                 } else if (isFocused) {
-                    Color(app.cardColor).copy(alpha = 0.95f)
+                    Color(app.cardColor).copy(alpha = 0.96f)
                 } else {
-                    Color(app.cardColor).copy(alpha = 0.8f)
+                    Color(app.cardColor).copy(alpha = 0.78f)
                 }
             )
             .border(
                 width = if (isFocused) 2.2.dp else 1.dp,
-                color = if (isFocused) Color.White else Color(0x33FFFFFF),
+                brush = Brush.verticalGradient(
+                    if (isFocused) listOf(Color.White, Color(0xFF7DD3FC))
+                    else listOf(Color(0x77FFFFFF), Color(0x18FFFFFF))
+                ),
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
