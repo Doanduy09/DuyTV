@@ -57,6 +57,51 @@ https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8
 #EXTINF:-1 tvg-id="htv9_hd_bk" tvg-name="HTV9 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv9.png" group-title="HTV TP.HCM",HTV9 HD (Dự Phòng)
 https://dethich.pw/htv9/index.m3u8
 
+#EXTINF:-1 tvg-id="sctv2_hd" tvg-name="SCTV2 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv2.png" group-title="Truyền Hình SCTV",SCTV2 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv3_hd" tvg-name="SCTV3 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv3.png" group-title="Truyền Hình SCTV",SCTV3 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv3/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv4_hd" tvg-name="SCTV4 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv4.png" group-title="Truyền Hình SCTV",SCTV4 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv4/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv6_hd" tvg-name="SCTV6 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv6.png" group-title="Truyền Hình SCTV",SCTV6 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv6/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv7_hd" tvg-name="SCTV7 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv7.png" group-title="Truyền Hình SCTV",SCTV7 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv7/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv9_hd" tvg-name="SCTV9 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv9.png" group-title="Truyền Hình SCTV",SCTV9 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv9/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv11_hd" tvg-name="SCTV11 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv11.png" group-title="Truyền Hình SCTV",SCTV11 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv11/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv12_hd" tvg-name="SCTV12 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv12.png" group-title="Truyền Hình SCTV",SCTV12 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv12/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv13_hd" tvg-name="SCTV13 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv13.png" group-title="Truyền Hình SCTV",SCTV13 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv13/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv14_hd" tvg-name="SCTV14 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv14.png" group-title="Truyền Hình SCTV",SCTV14 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv14/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv16_hd" tvg-name="SCTV16 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv16.png" group-title="Truyền Hình SCTV",SCTV16 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv16/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv18_hd" tvg-name="SCTV18 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv18.png" group-title="Truyền Hình SCTV",SCTV18 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv18/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv19_hd" tvg-name="SCTV19 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv19.png" group-title="Truyền Hình SCTV",SCTV19 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv19/master.m3u8
+
+#EXTINF:-1 tvg-id="sctv20_hd" tvg-name="SCTV20 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv20.png" group-title="Truyền Hình SCTV",SCTV20 HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv20/master.m3u8
+
+#EXTINF:-1 tvg-id="sctvpth_hd" tvg-name="SCTV Phim Tổng Hợp HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctvpth.png" group-title="Truyền Hình SCTV",SCTV Phim Tổng Hợp HD
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8
+
 #EXTINF:-1 tvg-id="antv_hd" tvg-name="ANTV HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png" group-title="VTV Quốc Gia",ANTV HD
 https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8
 

@@ -1656,17 +1656,35 @@ private fun PlayerScreenContent(
                         }
                     }
                     is VoiceCommand.AdjustVolume -> {
-                        com.duytv.app.util.VoiceIntentHelper.adjustSystemVolume(context, cmd.isIncrease)
-                        if (cmd.isIncrease && audioBoostPercent < 150) {
+                        val newPct = com.duytv.app.util.VoiceIntentHelper.applySystemVolumeAdjust(
+                            context, cmd.isIncrease, cmd.deltaPercent, cmd.scaleFactor
+                        )
+                        if (cmd.isIncrease && newPct >= 90 && audioBoostPercent < 150) {
                             audioBoostPercent = 150
                             AppCacheManager.savePreferredAudioBoost(context, 150)
+                        } else if (!cmd.isIncrease && newPct in 0..20 && audioBoostPercent > 100) {
+                            audioBoostPercent = 100
+                            AppCacheManager.savePreferredAudioBoost(context, 100)
                         }
-                        val phrase = if (cmd.isIncrease) "Dạ, đã tăng âm lượng to rõ rồi anh nhé" else "Dạ, đã giảm âm lượng"
-                        speakAndReport(if (cmd.isIncrease) "Đã tăng âm lượng (+3)" else "Đã giảm âm lượng (-3)", phrase)
+                        val uiMsg = if (newPct >= 0) "Âm lượng: $newPct%" else if (cmd.isIncrease) "Đã tăng âm lượng" else "Đã giảm âm lượng"
+                        val phrase = when {
+                            newPct >= 0 && cmd.isIncrease -> "Dạ, em đã tăng âm lượng lên $newPct phần trăm cho anh rồi ạ"
+                            newPct >= 0 -> "Dạ, em đã giảm âm lượng xuống $newPct phần trăm cho anh ạ"
+                            cmd.isIncrease -> "Dạ, đã tăng âm lượng to rõ rồi anh nhé"
+                            else -> "Dạ, đã giảm âm lượng cho anh ạ"
+                        }
+                        speakAndReport(uiMsg, phrase)
                     }
                     is VoiceCommand.SetVolumePercent -> {
-                        com.duytv.app.util.VoiceIntentHelper.setSystemVolumePercent(context, cmd.percent)
-                        speakAndReport("Âm lượng ${cmd.percent}%", "Dạ, đã đặt âm lượng ${cmd.percent} phần trăm")
+                        val newPct = com.duytv.app.util.VoiceIntentHelper.applySystemVolumeTarget(
+                            context, cmd.percent, cmd.directionHint
+                        )
+                        val shown = if (newPct >= 0) newPct else cmd.percent
+                        if (shown <= 40 && audioBoostPercent > 100) {
+                            audioBoostPercent = 100
+                            AppCacheManager.savePreferredAudioBoost(context, 100)
+                        }
+                        speakAndReport("Âm lượng $shown%", "Dạ, em đã chỉnh âm lượng về $shown phần trăm cho anh ạ")
                     }
                     VoiceCommand.ToggleMute -> {
                         com.duytv.app.util.VoiceIntentHelper.toggleSystemMute(context)

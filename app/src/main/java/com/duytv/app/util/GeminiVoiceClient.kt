@@ -176,11 +176,11 @@ object GeminiVoiceClient {
             {"action":"...","query":"...","target":"...","tts_reply":"1 câu thân mật xưng em với anh Duy","actions":[{"action":"...","query":"...","target":"..."}]}
 
             Danh sách Actions:
-            - play_tv(query=tên kênh): VTV1, VTV3, HTV7, THVL1, K+ SPORT, ON Sports... (VD: "thời sự" -> query="VTV1")
+            - play_tv(query=tên kênh): VTV1..9, THVL1..4, HTV7, HTV9, SCTV2..20, SCTV Phim Tổng Hợp, ANTV, QPVN, ON Sports... (VD: "thời sự" -> query="VTV1")
             - play_movie(query=tên phim): Phát phim trên DuyTV
             - search_youtube(query=từ khóa): Chỉ khi yêu cầu YouTube, bài hát, karaoke
-            - adjust_volume(target=up|down|mute): "hơi ồn", "cho nhỏ lại" -> target="down"; "to lên" -> target="up"
-            - set_volume_percent(target=0..100): Âm lượng cụ thể
+            - adjust_volume(target=up|down|+N|-N|half|double|mute): Tăng/giảm theo % hoặc tỉ lệ tùy ý (VD: "tăng thêm 20" -> target="+20", "nhỏ bớt 15" -> target="-15", "giảm một nửa" -> target="half")
+            - set_volume_percent(target=0..100): Đặt âm lượng cụ thể hoặc theo ngữ cảnh tự nhiên (VD: "con đang ngủ rồi" -> target="12", "vừa đủ nghe" -> target="45", "hết cỡ" -> target="100")
             - playback_control(query=lệnh): tua tới 30 giây, tua lại 15 giây, tập tiếp, tập trước, tạm dừng, tiếp tục
             - system_action(target=home|back|power|recents|screenshot): back (khi nói "đổi phim khác", "phim dở quá", "thoát"), power (khi nói "đi ngủ", "tắt tivi")
             - open_app(target=tên app), open_setting(target=wifi|bluetooth|sound|display|apps|accessibility)

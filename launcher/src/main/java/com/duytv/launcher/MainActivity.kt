@@ -42,9 +42,11 @@ class MainActivity : ComponentActivity() {
         try {
             // Dọn sạch Coil disk cache cũ (1 lần duy nhất khi nâng cấp logo bundled) để không còn ảnh removed.png của Imgur
             val cachePrefs = getSharedPreferences("duytv_launcher_prefs", Context.MODE_PRIVATE)
-            if (cachePrefs.getInt("logo_cache_epoch", 0) < 2) {
+            if (cachePrefs.getInt("logo_cache_epoch", 0) < 3) {
                 java.io.File(cacheDir, "image_cache").deleteRecursively()
-                cachePrefs.edit().putInt("logo_cache_epoch", 2).apply()
+                // Xóa raw_m3u cache cũ để nạp ngay 15 kênh SCTV mới ngay lần mở đầu tiên
+                getSharedPreferences("duytv_launcher_m3u_cache", Context.MODE_PRIVATE).edit().clear().apply()
+                cachePrefs.edit().putInt("logo_cache_epoch", 3).apply()
             }
             val imageLoader = coil.ImageLoader.Builder(applicationContext)
                 .allowHardware(false)

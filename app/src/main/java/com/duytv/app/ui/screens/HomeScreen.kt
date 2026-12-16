@@ -477,15 +477,18 @@ fun HomeScreen(
         val htv = chs.filter {
             it.groupTitle == "HTV TP.HCM" || it.name.startsWith("HTV", ignoreCase = true)
         }
+        val sctv = chs.filter {
+            it.groupTitle == "Truyền Hình SCTV" || it.name.startsWith("SCTV", ignoreCase = true)
+        }
         val vtvcab = chs.filter {
             it.groupTitle == "Truyền Hình VTVcab" || it.name.startsWith("VTVcab", ignoreCase = true) || it.name.startsWith("ON ", ignoreCase = true)
         }
         val quocte = chs.filter {
             it.groupTitle == "Kênh Quốc Tế VIP"
         }
-        val used = (vtv + thvl + htv + vtvcab + quocte).map { it.id }.toSet()
+        val used = (vtv + thvl + htv + sctv + vtvcab + quocte).map { it.id }.toSet()
         val tinh = chs.filter { it.id !in used }
-        arrayOf(vtv, thvl, htv, vtvcab, quocte, tinh)
+        arrayOf(vtv, thvl, htv, sctv, vtvcab, quocte, tinh)
     }
 
     var seasonalMode by remember { mutableStateOf(SeasonalThemeHelper.getSavedMode(context)) }
@@ -1430,15 +1433,17 @@ fun HomeScreen(
                             val vtvCount = channelGroupsMemo[0].size
                             val thvlCount = channelGroupsMemo[1].size
                             val htvCount = channelGroupsMemo[2].size
-                            val vtvcabCount = channelGroupsMemo[3].size
-                            val quocteCount = channelGroupsMemo[4].size
-                            val tinhCount = channelGroupsMemo[5].size
+                            val sctvCount = channelGroupsMemo[3].size
+                            val vtvcabCount = channelGroupsMemo[4].size
+                            val quocteCount = channelGroupsMemo[5].size
+                            val tinhCount = channelGroupsMemo[6].size
                             val filters = listOf(
                                 "all" to "TẤT CẢ",
                                 "fav" to "⭐ YÊU THÍCH (${favChannels.size})",
                                 "vtv" to "🔴 VTV QUỐC GIA ($vtvCount)",
                                 "thvl" to "⭐ THVL VĨNH LONG ($thvlCount)",
                                 "htv" to "📺 HTV TP.HCM ($htvCount)",
+                                "sctv" to "🎬 SCTV ($sctvCount)",
                                 "vtvcab" to "🎬 VTVCAB & ON ($vtvcabCount)",
                                 "quocte" to "🌍 QUỐC TẾ VIP ($quocteCount)",
                                 "tinh" to "🏛️ ĐÀI TỈNH THÀNH ($tinhCount)",
@@ -1496,18 +1501,19 @@ fun HomeScreen(
                     val filteredMatches = when (tvSubFilter) {
                         "live" -> allMatchesSorted.filter { MatchStateHelper.calculateMatchState(it.kickoffTime, currentHeartbeatMillis).status == MatchStatus.LIVE }
                         "upcoming" -> allMatchesSorted.filter { MatchStateHelper.calculateMatchState(it.kickoffTime, currentHeartbeatMillis).status == MatchStatus.UPCOMING }
-                        "tv", "fav", "thvl", "vtv", "htv", "vtvcab", "quocte", "tinh" -> emptyList()
+                        "tv", "fav", "thvl", "vtv", "htv", "sctv", "vtvcab", "quocte", "tinh" -> emptyList()
                         else -> allMatchesSorted
                     }
 
-                    val showChannels = (tvSubFilter == "all" || tvSubFilter == "fav" || tvSubFilter == "tv" || tvSubFilter == "thvl" || tvSubFilter == "vtv" || tvSubFilter == "htv" || tvSubFilter == "vtvcab" || tvSubFilter == "quocte" || tvSubFilter == "tinh")
+                    val showChannels = (tvSubFilter == "all" || tvSubFilter == "fav" || tvSubFilter == "tv" || tvSubFilter == "thvl" || tvSubFilter == "vtv" || tvSubFilter == "htv" || tvSubFilter == "sctv" || tvSubFilter == "vtvcab" || tvSubFilter == "quocte" || tvSubFilter == "tinh")
                     val favChannelList = sports.channels.filter { AppCacheManager.isFavoriteChannel(it.name) }
                     val vtvChannels = channelGroupsMemo[0]
                     val thvlChannels = channelGroupsMemo[1]
                     val htvChannels = channelGroupsMemo[2]
-                    val vtvcabChannels = channelGroupsMemo[3]
-                    val quocteChannels = channelGroupsMemo[4]
-                    val tinhChannels = channelGroupsMemo[5]
+                    val sctvChannels = channelGroupsMemo[3]
+                    val vtvcabChannels = channelGroupsMemo[4]
+                    val quocteChannels = channelGroupsMemo[5]
+                    val tinhChannels = channelGroupsMemo[6]
 
                     if (filteredMatches.isNotEmpty()) {
                         item {
@@ -1547,6 +1553,7 @@ fun HomeScreen(
                             "vtv" -> listOf("🔴 ĐÀI TRUYỀN HÌNH QUỐC GIA (VTV)" to vtvChannels)
                             "thvl" -> listOf("⭐ ĐÀI TRUYỀN HÌNH VĨNH LONG (THVL1 - THVL5)" to thvlChannels)
                             "htv" -> listOf("📺 ĐÀI TRUYỀN HÌNH TP. HỒ CHÍ MINH (HTV & HTVC)" to htvChannels)
+                            "sctv" -> listOf("🎬 TRUYỀN HÌNH CÁP SCTV (${sctvChannels.size} KÊNH HD)" to sctvChannels)
                             "vtvcab" -> listOf("🎬 TRUYỀN HÌNH VTVCAB & ON SPORTS (${vtvcabChannels.size} KÊNH)" to vtvcabChannels)
                             "quocte" -> listOf("🌍 KÊNH QUỐC TẾ VIP (${quocteChannels.size} KÊNH)" to quocteChannels)
                             "tinh" -> listOf("🏛️ ĐÀI TRUYỀN HÌNH TỈNH THÀNH & TỔNG HỢP" to tinhChannels)
@@ -1555,6 +1562,7 @@ fun HomeScreen(
                                 "🔴 ĐÀI TRUYỀN HÌNH QUỐC GIA (VTV1 - VTV9, ANTV, QPVN)" to vtvChannels,
                                 "⭐ ĐÀI TRUYỀN HÌNH VĨNH LONG (THVL1 - THVL5)" to thvlChannels,
                                 "📺 ĐÀI TRUYỀN HÌNH TP. HỒ CHÍ MINH (HTV & HTVC)" to htvChannels,
+                                "🎬 TRUYỀN HÌNH CÁP SCTV (${sctvChannels.size} KÊNH HD)" to sctvChannels,
                                 "🎬 TRUYỀN HÌNH VTVCAB & ON SPORTS (${vtvcabChannels.size} KÊNH)" to vtvcabChannels,
                                 "🌍 KÊNH QUỐC TẾ VIP (${quocteChannels.size} KÊNH)" to quocteChannels,
                                 "🏛️ ĐÀI TRUYỀN HÌNH TỈNH THÀNH & TỔNG HỢP (${tinhChannels.size} KÊNH)" to tinhChannels

@@ -209,6 +209,7 @@ class MovieRepository {
         private val REGEX_NON_ALNUM_PLUS = Regex("[^a-z0-9+]")
         private val REGEX_QUALITY_TOKENS = Regex("\\b(fhd|uhd|4k|1080p|720p|hd|sd|hevc|h265|vip|backup|du phong|tv|kenh|dai|truyen hinh)\\b")
         private val REGEX_NON_ALNUM = Regex("[^a-z0-9]")
+        private val REGEX_SCTV_NUM = Regex("sctv(\\d{1,2})(?:$|[^0-9])")
 
         fun normalizeChannelKey(rawName: String): String {
             val noAccent = java.text.Normalizer.normalize(rawName, java.text.Normalizer.Form.NFD)
@@ -256,6 +257,8 @@ class MovieRepository {
                 compact == "htv5" || compact.startsWith("htv5") -> "htv5"
                 compact == "htv7" || compact.startsWith("htv7") -> "htv7"
                 compact == "htv9" || compact.startsWith("htv9") -> "htv9"
+                compact.contains("sctvphim") || compact.contains("sctvpth") -> "sctvpth"
+                REGEX_SCTV_NUM.containsMatchIn(compact) -> "sctv${REGEX_SCTV_NUM.find(compact)!!.groupValues[1]}"
                 compact.contains("antv") || compact.contains("anninhtv") -> "antv"
                 compact.contains("qpvn") || compact.contains("quocphong") || compact.contains("qptv") -> "qpvn"
                 compact.contains("hanoi1") || compact.contains("hntv1") -> "hanoi1"
@@ -291,7 +294,9 @@ class MovieRepository {
                 u.contains("vnns.net") || u.contains("freem3u.xyz") || u.contains("1011154949") ||
                 u.contains("fptplay53.net") || u.contains("fptplay.net") ||
                 u.contains("vmttv.dpdns.org") || u.contains(".coin") ||
-                u.contains("dropboxusercontent.coin") || u.contains("dead.link") -> -1000
+                u.contains("dropboxusercontent.coin") || u.contains("dead.link") ||
+                u.contains("bsod999cuteptgyoutuber") || u.contains("sctvonline.vn") ||
+                u.contains("/manifest/sctv15/") || u.contains("/manifest/sctv17/") || u.contains("/manifest/sctv22/") -> -1000
                 u.contains("a3iptv.goitoi.co") -> -500
 
                 // Ưu tiên TUYỆT ĐỐI nguồn CDN chính thống quốc gia siêu ổn định (VTV Digital, Truyền hình số, VTV Prime, Dethich LiveCDN)
@@ -659,6 +664,113 @@ class MovieRepository {
                 backupUrls = listOf("https://dethich.pw/htv9/index.m3u8")
             ),
 
+            // 🎬 TRUYỀN HÌNH CÁP SCTV (15 KÊNH HD 720P KHÔNG DRM ĐÃ KIỂM CHỨNG)
+            TvChannel(
+                id = "sctv2_hd",
+                name = "SCTV2 HD - AMC Giải Trí",
+                logoUrl = "file:///android_asset/logos/sctv2.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv3_hd",
+                name = "SCTV3 HD - SeeTV Thiếu Nhi",
+                logoUrl = "file:///android_asset/logos/sctv3.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv3/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv4_hd",
+                name = "SCTV4 HD - Giải Trí Tổng Hợp",
+                logoUrl = "file:///android_asset/logos/sctv4.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv4/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv6_hd",
+                name = "SCTV6 HD - FIM360 Phim Truyện",
+                logoUrl = "file:///android_asset/logos/sctv6.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv6/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv7_hd",
+                name = "SCTV7 HD - Sân Khấu & Văn Nghệ",
+                logoUrl = "file:///android_asset/logos/sctv7.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv7/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv9_hd",
+                name = "SCTV9 HD - Phim Châu Á TVB",
+                logoUrl = "file:///android_asset/logos/sctv9.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv9/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv11_hd",
+                name = "SCTV11 HD - TVSTAR Văn Hóa",
+                logoUrl = "file:///android_asset/logos/sctv11.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv11/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv12_hd",
+                name = "SCTV12 HD - Du Lịch & Khám Phá",
+                logoUrl = "file:///android_asset/logos/sctv12.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv12/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv13_hd",
+                name = "SCTV13 HD - LadyTV Gia Đình",
+                logoUrl = "file:///android_asset/logos/sctv13.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv13/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv14_hd",
+                name = "SCTV14 HD - Phim Việt",
+                logoUrl = "file:///android_asset/logos/sctv14.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv14/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv16_hd",
+                name = "SCTV16 HD - Phim Nước Ngoài",
+                logoUrl = "file:///android_asset/logos/sctv16.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv16/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv18_hd",
+                name = "SCTV18 HD - Giải Trí Tổng Hợp",
+                logoUrl = "file:///android_asset/logos/sctv18.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv18/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv19_hd",
+                name = "SCTV19 HD - Channel T Thời Trang",
+                logoUrl = "file:///android_asset/logos/sctv19.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv19/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctv20_hd",
+                name = "SCTV20 HD - iTV Âm Nhạc",
+                logoUrl = "file:///android_asset/logos/sctv20.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv20/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+            TvChannel(
+                id = "sctvpth_hd",
+                name = "SCTV Phim Tổng Hợp HD",
+                logoUrl = "file:///android_asset/logos/sctvpth.png",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8",
+                groupTitle = "Truyền Hình SCTV"
+            ),
+
             // 🏛️ ĐÀI TRUYỀN HÌNH TỈNH THÀNH (CHÍNH THỐNG TỪ CÁC ĐÀI ĐỊA PHƯƠNG)
             TvChannel(
                 id = "hanoi1_hd_prime",
@@ -832,6 +944,9 @@ class MovieRepository {
                             }
                             group.equals("HTV", ignoreCase = true) || group.contains("HTV/HTVC", ignoreCase = true) || cleanName.startsWith("HTV", ignoreCase = true) || cleanName.startsWith("HTVC", ignoreCase = true) -> {
                                 group = "HTV TP.HCM"
+                            }
+                            group.contains("SCTV", ignoreCase = true) || cleanName.contains("SCTV", ignoreCase = true) -> {
+                                group = "Truyền Hình SCTV"
                             }
                             group.contains("VTVcab", ignoreCase = true) || cleanName.contains("VTVcab", ignoreCase = true) -> {
                                 group = "Truyền Hình VTVcab"

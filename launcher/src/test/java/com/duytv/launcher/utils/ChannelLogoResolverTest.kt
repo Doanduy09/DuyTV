@@ -30,7 +30,22 @@ class ChannelLogoResolverTest {
             "đồng_tháp_1_hd" to "Đồng Tháp 1 HD" to "dongthap",
             "đà_nẵng_1_hd" to "Đà Nẵng 1 HD" to "danang1",
             "cần_thơ_hd" to "Cần Thơ HD" to "cantho",
-            "angiang_sd_fpt" to "An Giang TV" to "angiang"
+            "angiang_sd_fpt" to "An Giang TV" to "angiang",
+            "sctv2_hd" to "SCTV2 HD" to "sctv2",
+            "sctv3_hd" to "SCTV3 HD" to "sctv3",
+            "sctv4_hd" to "SCTV4 HD" to "sctv4",
+            "sctv6_hd" to "SCTV6 HD" to "sctv6",
+            "sctv7_hd" to "SCTV7 HD" to "sctv7",
+            "sctv9_hd" to "SCTV9 HD" to "sctv9",
+            "sctv11_hd" to "SCTV11 HD" to "sctv11",
+            "sctv12_hd" to "SCTV12 HD" to "sctv12",
+            "sctv13_hd" to "SCTV13 HD" to "sctv13",
+            "sctv14_hd" to "SCTV14 HD" to "sctv14",
+            "sctv16_hd" to "SCTV16 HD" to "sctv16",
+            "sctv18_hd" to "SCTV18 HD" to "sctv18",
+            "sctv19_hd" to "SCTV19 HD" to "sctv19",
+            "sctv20_hd" to "SCTV20 HD" to "sctv20",
+            "sctvpth_hd" to "SCTV Phim Tổng Hợp HD" to "sctvpth"
         )
 
         val assetsDir = File("src/main/assets/logos")

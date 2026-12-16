@@ -343,13 +343,17 @@ class VoiceAssistantManager(
 
                     // Zero-Latency Ear-Trigger thông minh:
                     // - Lệnh dứt khoát không nối tiếp ("dừng", "vtv3", "htv7", "tắt tiếng"...) -> kích hoạt ngay 0ms.
-                    // - Lệnh có thể nói tiếp tham số ("tăng âm" -> "...lượng lên 70%", "mở youtube" -> "...nhạc bolero") -> chờ 420ms tránh cắt cụt câu!
+                    // - Lệnh âm lượng tự nhiên ("tăng âm", "nhỏ xuống", "to lên" -> có thể nối "...lên mức 70", "...bớt 15") -> chờ 850ms để không cắt cụt câu!
+                    // - Lệnh YouTube ("mở youtube" -> có thể nối "...nhạc bolero") -> chờ 450ms.
                     if (VoiceCommandParser.isQuickTriggerCommand(partial)) {
                         val normP = VoiceCommandParser.normalizeQuery(partial)
-                        val mayContinue = normP == "youtube" || normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube" ||
-                            normP.startsWith("tăng âm") || normP.startsWith("giảm âm") ||
-                            normP.startsWith("tăng loa") || normP.startsWith("giảm loa")
-                        if (mayContinue) {
+                        val isVolumePrefix = normP.startsWith("tăng âm") || normP.startsWith("giảm âm") ||
+                            normP.startsWith("tăng loa") || normP.startsWith("giảm loa") ||
+                            normP == "to hơn" || normP == "to lên" || normP == "lớn hơn" ||
+                            normP == "nhỏ hơn" || normP == "nhỏ lại" || normP == "nhỏ xuống"
+                        val isYoutubePrefix = normP == "youtube" || normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube"
+                        if (isVolumePrefix || isYoutubePrefix) {
+                            val waitMs = if (isVolumePrefix) 850L else 450L
                             val confirm = Runnable {
                                 if (!hasDispatchedResult && isListening) {
                                     mainHandler.removeCallbacks(silenceWatchdog)
@@ -360,7 +364,7 @@ class VoiceAssistantManager(
                                 }
                             }
                             quickTriggerConfirmRunnable = confirm
-                            mainHandler.postDelayed(confirm, 420L)
+                            mainHandler.postDelayed(confirm, waitMs)
                             return
                         }
                         Log.d(TAG, "Quick command matched onPartialResults: $partial -> Fast execute 0ms!")

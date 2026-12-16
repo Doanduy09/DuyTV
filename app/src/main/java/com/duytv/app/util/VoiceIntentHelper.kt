@@ -58,10 +58,54 @@ object VoiceIntentHelper {
     }
 
     fun adjustSystemVolume(context: Context, isIncrease: Boolean) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val direction = if (isIncrease) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
-        repeat(3) {
-            audioManager?.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        applySystemVolumeAdjust(context, isIncrease = isIncrease, deltaPercent = 15, scaleFactor = null)
+    }
+
+    /**
+     * Điều chỉnh âm lượng tương đối theo % thực tế của TV (tương thích chuẩn cả thang 0..100 trên Casper/Sony lẫn 0..15 trên Mi Box/Shield).
+     * Tự động unmute khi tăng âm, có fallback HDMI-CEC khi isVolumeFixed = true, trả về mức % thực tế sau khi chỉnh.
+     */
+    fun applySystemVolumeAdjust(
+        context: Context,
+        isIncrease: Boolean,
+        deltaPercent: Int = 15,
+        scaleFactor: Float? = null
+    ): Int {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return -1
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            if (max <= 0) return -1
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+
+            if (am.isVolumeFixed) {
+                val direction = if (isIncrease) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                val taps = ((deltaPercent / 100f) * 10f).toInt().coerceIn(1, 6)
+                repeat(taps) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+                }
+                return getSystemVolumePercent(context)
+            }
+
+            val targetIdx = if (scaleFactor != null && scaleFactor > 0f) {
+                val scaled = Math.round(cur * scaleFactor)
+                when {
+                    scaleFactor < 1f && cur > 0 && scaled >= cur -> (cur - 1).coerceAtLeast(0)
+                    scaleFactor > 1f && cur < max && scaled <= cur -> (cur + 1).coerceAtMost(max)
+                    else -> scaled.coerceIn(0, max)
+                }
+            } else {
+                val steps = Math.round((deltaPercent.coerceIn(1, 100) / 100f) * max).coerceAtLeast(1)
+                (cur + if (isIncrease) steps else -steps).coerceIn(0, max)
+            }
+
+            if (isIncrease && targetIdx > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, AudioManager.FLAG_SHOW_UI)
+            getSystemVolumePercent(context)
+        } catch (e: Exception) {
+            Log.w(TAG, "applySystemVolumeAdjust error: ${e.message}")
+            -1
         }
     }
 
@@ -75,21 +119,61 @@ object VoiceIntentHelper {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return -1
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
             if (max <= 0) return -1
-            ((am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f) / max).toInt().coerceIn(0, 100)
+            Math.round((am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f) / max).coerceIn(0, 100)
         } catch (_: Exception) {
             -1
         }
     }
 
     fun setSystemVolumePercent(context: Context, percent: Int) {
-        try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        applySystemVolumeTarget(context, percent = percent, directionHint = 0)
+    }
+
+    /**
+     * Đặt mức âm lượng thông minh theo ngữ cảnh hiện tại:
+     * - Nếu người dùng nói tăng ("tăng lên 15") nhưng TV đang ở 40% -> tự hiểu là +15% (-> 55%) thay vì giảm tụt xuống 15%!
+     * - Nếu người dùng nói giảm ("giảm xuống 20") nhưng TV đang ở 15% -> tự hiểu là -20% (-> 0%) thay vì tăng lên 20%!
+     * - Tự động bỏ Mute khi đặt mức > 0. Trả về mức % thực tế sau khi đặt.
+     */
+    fun applySystemVolumeTarget(context: Context, percent: Int, directionHint: Int = 0): Int {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return -1
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            if (max <= 0) return
-            val target = ((percent.coerceIn(0, 100) / 100f) * max).toInt().coerceIn(0, max)
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, AudioManager.FLAG_SHOW_UI)
+            if (max <= 0) return -1
+            val curPct = getSystemVolumePercent(context)
+            val clamped = percent.coerceIn(0, 100)
+            val effectivePct = resolveEffectiveVolumeTarget(curPct, clamped, directionHint)
+
+            if (am.isVolumeFixed) {
+                val diff = effectivePct - curPct.coerceAtLeast(0)
+                if (diff != 0) {
+                    val dir = if (diff > 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                    val taps = (kotlin.math.abs(diff) / 10).coerceIn(1, 6)
+                    repeat(taps) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI) }
+                }
+                return getSystemVolumePercent(context)
+            }
+
+            if (effectivePct > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+            }
+            val targetIdx = Math.round((effectivePct / 100f) * max).coerceIn(0, max)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, AudioManager.FLAG_SHOW_UI)
+            getSystemVolumePercent(context)
         } catch (e: Exception) {
-            Log.w(TAG, "setSystemVolumePercent error: ${e.message}")
+            Log.w(TAG, "applySystemVolumeTarget error: ${e.message}")
+            -1
+        }
+    }
+
+    internal fun resolveEffectiveVolumeTarget(currentPercent: Int, requestedPercent: Int, directionHint: Int): Int {
+        val clamped = requestedPercent.coerceIn(0, 100)
+        return when {
+            directionHint > 0 && currentPercent in 1..99 && clamped in 1..50 && clamped < currentPercent ->
+                (currentPercent + clamped).coerceAtMost(100)
+            directionHint < 0 && currentPercent in 1..99 && clamped in 1..50 && clamped > currentPercent ->
+                (currentPercent - clamped).coerceAtLeast(0)
+            else -> clamped
         }
     }
 
@@ -553,15 +637,22 @@ object VoiceIntentHelper {
                     }
                 }
                 is VoiceCommand.AdjustVolume -> {
-                    adjustSystemVolume(appContext, cmd.isIncrease)
-                    val phrase = if (cmd.isIncrease) "Dạ, đã tăng âm lượng rồi anh nhé" else "Dạ, đã giảm âm lượng"
-                    speak(if (cmd.isIncrease) "Đã tăng âm lượng (+3)" else "Đã giảm âm lượng (-3)", phrase) {
+                    val newPct = applySystemVolumeAdjust(appContext, cmd.isIncrease, cmd.deltaPercent, cmd.scaleFactor)
+                    val uiMsg = if (newPct >= 0) "Âm lượng: $newPct%" else if (cmd.isIncrease) "Đã tăng âm lượng" else "Đã giảm âm lượng"
+                    val phrase = when {
+                        newPct >= 0 && cmd.isIncrease -> "Dạ, em đã tăng âm lượng lên $newPct phần trăm cho anh rồi ạ"
+                        newPct >= 0 -> "Dạ, em đã giảm âm lượng xuống $newPct phần trăm cho anh ạ"
+                        cmd.isIncrease -> "Dạ, đã tăng âm lượng rồi anh nhé"
+                        else -> "Dạ, đã giảm âm lượng cho anh ạ"
+                    }
+                    speak(uiMsg, phrase) {
                         onExternalActionDone()
                     }
                 }
                 is VoiceCommand.SetVolumePercent -> {
-                    setSystemVolumePercent(appContext, cmd.percent)
-                    speak("Âm lượng ${cmd.percent}%", "Dạ, đã đặt âm lượng ${cmd.percent} phần trăm") {
+                    val newPct = applySystemVolumeTarget(appContext, cmd.percent, cmd.directionHint)
+                    val shown = if (newPct >= 0) newPct else cmd.percent
+                    speak("Âm lượng $shown%", "Dạ, em đã chỉnh âm lượng về $shown phần trăm cho anh ạ") {
                         onExternalActionDone()
                     }
                 }
@@ -761,11 +852,21 @@ object VoiceIntentHelper {
                     }
                     VoiceCommand.OpenSetting(st)
                 }
-                "set_volume_percent" -> target.toIntOrNull()?.let { VoiceCommand.SetVolumePercent(it.coerceIn(0, 100)) }
-                "adjust_volume" -> when {
-                    target.contains("mute") -> VoiceCommand.ToggleMute
-                    target.contains("down") -> VoiceCommand.AdjustVolume(false)
-                    else -> VoiceCommand.AdjustVolume(true)
+                "set_volume_percent" -> target.filter { it.isDigit() }.toIntOrNull()?.let { VoiceCommand.SetVolumePercent(it.coerceIn(0, 100)) }
+                "adjust_volume" -> {
+                    val signedDelta = Regex("^([+-])(\\d{1,3})$").find(target)
+                    when {
+                        target.contains("mute") -> VoiceCommand.ToggleMute
+                        target.contains("half") -> VoiceCommand.AdjustVolume(isIncrease = false, deltaPercent = 50, scaleFactor = 0.5f)
+                        target.contains("double") -> VoiceCommand.AdjustVolume(isIncrease = true, deltaPercent = 100, scaleFactor = 2.0f)
+                        signedDelta != null -> {
+                            val inc = signedDelta.groupValues[1] == "+"
+                            val pct = signedDelta.groupValues[2].toInt().coerceIn(1, 100)
+                            VoiceCommand.AdjustVolume(isIncrease = inc, deltaPercent = pct)
+                        }
+                        target.contains("down") -> VoiceCommand.AdjustVolume(false)
+                        else -> VoiceCommand.AdjustVolume(true)
+                    }
                 }
                 "switch_hdmi" -> VoiceCommand.SwitchHdmiInput(target.ifBlank { q }.ifBlank { "hdmi" })
                 "media_control" -> {
@@ -817,8 +918,8 @@ object VoiceIntentHelper {
                     val mapped = mapAiStepToCommand(step)
                     if (mapped != null) {
                         when (mapped) {
-                            is VoiceCommand.SetVolumePercent -> setSystemVolumePercent(appContext, mapped.percent)
-                            is VoiceCommand.AdjustVolume -> adjustSystemVolume(appContext, mapped.isIncrease)
+                            is VoiceCommand.SetVolumePercent -> applySystemVolumeTarget(appContext, mapped.percent, mapped.directionHint)
+                            is VoiceCommand.AdjustVolume -> applySystemVolumeAdjust(appContext, mapped.isIncrease, mapped.deltaPercent, mapped.scaleFactor)
                             VoiceCommand.ToggleMute -> toggleSystemMute(appContext)
                             is VoiceCommand.OpenApp -> launchAppByQuery(appContext, mapped.target)
                             is VoiceCommand.OpenSetting -> launchSettingIntent(appContext, mapped.settingType)

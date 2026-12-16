@@ -45,7 +45,22 @@ class ChannelLogoResolverTest {
             "tayninh_tv_cdn" to "Tây Ninh TV (TTV11)" to "tayninh",
             "langson_tv_cdn" to "Lạng Sơn TV" to "langson",
             "bacninh_tv_cdn" to "Bắc Ninh TV (BTV)" to "bacninh",
-            "hue_tv_cdn" to "Huế TRT" to "hue"
+            "hue_tv_cdn" to "Huế TRT" to "hue",
+            "sctv2_hd" to "SCTV2 HD - AMC Giải Trí" to "sctv2",
+            "sctv3_hd" to "SCTV3 HD - SeeTV Thiếu Nhi" to "sctv3",
+            "sctv4_hd" to "SCTV4 HD - Giải Trí Tổng Hợp" to "sctv4",
+            "sctv6_hd" to "SCTV6 HD - FIM360 Phim Truyện" to "sctv6",
+            "sctv7_hd" to "SCTV7 HD - Sân Khấu & Văn Nghệ" to "sctv7",
+            "sctv9_hd" to "SCTV9 HD - Phim Châu Á TVB" to "sctv9",
+            "sctv11_hd" to "SCTV11 HD - TVSTAR Văn Hóa" to "sctv11",
+            "sctv12_hd" to "SCTV12 HD - Du Lịch & Khám Phá" to "sctv12",
+            "sctv13_hd" to "SCTV13 HD - LadyTV Gia Đình" to "sctv13",
+            "sctv14_hd" to "SCTV14 HD - Phim Việt" to "sctv14",
+            "sctv16_hd" to "SCTV16 HD - Phim Nước Ngoài" to "sctv16",
+            "sctv18_hd" to "SCTV18 HD - Giải Trí Tổng Hợp" to "sctv18",
+            "sctv19_hd" to "SCTV19 HD - Channel T Thời Trang" to "sctv19",
+            "sctv20_hd" to "SCTV20 HD - iTV Âm Nhạc" to "sctv20",
+            "sctvpth_hd" to "SCTV Phim Tổng Hợp HD" to "sctvpth"
         )
 
         val appAssetsDir = File("src/main/assets/logos")
@@ -67,6 +82,9 @@ class ChannelLogoResolverTest {
         assertNull(ChannelLogoResolver.resolveSlug("vtv10", "VTV10 HD"))
         assertNull(ChannelLogoResolver.resolveSlug("htvc_phim", "HTVC Phim"))
         assertNull(ChannelLogoResolver.resolveSlug("trt_world", "TRT World"))
+        assertNull(ChannelLogoResolver.resolveSlug("sctv15_hd", "SCTV15 HD"))
+        assertEquals("sctv2", ChannelLogoResolver.resolveSlug("sctv2_hd", "SCTV2 SD (720p)"))
+        assertEquals("sctv20", ChannelLogoResolver.resolveSlug("sctv20_hd", "SCTV20 HD"))
     }
 
     @Test
