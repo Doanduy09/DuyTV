@@ -522,10 +522,9 @@ fun HomeScreen(
             }
         }
     }
-    var showDeviceOnboardingBanner by remember {
-        val prefs = context.getSharedPreferences("duytv_app_prefs", android.content.Context.MODE_PRIVATE)
-        mutableStateOf(!prefs.getBoolean("onboarding_device_v1_seen", false))
-    }
+    // Ẩn banner "Đã tự nhận dạng thiết bị" khỏi màn hình chính theo yêu cầu Anh Duy
+    // (tự nhận dạng & tối ưu phần cứng vẫn chạy ngầm 100%, thông số vẫn xem được trong mục Hệ thống).
+    var showDeviceOnboardingBanner by remember { mutableStateOf(false) }
     val isCompactScreen = screenWidthDp < 960
     val horizontalPad = screenConfig.horizontalPaddingDp.dp
     val isTvDeviceCheck = screenConfig.isTv
@@ -916,7 +915,7 @@ fun HomeScreen(
                                     .padding(horizontal = 6.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = if (isSilentSyncing || isLoading) "⚡ ĐANG ĐỒNG BỘ..." else "4K • ${screenConfig.screenSummaryBadge}",
+                                    text = if (isSilentSyncing || isLoading) "⚡ ĐANG ĐỒNG BỘ..." else "4K ULTRA HD",
                                     color = if (isSilentSyncing || isLoading) Color(0xFFFFD600) else Color(0xFF00E676),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold

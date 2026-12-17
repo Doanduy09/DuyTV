@@ -319,6 +319,24 @@ class VoiceAssistantManager(
         }
     }
 
+    /**
+     * Làm mới phiên lắng nghe ngay lập tức mà không phát VoiceState.Idle (tránh đóng VoiceOverlayActivity).
+     */
+    fun restartListening() {
+        if (isDestroyed) return
+        mainHandler.post {
+            if (isDestroyed) return@post
+            activeSessionId++
+            clearPendingTimers()
+            isListening = false
+            lastStartTriggerAtMs = 0L
+            try {
+                speechRecognizer?.cancel()
+            } catch (_: Exception) {}
+            startListening()
+        }
+    }
+
     fun reportProcessing(message: String) {
         if (isDestroyed) return
         mainHandler.post {

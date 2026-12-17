@@ -40,6 +40,7 @@ class VoiceOverlayActivity : ComponentActivity() {
     private val repository = MovieRepository()
     private var voiceManagerRef: VoiceAssistantManager? = null
     private var downAtMs: Long = 0L
+    private var lastTriggerStartAtMs: Long = 0L
 
     private fun finishWithoutAnim() {
         isOverlayActive = false
@@ -114,8 +115,14 @@ class VoiceOverlayActivity : ComponentActivity() {
             return
         }
         isOverlayActive = true
+        val now = System.currentTimeMillis()
         if (voiceManagerRef?.canAcceptNewTrigger() == true) {
+            lastTriggerStartAtMs = now
             voiceManagerRef?.startListening()
+        } else if (voiceManagerRef?.state?.value is VoiceState.Listening && now - lastTriggerStartAtMs > 1200L) {
+            // Người dùng bấm nút Micro lần 2 trên remote khi phiên nghe trước chưa thu được tiếng -> làm mới ngay
+            lastTriggerStartAtMs = now
+            voiceManagerRef?.restartListening()
         }
     }
 
@@ -201,6 +208,7 @@ class VoiceOverlayActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        lastTriggerStartAtMs = System.currentTimeMillis()
                         voiceManager.startListening()
                     }
                 }
