@@ -510,4 +510,21 @@ class VoiceCommandParserTest {
             VoiceAssistantManager.TRIGGER_DEBOUNCE_MS in 250L..600L
         )
     }
+
+    @Test
+    fun `test SCTV phonetic ctv9 alias dispatches instantly at 0ms`() {
+        val cmd = VoiceCommandParser.parse("ctv9", channels)
+        assertTrue("Expected SwitchChannel for 'ctv9' but got $cmd", cmd is VoiceCommand.SwitchChannel)
+        assertTrue(
+            "Expected SCTV9 for 'ctv9' but got ${(cmd as VoiceCommand.SwitchChannel).channel.name}",
+            cmd.channel.name.startsWith("SCTV9", ignoreCase = true)
+        )
+
+        val plan = VoiceCommandParser.evaluatePartialDispatch("ctv9")
+        assertEquals(PartialDispatchMode.INSTANT, plan.mode)
+        assertEquals(0L, plan.delayMs)
+
+        val extendable = VoiceCommandParser.evaluatePartialDispatch("ctv1")
+        assertEquals(PartialDispatchMode.SHORT_CONFIRM, extendable.mode)
+    }
 }
