@@ -358,9 +358,11 @@ class MovieRepository {
                 u.contains("/manifest/sctv15/") || u.contains("/manifest/sctv17/") || u.contains("/manifest/sctv22/") -> -1000
                 u.contains("a3iptv.goitoi.co") -> -500
 
-                // Ưu tiên TUYỆT ĐỐI nguồn CDN chính thống quốc gia siêu ổn định (VTV Digital, Truyền hình số, VTV Prime, Dethich LiveCDN)
+                // Ưu tiên TUYỆT ĐỐI nguồn CDN chính thống quốc gia siêu ổn định (VTV Digital, Truyền hình số, VTV Prime)
                 u.contains("vtvdigital.vn") || u.contains("truyenhinhso.vn") || u.contains("vtvprime.vn") -> 1600
-                u.contains("dethich.pw") || u.contains("livecdn-vthcm") -> 1400
+                u.contains("livecdn-vthcm") -> 1400
+                // Hạ ưu tiên dethich.pw (hay 404/timeout 3s) xuống sau các CDN chính thống & dự phòng nhanh
+                u.contains("dethich.pw") -> 350
 
                 // Ưu tiên luồng Full HD 8.5Mbps / 9.5Mbps / 1080p tốc độ cao
                 u.contains("9.5mbps") || u.contains("8.5mbps") || u.contains("8mbps") || u.contains("6mbps") -> 1000
@@ -567,9 +569,9 @@ class MovieRepository {
                 id = "thvl1_hd",
                 name = "THVL1 HD",
                 logoUrl = "file:///android_asset/logos/thvl1.png",
-                streamUrl = "https://dethich.pw/thvl1/index.m3u8",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/master.m3u8",
                 groupTitle = "THVL Vĩnh Long",
-                backupUrls = listOf("https://dethich.pw/thvl1/index.m3u8")
+                backupUrls = listOf("https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/playlist_720p.m3u8")
             ),
             TvChannel(
                 id = "thvl2_hd",
@@ -611,7 +613,7 @@ class MovieRepository {
                 logoUrl = "file:///android_asset/logos/vtv2.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv2/index.m3u8")
+                backupUrls = listOf("http://125hvt.ddns.net:21585/vtv2/playlist.m3u8")
             ),
             TvChannel(
                 id = "vtv3_hd",
@@ -619,15 +621,14 @@ class MovieRepository {
                 logoUrl = "file:///android_asset/logos/vtv3.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv3/index.m3u8")
+                backupUrls = listOf("http://125hvt.ddns.net:21585/vtv3/playlist.m3u8")
             ),
             TvChannel(
                 id = "vtv4_hd",
                 name = "VTV4 HD",
                 logoUrl = "file:///android_asset/logos/vtv4.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
-                groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv4/index.m3u8")
+                groupTitle = "VTV Quốc Gia"
             ),
             TvChannel(
                 id = "vtv5_tnb",
@@ -635,7 +636,7 @@ class MovieRepository {
                 logoUrl = "file:///android_asset/logos/vtv5.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5tnb/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv5tnb/index.m3u8")
+                backupUrls = listOf("https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8")
             ),
             TvChannel(
                 id = "vtv6_hd",
@@ -643,34 +644,28 @@ class MovieRepository {
                 logoUrl = "file:///android_asset/logos/vtv6.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv6/master.m3u8",
                 groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf(
-                    "https://live.canthotv.vn/live/tv/chunklist.m3u8",
-                    "https://dethich.pw/vtv6/index.m3u8"
-                )
+                backupUrls = listOf("https://live.canthotv.vn/live/tv/chunklist.m3u8")
             ),
             TvChannel(
                 id = "vtv7_hd",
                 name = "VTV7 HD",
                 logoUrl = "file:///android_asset/logos/vtv7.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
-                groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv7/index.m3u8")
+                groupTitle = "VTV Quốc Gia"
             ),
             TvChannel(
                 id = "vtv8_hd",
                 name = "VTV8 HD",
                 logoUrl = "file:///android_asset/logos/vtv8.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
-                groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv8/index.m3u8")
+                groupTitle = "VTV Quốc Gia"
             ),
             TvChannel(
                 id = "vtv9_hd",
                 name = "VTV9 HD",
                 logoUrl = "file:///android_asset/logos/vtv9.png",
                 streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
-                groupTitle = "VTV Quốc Gia",
-                backupUrls = listOf("https://dethich.pw/vtv9/index.m3u8")
+                groupTitle = "VTV Quốc Gia"
             ),
             TvChannel(
                 id = "antv_hd",
@@ -722,7 +717,7 @@ class MovieRepository {
                 logoUrl = "file:///android_asset/logos/htv9.png",
                 streamUrl = "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
                 groupTitle = "HTV TP.HCM",
-                backupUrls = listOf("https://dethich.pw/htv9/index.m3u8")
+                backupUrls = listOf("http://125hvt.ddns.net:21585/htv9/playlist.m3u8")
             ),
 
             // 🎬 TRUYỀN HÌNH CÁP SCTV (15 KÊNH HD 720P KHÔNG DRM ĐÃ KIỂM CHỨNG)
@@ -915,7 +910,7 @@ class MovieRepository {
                 id = "hue_tv_cdn",
                 name = "Huế TRT",
                 logoUrl = "file:///android_asset/logos/hue.png",
-                streamUrl = "http://live.huetv.com.vn/TRT-Online/playlist.m3u8",
+                streamUrl = "http://trtlive.f77de468.cdnviet.com/TRT-Online/chunklist.m3u8",
                 groupTitle = "Đài Tỉnh Thành"
             )
         )

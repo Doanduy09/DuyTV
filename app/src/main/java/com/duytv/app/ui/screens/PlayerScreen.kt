@@ -97,6 +97,7 @@ import com.duytv.app.data.StreamPolicy
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -1228,13 +1229,13 @@ private fun PlayerScreenContent(
                         val reqUrl = currentStreamUrl
                         stallTimerJob?.cancel()
                         stallTimerJob = scope.launch {
-                            delay(if (isLive) 3000L else 4500L) // Chờ 3.0s (Live) / 4.5s (Phim) rồi tự động đổi sang Server dự phòng
+                            delay(if (isLive) 1800L else 4500L) // Chờ 1.8s (Live siêu nhanh) / 4.5s (Phim) rồi tự động đổi sang Server dự phòng
                             if (currentChannelIndex != reqChannelIdx || currentStreamUrl != reqUrl) return@launch
                             val allUrls = getActiveLiveUrls()
                             if (allUrls.size > 1) {
                                 val backupCandidates = allUrls.filterNot { it == reqUrl }
                                 val fastestUrl = if (isLive) {
-                                    com.duytv.app.util.HlsAdBlockEngine.raceFastestHealthyStream(backupCandidates, 1100L)
+                                    com.duytv.app.util.HlsAdBlockEngine.raceFastestHealthyStream(backupCandidates, 750L)
                                 } else null
                                 if (currentChannelIndex != reqChannelIdx || currentStreamUrl != reqUrl) return@launch
                                 val nextBackupIdx = if (fastestUrl != null) {
@@ -1375,14 +1376,32 @@ private fun PlayerScreenContent(
                         return
                     }
                 }
+                if (isLive &&
+                    (currentStreamUrl.contains(".m3u8", ignoreCase = true) || currentStreamUrl.contains("/hls/", ignoreCase = true)) &&
+                    com.duytv.app.util.HlsAdBlockEngine.isChunklessAllowedForUrl(currentStreamUrl) &&
+                    (error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED)
+                ) {
+                    // Fallback an toàn: tắt chunkless preparation cho host này nếu luồng TS IPTV thiếu/lệch CODECS
+                    com.duytv.app.util.HlsAdBlockEngine.disableChunklessForUrl(currentStreamUrl)
+                    errorMessage = null
+                    loadLiveStreamUrl(currentStreamUrl)
+                    return
+                }
                 stallTimerJob?.cancel()
                 attempts.failed(currentChannelIndex, currentEpisodeName, currentStreamUrl)
                 val status = generateSequence<Throwable>(error) { it.cause }
                     .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                     .firstOrNull()?.responseCode
+                val isUnreachableHost = generateSequence<Throwable>(error) { it.cause }.any {
+                    it is java.net.UnknownHostException || it is java.net.ConnectException
+                }
                 if (StreamPolicy.isMissing(status) || error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND) {
                     AppCacheManager.markStreamFailed(currentStreamUrl, isFatal = true)
-                } else if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                } else if (isUnreachableHost ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
                 ) {
                     AppCacheManager.markStreamFailed(currentStreamUrl)
@@ -2496,9 +2515,45 @@ private fun PlayerScreenContent(
     DisposableEffect(Unit) {
         com.duytv.app.MainActivity.playerVoiceManagerRef = java.lang.ref.WeakReference(voiceManager)
         voiceManager.warmUp()
+        val liveSwitchHandler: (com.duytv.app.AppScreen.Player) -> Boolean = handler@{ target ->
+            if (!isLive) return@handler false
+            val targetName = target.movieTitle.trim()
+            val matchedIdx = availableChannels.indexOfFirst { ch ->
+                ch.name.equals(targetName, ignoreCase = true) ||
+                    ch.allStreamUrls().any { it.equals(target.streamUrl, ignoreCase = true) }
+            }
+            if (matchedIdx >= 0) {
+                switchToChannel(matchedIdx)
+                return@handler true
+            }
+            streamAttempts.reset()
+            currentChannelIndex = -1
+            currentBackupIndex = 0
+            errorMessage = null
+            liveOffsetMs = 0L
+            currentTitle = targetName
+            currentPosterUrl = target.posterUrl
+            loadLiveStreamUrl(target.streamUrl)
+            channelOsdName = targetName
+            channelOsdSub = "TRỰC TIẾP HD"
+            channelOsdLogo = target.posterUrl
+            channelOsdVisible = true
+            channelOsdJob?.cancel()
+            channelOsdJob = scope.launch {
+                delay(3000)
+                channelOsdVisible = false
+            }
+            true
+        }
+        if (isLive) {
+            com.duytv.app.MainActivity.inPlaceLiveSwitchHandler = liveSwitchHandler
+        }
         onDispose {
             if (com.duytv.app.MainActivity.playerVoiceManagerRef?.get() === voiceManager) {
                 com.duytv.app.MainActivity.playerVoiceManagerRef = null
+            }
+            if (com.duytv.app.MainActivity.inPlaceLiveSwitchHandler === liveSwitchHandler) {
+                com.duytv.app.MainActivity.inPlaceLiveSwitchHandler = null
             }
             voiceManager.destroy()
             ttsAssistant.destroy()
@@ -5058,26 +5113,22 @@ private fun buildStreamMediaSource(
         userAgent = userAgent,
         headers = headers
     )
-    val extractorsFactory = DefaultExtractorsFactory()
-        .setTsExtractorFlags(
-            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-        )
-    val msFactory = DefaultMediaSourceFactory(dsFactory, extractorsFactory)
-        .setLoadErrorHandlingPolicy(com.duytv.app.util.HlsAdBlockEngine.FastFailLiveLoadErrorPolicy())
+    val loadErrorPolicy = com.duytv.app.util.HlsAdBlockEngine.FastFailLiveLoadErrorPolicy(isLive = isLive)
     val mediaItemB = MediaItem.Builder().setUri(url)
-    if (url.contains("/rtp/") || url.contains("video/mp2t") || url.contains("a3iptv.goitoi.co") || url.contains("r2h-token=") || url.substringBefore("?").endsWith(".ts")) {
+    val isRawTs = url.contains("/rtp/") || url.contains("video/mp2t") || url.contains("a3iptv.goitoi.co") || url.contains("r2h-token=") || url.substringBefore("?").endsWith(".ts")
+    val isHlsUrl = !isRawTs && (url.contains(".m3u8", ignoreCase = true) || url.contains("/hls/", ignoreCase = true))
+    if (isRawTs) {
         mediaItemB.setMimeType(MimeTypes.VIDEO_MP2T)
     } else if (url.substringBefore("?").endsWith(".flv")) {
         mediaItemB.setMimeType(MimeTypes.VIDEO_FLV)
-    } else if (url.contains(".m3u8") || url.contains("/hls/")) {
+    } else if (isHlsUrl) {
         mediaItemB.setMimeType(MimeTypes.APPLICATION_M3U8)
     }
     if (isLive) {
         mediaItemB.setLiveConfiguration(
             MediaItem.LiveConfiguration.Builder()
-                .setTargetOffsetMs(3000L)
-                .setMinOffsetMs(1500L)
+                .setTargetOffsetMs(2500L)
+                .setMinOffsetMs(1200L)
                 .setMaxOffsetMs(8000L)
                 .setMinPlaybackSpeed(0.97f)
                 .setMaxPlaybackSpeed(1.04f)
@@ -5098,7 +5149,22 @@ private fun buildStreamMediaSource(
             .build()
         mediaItemB.setSubtitleConfigurations(listOf(subConfig))
     }
-    return msFactory.createMediaSource(mediaItemB.build())
+    val builtItem = mediaItemB.build()
+    if (isLive && isHlsUrl && subtitleUrl.isNullOrBlank()) {
+        val allowChunkless = com.duytv.app.util.HlsAdBlockEngine.isChunklessAllowedForUrl(url)
+        return HlsMediaSource.Factory(dsFactory)
+            .setAllowChunklessPreparation(allowChunkless)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .createMediaSource(builtItem)
+    }
+    val extractorsFactory = DefaultExtractorsFactory()
+        .setTsExtractorFlags(
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        )
+    val msFactory = DefaultMediaSourceFactory(dsFactory, extractorsFactory)
+        .setLoadErrorHandlingPolicy(loadErrorPolicy)
+    return msFactory.createMediaSource(builtItem)
 }
 
 @OptIn(UnstableApi::class)

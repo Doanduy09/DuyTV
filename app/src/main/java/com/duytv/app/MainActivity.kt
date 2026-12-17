@@ -133,6 +133,9 @@ class MainActivity : ComponentActivity() {
         var playerVoiceManagerRef: java.lang.ref.WeakReference<com.duytv.app.util.VoiceAssistantManager>? = null
 
         @Volatile
+        var inPlaceLiveSwitchHandler: ((AppScreen.Player) -> Boolean)? = null
+
+        @Volatile
         var familyNotificationMessage: String? = null
         var familyNotificationTick by mutableIntStateOf(0)
 
@@ -308,7 +311,7 @@ class MainActivity : ComponentActivity() {
                 addFlags(
                     android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
                     android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                 )
                 putExtra("use_pending_screen", true)
                 if (!ttsPhrase.isNullOrBlank()) {
@@ -671,7 +674,13 @@ class MainActivity : ComponentActivity() {
                                         ttsPhrase = ttsPhrase
                                     )
                                 }
-                                currentScreen = target
+                                val switchedInPlace = currentScreenState is AppScreen.Player &&
+                                    target is AppScreen.Player &&
+                                    target.episodeName == "TRỰC TIẾP" &&
+                                    inPlaceLiveSwitchHandler?.invoke(target) == true
+                                if (!switchedInPlace) {
+                                    currentScreen = target
+                                }
                             },
                             onSystemHome = {
                                 currentScreen = AppScreen.Home
@@ -738,9 +747,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.duytv.app.util.HlsAdBlockEngine.preWarmPrimaryTvCdns()
+                    }
+                }
+
                 LaunchedEffect(pendingScreenFromIntent) {
                     pendingScreenFromIntent?.let { target ->
-                        currentScreen = target
+                        val switchedInPlace = currentScreen is AppScreen.Player &&
+                            target is AppScreen.Player &&
+                            target.episodeName == "TRỰC TIẾP" &&
+                            inPlaceLiveSwitchHandler?.invoke(target) == true
+                        if (!switchedInPlace) {
+                            currentScreen = target
+                        }
                         pendingScreenFromIntent = null
                     }
                 }
@@ -974,7 +995,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onNavigate = { targetScreen ->
-                                    currentScreen = targetScreen
+                                    val switchedInPlace = currentScreen is AppScreen.Player &&
+                                        targetScreen is AppScreen.Player &&
+                                        targetScreen.episodeName == "TRỰC TIẾP" &&
+                                        inPlaceLiveSwitchHandler?.invoke(targetScreen) == true
+                                    if (!switchedInPlace) {
+                                        currentScreen = targetScreen
+                                    }
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
