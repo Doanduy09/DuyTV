@@ -9,6 +9,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -299,6 +301,65 @@ object TvCompanionClient {
             port = port
         )
         reply?.let { parsePlaybackHandoffJson(it) }
+    }
+
+    /**
+     * Đồng bộ 2 chiều Lịch sử xem + Phim yêu thích + Kênh yêu thích nội bộ qua LAN (không cần tài khoản Cloud):
+     * 1. Kéo bản sao lưu từ TV (GET /api/backup) và hợp nhất không mất dữ liệu tại máy này.
+     * 2. Đẩy bản đã hợp nhất trở lại TV (POST /api/backup) để cả 2 thiết bị khớp 100%.
+     */
+    suspend fun syncBackupWithTv(
+        context: Context,
+        tvIp: String,
+        httpPort: Int = LanMediaServer.PORT
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cleanIp = tvIp.trim()
+        if (!LanMediaServer.isPrivateOrLoopbackIp(cleanIp)) {
+            return@withContext Result.failure(IllegalArgumentException("Chỉ cho phép đồng bộ trong mạng LAN nội bộ"))
+        }
+        try {
+            val client = SharedHttpClients.newClientBuilder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val backupUrl = "http://$cleanIp:$httpPort/api/backup"
+            var pulledCount = 0
+
+            val getReq = okhttp3.Request.Builder()
+                .url(backupUrl)
+                .header("User-Agent", "DuyTV-Sync/2.13.0")
+                .build()
+            client.newCall(getReq).execute().use { res ->
+                if (!res.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("TV phản hồi HTTP ${res.code}"))
+                }
+                val remoteJson = res.body?.string().orEmpty()
+                if (remoteJson.isNotBlank()) {
+                    pulledCount = com.duytv.app.data.AppCacheManager.importSyncBackupJson(context, remoteJson)
+                }
+            }
+
+            val mergedJson = com.duytv.app.data.AppCacheManager.exportSyncBackupJson(context)
+            val postBody = mergedJson.toRequestBody("application/json; charset=utf-8".toMediaType())
+            val postReq = okhttp3.Request.Builder()
+                .url(backupUrl)
+                .header("User-Agent", "DuyTV-Sync/2.13.0")
+                .post(postBody)
+                .build()
+            var pushedCount = 0
+            client.newCall(postReq).execute().use { res ->
+                if (res.isSuccessful) {
+                    val bodyStr = res.body?.string().orEmpty()
+                    pushedCount = try {
+                        JsonParser.parseString(bodyStr).asJsonObject.intVal("restored", 0)
+                    } catch (_: Exception) { 0 }
+                }
+            }
+            Result.success(maxOf(pulledCount, pushedCount))
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Result.failure(e)
+        }
     }
 
     private fun sendRawJsonLine(ip: String, port: Int, jsonLine: String, timeoutMs: Int): String? {

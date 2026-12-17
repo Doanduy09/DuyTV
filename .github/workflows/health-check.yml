@@ -20,12 +20,12 @@ jobs:
 
     steps:
       - name: Tải mã nguồn repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Cài đặt Node.js môi trường kiểm thử
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Quét, tự động tìm mirror mới và cách ly nguồn chết
         id: health_check
@@ -67,7 +67,7 @@ jobs:
 
       - name: Đồng bộ Issue cảnh báo dựa trên báo cáo sức khỏe nguồn phim
         if: always()
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const fs = require('fs');

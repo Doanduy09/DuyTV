@@ -19,15 +19,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Kiểm tra cú pháp & logic Scripts (JS Gate)
+        run: |
+          node --check scripts/auto_pilot_sources.js
+          node --check scripts/epg_sync.js
+          node --check scripts/health_check.js
+          node scripts/test_auto_pilot_logic.js
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
       - name: Chạy kiểm thử và biên dịch hai ứng dụng
-        run: bash gradlew :app:testDebugUnitTest :app:assembleDebug :launcher:assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+        run: bash gradlew :app:lintDebug :app:testDebugUnitTest :launcher:testDebugUnitTest :app:assembleDebug :launcher:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v7
         with:
           name: DuyTV-debug
           retention-days: 7

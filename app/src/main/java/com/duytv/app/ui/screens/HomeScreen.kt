@@ -4283,6 +4283,33 @@ private fun TvCompanionRemoteDialog(
                     }
                 }
 
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0F766E))
+                        .clickable {
+                            scope.launch {
+                                statusText = "🔄 Đang đồng bộ 2 chiều với ${target.name}..."
+                                val res = com.duytv.app.util.TvCompanionClient.syncBackupWithTv(context, target.ip)
+                                statusText = res.fold(
+                                    onSuccess = { cnt -> "✅ Đã đồng bộ 2 chiều Lịch sử & Kênh yêu thích với ${target.name} ($cnt mục)" },
+                                    onFailure = { err -> "⚠️ Không đồng bộ được: ${err.message ?: "Kiểm tra cùng Wi-Fi"}" }
+                                )
+                            }
+                        }
+                        .padding(vertical = 8.dp, horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "🔄 Đồng bộ 2 chiều Lịch sử xem & Kênh yêu thích (LAN)",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -56,9 +56,18 @@ fun TvChannelCard(
             .trim()
             .take(12)
     }
-    val currentShow = remember(channel.name, epgMinuteBucket) {
-        val title = EpgManager.getCurrentProgram(channel.name, epgMinuteBucket * 60_000L)
-        if (title == EpgManager.UNKNOWN) title else "Dự kiến: $title"
+    val programInfo = remember(channel.name, epgMinuteBucket) {
+        EpgManager.getCurrentProgramInfo(channel.name, epgMinuteBucket * 60_000L)
+    }
+    val currentShow = remember(programInfo) {
+        when {
+            programInfo == null -> EpgManager.UNKNOWN
+            programInfo.isRealtime -> programInfo.title
+            else -> "Dự kiến: ${programInfo.title}"
+        }
+    }
+    val liveProgress = remember(programInfo, epgMinuteBucket) {
+        programInfo?.progressFraction(epgMinuteBucket * 60_000L) ?: 0f
     }
 
     val bgBrush = if (isHighlighted) {
@@ -214,6 +223,24 @@ fun TvChannelCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (programInfo?.isRealtime == true && liveProgress > 0.01f) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color(0x33FFFFFF))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(liveProgress)
+                                .background(if (isHighlighted) Color(0xFF00E676) else Color(0xFFE50914))
+                        )
+                    }
+                }
             }
         }
     }

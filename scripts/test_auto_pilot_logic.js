@@ -56,10 +56,39 @@ assert.equal(
     'https://cdn.example/live/vtv1/chunk_001.ts'
 );
 
+const {
+    decodeXmlEntities,
+    parseXmltvTimeToEpochSec,
+    buildCompactEpgFromXml
+} = require('./epg_sync');
+
 // 5. All MASTER_CHANNELS have valid unique names & logo paths
 assert.ok(MASTER_CHANNELS.length >= 44, `Expected >= 44 channels, got ${MASTER_CHANNELS.length}`);
 const names = new Set(MASTER_CHANNELS.map(c => c.name));
 assert.equal(names.size, MASTER_CHANNELS.length, 'Duplicate channel names in MASTER_CHANNELS');
 
-console.log(`✅ ALL AUTO-PILOT LOGIC TESTS PASSED (${MASTER_CHANNELS.length} master channels verified)`);
+// 6. Real-Time Vietnam EPG XMLTV parsing (timezone offsets + HTML entity decode + window filter)
+assert.equal(decodeXmlEntities('Phim &amp; Ca nhạc &quot;Đêm&quot; &#39;VN&#39;'), 'Phim & Ca nhạc "Đêm" \'VN\'');
+const secMinus6 = parseXmltvTimeToEpochSec('20261217060000 -0600');
+const secPlus7 = parseXmltvTimeToEpochSec('20261217190000 +0700');
+assert.equal(secMinus6, secPlus7, 'XMLTV -0600 06:00 and +0700 19:00 must map to exact same UTC epoch second');
+
+const mockXml = `
+<tv>
+  <channel id="VTV1.HD.vn"><display-name>VTV1 HD</display-name></channel>
+  <channel id="Vinh.Long.1.HD.vn"><display-name>Vĩnh Long 1 HD</display-name></channel>
+  <programme start="20261217190000 +0700" stop="20261217195000 +0700" channel="VTV1.HD.vn">
+    <title lang="vi">Thời sự 19h &amp; Tiêu điểm</title>
+  </programme>
+  <programme start="20261217200000 +0700" stop="20261217210000 +0700" channel="Vinh.Long.1.HD.vn">
+    <title lang="vi">Phim truyện Miền Tây</title>
+  </programme>
+</tv>`;
+const epgBuilt = buildCompactEpgFromXml(mockXml, new Set(['vtv1', 'thvl1']), normalizeChannelKey, secPlus7);
+assert.equal(epgBuilt.channel_count, 2);
+assert.equal(epgBuilt.programme_count, 2);
+assert.equal(epgBuilt.channels.vtv1[0][2], 'Thời sự 19h & Tiêu điểm');
+assert.equal(epgBuilt.channels.thvl1[0][2], 'Phim truyện Miền Tây');
+
+console.log(`✅ ALL AUTO-PILOT & EPG LOGIC TESTS PASSED (${MASTER_CHANNELS.length} master channels verified)`);
 // [/VERIFIED-GOLDEN]

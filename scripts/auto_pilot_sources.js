@@ -19,6 +19,8 @@ console.log('Hệ Thống Tự Hành: Tự Tìm Nguồn Phim + Tự Loại Bỏ 
 console.log('+ Tự Kiểm Định Kênh Truyền Hình + Tự Chuẩn Bị Tái Build APK');
 console.log('================================================================\n');
 
+const { syncVietnamEpg } = require('./epg_sync');
+
 // 1. HTTP stream probe với cơ chế Follow Redirect (301, 302, 307, 308)
 function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
     return new Promise((resolve) => {
@@ -1498,6 +1500,22 @@ async function runAutoPilot() {
         }
     } else {
         console.log(`⚠️ BẢO VỆ CHỐNG XÓA TRẮNG: Số kênh sống (${validatedChannels.length}) < 12 ➔ Giữ nguyên playlist M3U cũ!`);
+    }
+
+    // PHẦN 2b: ĐỒNG BỘ LỊCH PHÁT SÓNG EPG VIỆT NAM THỜI GIAN THỰC (config/epg_vn.json ~25KB)
+    console.log('\n--- BƯỚC 2b: ĐỒNG BỘ LỊCH PHÁT SÓNG EPG VIỆT NAM THỜI GIAN THỰC ---');
+    try {
+        const epgRes = await syncVietnamEpg({
+            rootDir,
+            masterChannels: MASTER_CHANNELS,
+            normalizeChannelKey
+        });
+        if (epgRes.updated) {
+            hasTvChanges = true;
+            actionLogs.push(`Đồng bộ EPG thời gian thực (${epgRes.channelCount} kênh · ${epgRes.programmeCount} chương trình, ${epgRes.sizeKb} KB)`);
+        }
+    } catch (e) {
+        console.log('⚠️ Bỏ qua lỗi EPG sync:', e.message);
     }
 
     // ==============================================================
