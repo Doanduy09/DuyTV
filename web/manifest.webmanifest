@@ -1,0 +1,10 @@
+{
+  "name": "DuyTV Everywhere",
+  "short_name": "DuyTV",
+  "description": "Truyền hình 4K, Bóng đá & Phim đa hệ điều hành (Web, iOS, iPadOS, macOS, Windows, Samsung Tizen, LG webOS)",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0A0D14",
+  "theme_color": "#0A0D14"
+}

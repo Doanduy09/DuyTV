@@ -788,7 +788,7 @@ private fun PlayerScreenContent(
                 Lifecycle.Event.ON_PAUSE -> {
                     val isInPip = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
                         (context as? Activity)?.isInPictureInPictureMode == true
-                    if (isInPip) {
+                    if (isInPip || isScreenOffAudioMode) {
                         showControls = false
                     } else {
                         wasPlayingBeforeStop = exoPlayer.isPlaying || exoPlayer.playWhenReady
@@ -806,7 +806,17 @@ private fun PlayerScreenContent(
                             context, slug, currentTitle, currentEpisodeName, currentStreamUrl, currentPosterUrl, pos, dur, forceSave = true
                         )
                     }
-                    if (!isInPip) {
+                    com.duytv.app.util.WatchNextManager.publishContinueWatching(
+                        context = context,
+                        slug = slug,
+                        title = currentTitle,
+                        episodeName = currentEpisodeName,
+                        posterUrl = currentPosterUrl,
+                        positionMs = pos,
+                        durationMs = dur,
+                        isLive = isLive
+                    )
+                    if (!isInPip && !isScreenOffAudioMode) {
                         exoPlayer.stop()
                         exoPlayer.playWhenReady = false
                     }
@@ -818,6 +828,40 @@ private fun PlayerScreenContent(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    // Kết nối duy nhất 1 ExoPlayer vào Media3 MediaSessionService (Bluetooth, Lockscreen, DeX, PiP, Android Auto)
+    DisposableEffect(exoPlayer) {
+        com.duytv.app.service.DuyMediaSessionBridge.attachPlayer(context, exoPlayer)
+        onDispose {
+            com.duytv.app.service.DuyMediaSessionBridge.setAudioOnlyBackground(context, false)
+            com.duytv.app.service.DuyMediaSessionBridge.detachPlayer(exoPlayer)
+        }
+    }
+
+    LaunchedEffect(isScreenOffAudioMode, exoPlayer) {
+        com.duytv.app.service.DuyMediaSessionBridge.setAudioOnlyBackground(context, isScreenOffAudioMode)
+    }
+
+    // Nhận diện chế độ Gập nửa bản lề (Foldable Tabletop / Flex Mode) qua Jetpack WindowManager
+    LaunchedEffect(activityRef) {
+        val act = activityRef ?: return@LaunchedEffect
+        try {
+            androidx.window.layout.WindowInfoTracker.getOrCreate(act)
+                .windowLayoutInfo(act)
+                .collect { layoutInfo ->
+                    val fold = layoutInfo.displayFeatures
+                        .filterIsInstance<androidx.window.layout.FoldingFeature>()
+                        .firstOrNull()
+                    if (fold != null &&
+                        fold.state == androidx.window.layout.FoldingFeature.State.HALF_OPENED &&
+                        fold.orientation == androidx.window.layout.FoldingFeature.Orientation.HORIZONTAL
+                    ) {
+                        showControls = true
+                        showTransientBadge("📱 FLEX MODE: ĐÃ TỐI ƯU BỐ CỤC MÀN HÌNH GẬP", 2400L)
+                    }
+                }
+        } catch (_: Exception) {}
     }
 
     // Tự động khôi phục phát lại khi Wi-Fi / Mesh chuyển vùng hoặc có mạng trở lại sau khi mất kết nối
@@ -2605,6 +2649,22 @@ private fun PlayerScreenContent(
                     showControls = true
                 }
                 return@listener true
+            }
+
+            // Phím tắt Desktop / Samsung DeX / Chromebook (Space = Play/Pause, M = Mute, PageUp/PageDown = Đổi kênh)
+            if (action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_SPACE -> {
+                        togglePlayPause()
+                        return@listener true
+                    }
+                    KeyEvent.KEYCODE_M -> {
+                        val nextVol = if (exoPlayer.volume > 0f) 0f else 1f
+                        exoPlayer.volume = nextVol
+                        showTransientBadge(if (nextVol == 0f) "🔇 ĐÃ TẮT TIẾNG" else "🔊 ĐÃ BẬT TIẾNG", 1800L)
+                        return@listener true
+                    }
+                }
             }
 
             // 🎙️ Phím Micro trên Remote TV (KEYWORDS_VOICE_ASSIST, KEYCODE_ASSIST hoặc KEYCODE_SEARCH):
@@ -4777,6 +4837,50 @@ private fun PlayerQuickActionSheet(
                             )
                         }
 
+                        val sheetCtx = LocalContext.current
+                        val audioRoute = remember(sheetCtx) { com.duytv.app.util.PlaybackProEngine.detectAudioOutputRoute(sheetCtx) }
+                        var audioDelayMs by remember(sheetCtx, audioRoute) {
+                            mutableIntStateOf(com.duytv.app.util.PlaybackProEngine.getAudioDelayMs(sheetCtx, audioRoute))
+                        }
+                        var passthroughOn by remember(sheetCtx) {
+                            mutableStateOf(com.duytv.app.util.PlaybackProEngine.isAudioPassthroughEnabled(sheetCtx))
+                        }
+                        SettingSectionHeader("🎛️ ĐỒNG BỘ TIẾNG LIP-SYNC (${audioRoute.label}: ${if (audioDelayMs >= 0) "+$audioDelayMs" else "$audioDelayMs"}ms)")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(-150 to "-150ms", -50 to "-50ms", 0 to "0ms", 50 to "+50ms", 150 to "+150ms").forEach { (ms, lbl) ->
+                                SettingChoicePill(
+                                    title = lbl,
+                                    isSelected = (audioDelayMs == ms),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        audioDelayMs = com.duytv.app.util.PlaybackProEngine.setAudioDelayMs(sheetCtx, ms, audioRoute)
+                                    }
+                                )
+                            }
+                        }
+
+                        SettingSectionHeader("🔊 AUDIO PASSTHROUGH (AC3 / DTS / ATMOS SOUNDBAR)")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SettingChoicePill(
+                                title = "PCM CHUẨN",
+                                isSelected = !passthroughOn,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    passthroughOn = false
+                                    com.duytv.app.util.PlaybackProEngine.setAudioPassthroughEnabled(sheetCtx, false)
+                                }
+                            )
+                            SettingChoicePill(
+                                title = "🔊 PASSTHROUGH (SOUNDBAR)",
+                                isSelected = passthroughOn,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    passthroughOn = true
+                                    com.duytv.app.util.PlaybackProEngine.setAudioPassthroughEnabled(sheetCtx, true)
+                                }
+                            )
+                        }
+
                         SettingSectionHeader("⏲️ HẸN GIỜ TỰ TẮT GIẢM DẦN ÂM LƯỢNG (FADE-OUT)")
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             listOf(0 to "TẮT", 15 to "15P", 30 to "30P", 60 to "60P", 90 to "90P").forEach { (min, label) ->
@@ -5116,11 +5220,14 @@ private fun buildStreamMediaSource(
     val loadErrorPolicy = com.duytv.app.util.HlsAdBlockEngine.FastFailLiveLoadErrorPolicy(isLive = isLive)
     val mediaItemB = MediaItem.Builder().setUri(url)
     val isRawTs = url.contains("/rtp/") || url.contains("video/mp2t") || url.contains("a3iptv.goitoi.co") || url.contains("r2h-token=") || url.substringBefore("?").endsWith(".ts")
-    val isHlsUrl = !isRawTs && (url.contains(".m3u8", ignoreCase = true) || url.contains("/hls/", ignoreCase = true))
+    val isDashUrl = !isRawTs && (url.substringBefore("?").endsWith(".mpd", ignoreCase = true) || url.contains("/dash/", ignoreCase = true))
+    val isHlsUrl = !isRawTs && !isDashUrl && (url.contains(".m3u8", ignoreCase = true) || url.contains("/hls/", ignoreCase = true))
     if (isRawTs) {
         mediaItemB.setMimeType(MimeTypes.VIDEO_MP2T)
     } else if (url.substringBefore("?").endsWith(".flv")) {
         mediaItemB.setMimeType(MimeTypes.VIDEO_FLV)
+    } else if (isDashUrl) {
+        mediaItemB.setMimeType(MimeTypes.APPLICATION_MPD)
     } else if (isHlsUrl) {
         mediaItemB.setMimeType(MimeTypes.APPLICATION_M3U8)
     }
@@ -5150,6 +5257,11 @@ private fun buildStreamMediaSource(
         mediaItemB.setSubtitleConfigurations(listOf(subConfig))
     }
     val builtItem = mediaItemB.build()
+    if (isDashUrl && subtitleUrl.isNullOrBlank()) {
+        return androidx.media3.exoplayer.dash.DashMediaSource.Factory(dsFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .createMediaSource(builtItem)
+    }
     if (isLive && isHlsUrl && subtitleUrl.isNullOrBlank()) {
         val allowChunkless = com.duytv.app.util.HlsAdBlockEngine.isChunklessAllowedForUrl(url)
         return HlsMediaSource.Factory(dsFactory)

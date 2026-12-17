@@ -14,8 +14,8 @@ android {
         applicationId = "com.duytv.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 140
-        versionName = "2.14.0"
+        versionCode = 141
+        versionName = "2.15.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -109,12 +109,18 @@ dependencies {
     implementation("androidx.tv:tv-foundation:1.0.0-alpha11")
     implementation("androidx.tv:tv-material:1.0.0")
 
-    // Media3 ExoPlayer for HLS .m3u8 streaming (1.5.1 LTS: off-main-thread ANR reduction & stability)
+    // Media3 ExoPlayer for HLS .m3u8 + MPEG-DASH .mpd + MediaSession (1.5.1 LTS: 16KB page-size safe)
     val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
+    implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
+
+    // Foldable Hinge / Tabletop Flex Mode & Android TV Watch Next Channels
+    implementation("androidx.window:window:1.3.0")
+    implementation("androidx.tvprovider:tvprovider:1.0.0")
 
     // Jetpack Baseline Profiles (AOT pre-compilation for ~25-30% faster cold start on 2GB RAM TVs)
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
