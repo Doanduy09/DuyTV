@@ -292,4 +292,55 @@ class SystemHardeningTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun `FastFailLiveLoadErrorPolicy fast-fails live dead hosts and preserves VOD retries`() {
+        val livePolicy = HlsAdBlockEngine.FastFailLiveLoadErrorPolicy(isLive = true)
+        val vodPolicy = HlsAdBlockEngine.FastFailLiveLoadErrorPolicy(isLive = false)
+
+        assertEquals(
+            androidx.media3.common.C.TIME_UNSET,
+            livePolicy.fastFailDelayOverride(
+                androidx.media3.common.C.DATA_TYPE_MANIFEST,
+                null,
+                java.net.UnknownHostException("dead.example.invalid")
+            )
+        )
+        assertEquals(
+            androidx.media3.common.C.TIME_UNSET,
+            livePolicy.fastFailDelayOverride(
+                androidx.media3.common.C.DATA_TYPE_MANIFEST,
+                null,
+                java.net.ConnectException("Connection refused")
+            )
+        )
+        org.junit.Assert.assertNull(
+            livePolicy.fastFailDelayOverride(
+                androidx.media3.common.C.DATA_TYPE_MEDIA,
+                503,
+                null
+            )
+        )
+        org.junit.Assert.assertNull(
+            vodPolicy.fastFailDelayOverride(
+                androidx.media3.common.C.DATA_TYPE_MANIFEST,
+                null,
+                java.net.SocketTimeoutException("transient vod timeout")
+            )
+        )
+    }
+
+    @Test
+    fun `MovieRepository verified channels purge dead dethich VTV and dead Hue TRT URLs`() {
+        val channels = com.duytv.app.data.MovieRepository.getVerifiedOfficialChannels()
+        val allUrls = channels.flatMap { it.allStreamUrls() }
+        assertFalse(allUrls.any { it.contains("live.huetv.com.vn", ignoreCase = true) })
+        assertFalse(allUrls.any { it.contains("dethich.pw/vtv", ignoreCase = true) })
+        val thvl1 = channels.firstOrNull { it.id == "thvl1_hd" }
+        assertNotNull(thvl1)
+        assertTrue(
+            "THVL1 primary stream should use fast vtvdigital.vn CDN",
+            thvl1!!.streamUrl.contains("vtvdigital.vn")
+        )
+    }
 }

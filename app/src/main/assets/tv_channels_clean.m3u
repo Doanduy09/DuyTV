@@ -193,9 +193,6 @@ https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3
 https://live.mediatech.vn/live/285acd5e43b501e4c21b0af4e55810625c8/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="huế_trt" tvg-name="Huế TRT" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hue.png" group-title="Đài Tỉnh Thành",Huế TRT
-http://live.huetv.com.vn/TRT-Online/playlist.m3u8
-
-#EXTINF:-1 tvg-id="huế_trt_bk" tvg-name="Huế TRT (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hue.png" group-title="Đài Tỉnh Thành",Huế TRT (Dự Phòng)
 http://trtlive.f77de468.cdnviet.com/TRT-Online/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="an_giang_tv" tvg-name="An Giang TV" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/angiang.png" group-title="Đài Tỉnh Thành",An Giang TV

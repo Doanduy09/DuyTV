@@ -194,14 +194,14 @@ object HardwareOptimizer {
         val allocator = DefaultAllocator(true, segmentSize)
 
         return if (isLive) {
-            // Mở hình tức thì trong 800ms nhưng giữ đệm 6-20s chống xoay vòng giờ cao điểm Wi-Fi VN,
+            // Mở hình tức thì trong 400ms (giảm 50% độ trễ vào kênh) nhưng giữ đệm 6-20s + rebuffer 1500ms chống xoay vòng Wi-Fi VN,
             // đồng thời tôn trọng tuyệt đối targetBufferBytes chống OOM trên TV 1.5GB RAM.
             DefaultLoadControl.Builder()
                 .setAllocator(allocator)
                 .setBufferDurationsMs(
                     /* minBufferMs = */ if (profile.isLowRamDevice) 6_000 else 8_000,
                     /* maxBufferMs = */ if (profile.isLowRamDevice) 16_000 else 20_000,
-                    /* bufferForPlaybackMs = */ 800,
+                    /* bufferForPlaybackMs = */ 400,
                     /* bufferForPlaybackAfterRebufferMs = */ 1_500
                 )
                 .setBackBuffer(0, false)
