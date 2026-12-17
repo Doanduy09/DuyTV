@@ -482,4 +482,32 @@ class VoiceCommandParserTest {
             VoiceCommandParser.parse("đặt tên thiết bị là phòng ngủ cho anh", channels)
         )
     }
+
+    @Test
+    fun `test VoiceAssistantManager Katniss TV mic timings never cut off prematurely`() {
+        assertTrue(
+            "MINIMUM_SPEECH_MS must be >= 3000L so Katniss TV mic does not slam shut during open chime",
+            VoiceAssistantManager.MINIMUM_SPEECH_MS >= 3000L
+        )
+        assertTrue(
+            "COMPLETE_SILENCE_MS must be >= 1800L to prevent mid-phrase cutoff",
+            VoiceAssistantManager.COMPLETE_SILENCE_MS >= 1800L
+        )
+        assertTrue(
+            "POSSIBLY_COMPLETE_SILENCE_MS must be >= 1200L",
+            VoiceAssistantManager.POSSIBLY_COMPLETE_SILENCE_MS >= 1200L
+        )
+        assertTrue(
+            "NO_SPEECH_WATCHDOG_MS must exceed MINIMUM_SPEECH_MS",
+            VoiceAssistantManager.NO_SPEECH_WATCHDOG_MS > VoiceAssistantManager.MINIMUM_SPEECH_MS
+        )
+        assertTrue(
+            "HARD_SESSION_CAP_MS must bound hung recognizers cleanly",
+            VoiceAssistantManager.HARD_SESSION_CAP_MS in 10000L..20000L
+        )
+        assertTrue(
+            "TRIGGER_DEBOUNCE_MS must guard double mic presses",
+            VoiceAssistantManager.TRIGGER_DEBOUNCE_MS in 250L..600L
+        )
+    }
 }

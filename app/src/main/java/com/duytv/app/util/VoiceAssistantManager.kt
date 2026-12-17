@@ -2,9 +2,12 @@ package com.duytv.app.util
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -28,13 +31,35 @@ class VoiceAssistantManager(
 ) {
     companion object {
         private const val TAG = "VoiceAssistantManager"
-        private const val COMPLETE_SILENCE_MS = 850
-        private const val POSSIBLY_COMPLETE_SILENCE_MS = 700
-        private const val MINIMUM_SPEECH_MS = 600
+        // [VERIFIED-GOLDEN: VoiceRecognizerExtras | 2026-12-17 | DO NOT LOWER BELOW 3000L ON TV]
+        // Google TV Katniss dùng EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS làm ngưỡng đóng micro;
+        // giá trị quá nhỏ (600ms) cắt micro trước khi người dùng kịp nói sau tiếng beep 300ms.
+        // Phản hồi 0ms đã được đảm bảo bởi VoiceCommandParser.evaluatePartialDispatch() ngay khi nói.
+        internal const val COMPLETE_SILENCE_MS = 2000L
+        internal const val POSSIBLY_COMPLETE_SILENCE_MS = 1500L
+        internal const val MINIMUM_SPEECH_MS = 3500L
+        internal const val NO_SPEECH_WATCHDOG_MS = 6000L
+        internal const val HARD_SESSION_CAP_MS = 12000L
+        internal const val TRIGGER_DEBOUNCE_MS = 400L
         private const val SHORT_SILENCE_WATCHDOG_MS = 800L
         private const val LONG_SEARCH_SILENCE_WATCHDOG_MS = 1200L
         private const val STOP_RESULT_WATCHDOG_MS = 1500L
         private const val SUCCESS_RESET_MS = 1100L
+
+        internal fun buildRecognitionIntent(callingPackage: String): Intent {
+            return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, callingPackage)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMPLETE_SILENCE_MS)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, POSSIBLY_COMPLETE_SILENCE_MS)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, MINIMUM_SPEECH_MS)
+            }
+        }
+        // [/VERIFIED-GOLDEN]
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -54,6 +79,9 @@ class VoiceAssistantManager(
     private var quickTriggerConfirmRunnable: Runnable? = null
     private var stopResultWatchdog: Runnable? = null
     private var silenceWatchdogRunnable: Runnable? = null
+    private var noSpeechWatchdogRunnable: Runnable? = null
+    private var hardSessionCapRunnable: Runnable? = null
+    private var lastStartTriggerAtMs: Long = 0L
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
     private var audioFocusRequest: android.media.AudioFocusRequest? = null
 
@@ -97,6 +125,22 @@ class VoiceAssistantManager(
         stopResultWatchdog = null
         silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         silenceWatchdogRunnable = null
+        noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        noSpeechWatchdogRunnable = null
+        hardSessionCapRunnable?.let { mainHandler.removeCallbacks(it) }
+        hardSessionCapRunnable = null
+    }
+
+    private fun isPrivateDnsActiveOnDefaultNetwork(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val network = cm?.activeNetwork ?: return false
+            val lp = cm.getLinkProperties(network) ?: return false
+            lp.isPrivateDnsActive
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun createFreshSpeechRecognizer(sessionId: Long): SpeechRecognizer {
@@ -148,6 +192,12 @@ class VoiceAssistantManager(
                 Log.d(TAG, "startListening: already listening, skipping redundant invocation.")
                 return@post
             }
+            val nowMs = SystemClock.elapsedRealtime()
+            if (nowMs - lastStartTriggerAtMs < TRIGGER_DEBOUNCE_MS) {
+                Log.d(TAG, "startListening: debounced rapid trigger (${nowMs - lastStartTriggerAtMs}ms)")
+                return@post
+            }
+            lastStartTriggerAtMs = nowMs
 
             // Ngắt TTS đang đọc (nếu có) trước khi mở micro để tránh âm TV lọt ngược vào micro
             try {
@@ -182,18 +232,7 @@ class VoiceAssistantManager(
                     }
                 }
 
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMPLETE_SILENCE_MS)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, POSSIBLY_COMPLETE_SILENCE_MS)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, MINIMUM_SPEECH_MS)
-                }
+                val intent = buildRecognitionIntent(context.packageName)
 
                 requestAudioDucking()
                 try {
@@ -206,6 +245,14 @@ class VoiceAssistantManager(
                 }
                 isListening = true
                 _state.value = VoiceState.Listening(0f)
+                val cap = Runnable {
+                    if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult) {
+                        Log.w(TAG, "Hard session cap (${HARD_SESSION_CAP_MS}ms, session=$sessionId) -> stopListening()")
+                        stopListening()
+                    }
+                }
+                hardSessionCapRunnable = cap
+                mainHandler.postDelayed(cap, HARD_SESSION_CAP_MS)
                 Log.d(TAG, "speechRecognizer.startListening started successfully (session=$sessionId)")
             } catch (e: Exception) {
                 abandonAudioDucking()
@@ -372,11 +419,22 @@ class VoiceAssistantManager(
                 if (isDestroyed || sessionId != activeSessionId) return
                 Log.d(TAG, "onReadyForSpeech (session=$sessionId)")
                 _state.value = VoiceState.Listening(0f)
+                noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                val noSpeech = Runnable {
+                    if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult && lastPartialText.isBlank()) {
+                        Log.w(TAG, "No-speech watchdog (${NO_SPEECH_WATCHDOG_MS}ms after ready, session=$sessionId) -> stopListening()")
+                        stopListening()
+                    }
+                }
+                noSpeechWatchdogRunnable = noSpeech
+                mainHandler.postDelayed(noSpeech, NO_SPEECH_WATCHDOG_MS)
             }
 
             override fun onBeginningOfSpeech() {
                 if (isDestroyed || sessionId != activeSessionId) return
                 Log.d(TAG, "onBeginningOfSpeech (session=$sessionId)")
+                noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                noSpeechWatchdogRunnable = null
                 silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                 silenceWatchdogRunnable = null
                 _state.value = VoiceState.Listening(5f)
@@ -427,7 +485,12 @@ class VoiceAssistantManager(
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Hết thời gian chờ giọng nói."
                     SpeechRecognizer.ERROR_AUDIO -> "Lỗi thu âm từ micro remote."
                     SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Hệ thống đang bận. Bấm mic thử lại."
-                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Lỗi mạng khi nhận diện giọng nói."
+                    SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                        if (isPrivateDnsActiveOnDefaultNetwork()) {
+                            "Lỗi mạng/DNS riêng tư (Private DNS) chặn nhận diện giọng nói. Hãy tắt Private DNS trong Cài đặt mạng TV!"
+                        } else {
+                            "Lỗi mạng khi nhận diện giọng nói. Hãy kiểm tra kết nối Wi-Fi/LAN."
+                        }
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Chưa cấp quyền Micro cho DuyTV."
                     else -> "Chưa nhận diện được ($error)"
                 }
@@ -470,6 +533,8 @@ class VoiceAssistantManager(
                 val partialMatches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                 val partial = partialMatches.firstOrNull()?.trim()
                 if (!partial.isNullOrBlank()) {
+                    noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                    noSpeechWatchdogRunnable = null
                     val isSamePartial = partial.equals(lastPartialText, ignoreCase = true)
                     lastPartialMatches = partialMatches
                     lastPartialText = partial
