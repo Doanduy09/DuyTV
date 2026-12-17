@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0A0D14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="DuyTV" />
+  <title>DuyTV Everywhere — Đa Hệ Điều Hành (Web · iOS · macOS · Windows · Tizen · webOS)</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-duy">DUY</span><span class="logo-tv">TV</span>
+      <span class="badge-os" id="osBadge">EVERYWHERE</span>
+    </div>
+    <div class="controls">
+      <input id="searchInput" class="search-box" type="search" placeholder="Tìm kênh (VTV1, SCTV9, THVL1...)..." />
+      <button id="btnEpg" class="pill-btn" tabindex="0">📅 EPG 2D</button>
+      <button id="btnMultiview" class="pill-btn" tabindex="0">📺 Multiview: 1</button>
+      <button id="btnLanBridge" class="pill-btn" tabindex="0">📡 LAN TV Bridge</button>
+      <button id="btnCustomSource" class="pill-btn" tabindex="0">➕ Nguồn M3U / Xtream</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="stage-wrap">
+      <div id="videoGrid" class="video-grid grid-1"></div>
+      <div class="now-bar">
+        <div>
+          <strong id="nowTitle">Chọn kênh để phát trực tiếp</strong>
+          <div id="nowEpg" class="sub-text">Tự đồng bộ nguồn sạch từ GitHub Auto-Pilot DuyTV</div>
+        </div>
+        <div class="now-actions">
+          <button id="btnPrevCh" class="mini-btn" tabindex="0">⏮ Kênh Trước</button>
+          <button id="btnNextCh" class="mini-btn" tabindex="0">⏭ Kênh Sau</button>
+          <button id="btnBackup" class="mini-btn" tabindex="0">🔄 Đổi Link Dự Phòng</button>
+          <button id="btnFullscreen" class="mini-btn" tabindex="0">⛶ Toàn Màn Hình</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div id="groupBar" class="group-bar"></div>
+      <div id="channelList" class="channel-list" role="listbox" aria-label="Danh sách kênh truyền hình"></div>
+    </aside>
+  </main>
+
+  <!-- Modal EPG 2D / LAN Bridge / Custom Source -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modalTitle">Thông tin</h2>
+        <button id="btnCloseModal" class="mini-btn" tabindex="0">✕ Đóng</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

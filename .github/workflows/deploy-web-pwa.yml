@@ -1,0 +1,48 @@
+name: "Triển Khai DuyTV Everywhere Web/PWA (iOS · macOS · Windows · Tizen · webOS)"
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "web/**"
+      - ".github/workflows/deploy-web-pwa.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "duytv-pages"
+  cancel-in-progress: false
+
+jobs:
+  validate-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@v7
+
+      - name: Kiểm tra cú pháp JS & JSON của DuyTV Web/PWA (Gate 5)
+        run: |
+          node --check web/app.js
+          node --check web/sw.js
+          node -e "JSON.parse(require('fs').readFileSync('web/manifest.webmanifest','utf8')); JSON.parse(require('fs').readFileSync('web/wrappers/webos/appinfo.json','utf8')); console.log('WEB_PWA_SYNTAX_OK');"
+
+      - name: Thiết lập GitHub Pages
+        uses: actions/configure-pages@v5
+        continue-on-error: true
+
+      - name: Đóng gói thư mục web/
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "web"
+
+      - name: Xuất bản DuyTV Everywhere Web/PWA
+        id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true

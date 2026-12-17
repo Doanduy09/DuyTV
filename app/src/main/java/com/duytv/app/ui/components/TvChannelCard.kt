@@ -106,22 +106,6 @@ fun TvChannelCard(
             )
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        if (totalSources > 1) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .background(Color(0x99000000), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "$totalSources link",
-                    color = Color(0xFF00E676),
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
@@ -242,6 +226,25 @@ fun TvChannelCard(
                         )
                     }
                 }
+            }
+        }
+
+        if (totalSources > 1) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .zIndex(2f)
+                    .background(Color(0xCC0D111A), RoundedCornerShape(6.dp))
+                    .border(0.75.dp, Color(0x5500E676), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+            ) {
+                Text(
+                    text = "$totalSources link",
+                    color = Color(0xFF00E676),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
         }
     }

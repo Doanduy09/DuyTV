@@ -213,6 +213,50 @@ class VoiceAssistantManager(
             hasDispatchedResult = false
 
             if (!isAvailable()) {
+                if (DirectMicVoiceFallback.canUseDirectMicFallback(context)) {
+                    isListening = true
+                    _state.value = VoiceState.Listening(0f)
+                    requestAudioDucking()
+                    DirectMicVoiceFallback.recordAndTranscribeAsync(
+                        context = context,
+                        onRmsDb = { db ->
+                            mainHandler.post {
+                                if (!isDestroyed && sessionId == activeSessionId && isListening) {
+                                    _state.value = VoiceState.Listening(db)
+                                }
+                            }
+                        },
+                        onProcessing = {
+                            mainHandler.post {
+                                if (!isDestroyed && sessionId == activeSessionId) {
+                                    isListening = false
+                                    _state.value = VoiceState.Processing("Đang dịch giọng nói không GMS...")
+                                }
+                            }
+                        },
+                        onTranscript = { text ->
+                            mainHandler.post {
+                                if (!isDestroyed && sessionId == activeSessionId && !hasDispatchedResult) {
+                                    hasDispatchedResult = true
+                                    isListening = false
+                                    abandonAudioDucking()
+                                    this@VoiceAssistantManager.onResult(text, listOf(text))
+                                }
+                            }
+                        },
+                        onError = { msg ->
+                            mainHandler.post {
+                                if (!isDestroyed && sessionId == activeSessionId) {
+                                    isListening = false
+                                    abandonAudioDucking()
+                                    _state.value = VoiceState.Error(msg)
+                                    scheduleReset(2800)
+                                }
+                            }
+                        }
+                    )
+                    return@post
+                }
                 _state.value = VoiceState.Error("Hệ thống nhận diện giọng nói chưa sẵn sàng trên thiết bị")
                 scheduleReset(2500)
                 return@post
@@ -313,6 +357,7 @@ class VoiceAssistantManager(
             lastPartialMatches = emptyList()
             lastPartialText = ""
             try {
+                DirectMicVoiceFallback.cancelActiveRecording()
                 speechRecognizer?.cancel()
             } catch (_: Exception) {}
             _state.value = VoiceState.Idle
@@ -331,6 +376,7 @@ class VoiceAssistantManager(
             isListening = false
             lastStartTriggerAtMs = 0L
             try {
+                DirectMicVoiceFallback.cancelActiveRecording()
                 speechRecognizer?.cancel()
             } catch (_: Exception) {}
             startListening()

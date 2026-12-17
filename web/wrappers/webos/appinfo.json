@@ -1,0 +1,10 @@
+{
+  "id": "com.duytv.webos",
+  "version": "2.15.0",
+  "vendor": "DuyTV",
+  "type": "web",
+  "main": "index.html",
+  "title": "DuyTV Everywhere",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true
+}

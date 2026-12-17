@@ -23,6 +23,25 @@ enum class SocFamily(val displayName: String) {
     GENERIC_ARM("Universal ARM64 Multi-Core SoC")
 }
 
+/**
+ * Ma trận tinh chỉnh phần cứng chuyên sâu cho 11 dòng SoC & đa hãng OEM:
+ * - Trì hoãn AFR an toàn (400ms trên Tegra/MediaTek) tránh mất tiếng Atmos/DTS passthrough.
+ * - Khóa cứng Multiview & Timeshift trên TV RAM thấp / SoC giới hạn 1 hardware decoder.
+ * - Tự động nhận diện cần hạ Dolby Vision Profile 7/8 -> HDR10 để chống lỗi ám tím/xanh.
+ * - Nhận diện thiết bị không GMS (HarmonyOS / FireOS / China ROM) để kích hoạt Direct-Mic Voice.
+ */
+data class SocQuirkProfile(
+    val socFamily: SocFamily,
+    val preferSurfaceViewForAiUpscaling: Boolean,
+    val afrSwitchDelayMs: Long,
+    val allowTunneledPlaybackOptIn: Boolean,
+    val maxConcurrentHardwareDecoders: Int,
+    val requiresDolbyVisionHdr10Fallback: Boolean,
+    val supportsTimeshiftBuffer: Boolean,
+    val flushRequiresDecoderRecreate: Boolean,
+    val isNoGmsLikely: Boolean
+)
+
 data class HardwareProfile(
     val socFamily: SocFamily,
     val rawHardware: String,
@@ -310,10 +329,16 @@ object HardwareOptimizer {
                 manufacturer.contains("sharp") || brand.contains("sharp") -> "Tivi Sharp"
                 manufacturer.contains("sony") || brand.contains("sony") -> "Sony Bravia Google TV"
                 manufacturer.contains("tcl") || brand.contains("tcl") -> "TCL Google TV"
-                manufacturer.contains("xiaomi") || brand.contains("xiaomi") -> {
-                    if (model.contains("box", ignoreCase = true) || model.contains("stick", ignoreCase = true)) {
-                        "Xiaomi Mi Box"
-                    } else "Xiaomi TV"
+                manufacturer.contains("xiaomi") || brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> {
+                    when {
+                        model.contains("box", ignoreCase = true) || model.contains("stick", ignoreCase = true) -> "Xiaomi Mi Box"
+                        !isTvDevice(context) -> {
+                            val dm = context.resources.displayMetrics
+                            val minDp = minOf(dm.widthPixels, dm.heightPixels) / dm.density.coerceAtLeast(1f)
+                            if (minDp >= 560f) "Xiaomi Pad" else "Xiaomi $model"
+                        }
+                        else -> "Xiaomi TV"
+                    }
                 }
                 manufacturer.contains("nvidia") || brand.contains("nvidia") || model.contains("shield", ignoreCase = true) -> "Nvidia Shield TV"
                 manufacturer.contains("google") || model.contains("chromecast", ignoreCase = true) -> "Chromecast Google TV"
@@ -332,6 +357,93 @@ object HardwareOptimizer {
         } catch (_: Exception) {
             "DuyTV (Android TV)"
         }
+    }
+
+    @Volatile
+    private var cachedQuirkProfile: SocQuirkProfile? = null
+
+    fun isNoGmsEnvironment(context: Context): Boolean {
+        return try {
+            if (android.speech.SpeechRecognizer.isRecognitionAvailable(context)) return false
+            val mfr = "${Build.MANUFACTURER} ${Build.BRAND}".lowercase()
+            mfr.contains("huawei") || mfr.contains("honor") || mfr.contains("amazon") || true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun supportsDisplayDolbyVision(context: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            @Suppress("DEPRECATION")
+            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try { context.display } catch (_: Exception) { wm?.defaultDisplay }
+            } else {
+                wm?.defaultDisplay
+            }
+            @Suppress("DEPRECATION")
+            val hdrTypes = display?.hdrCapabilities?.supportedHdrTypes ?: return false
+            hdrTypes.contains(android.view.Display.HdrCapabilities.HDR_TYPE_DOLBY_VISION)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun computeSocQuirkProfile(
+        socFamily: SocFamily,
+        totalRamMb: Long,
+        sdkInt: Int,
+        displaySupportsDv: Boolean,
+        isNoGms: Boolean
+    ): SocQuirkProfile {
+        val maxDecoders = when {
+            totalRamMb < 2600L -> 1
+            socFamily in setOf(SocFamily.ROCKCHIP, SocFamily.REALTEK, SocFamily.ALLWINNER) -> 1
+            totalRamMb >= 5500L && socFamily in setOf(
+                SocFamily.QUALCOMM, SocFamily.NVIDIA, SocFamily.EXYNOS_TENSOR, SocFamily.X86_PC
+            ) -> 4
+            totalRamMb >= 2800L -> 2
+            else -> 1
+        }
+        val allowTunnelOptIn = when (socFamily) {
+            SocFamily.NVIDIA, SocFamily.QUALCOMM -> sdkInt >= 28
+            SocFamily.AMLOGIC -> sdkInt >= 30 && totalRamMb >= 2600L
+            SocFamily.MEDIATEK -> sdkInt >= 31 && totalRamMb >= 2600L
+            else -> false
+        }
+        val afrDelay = when (socFamily) {
+            SocFamily.NVIDIA, SocFamily.MEDIATEK -> 400L
+            SocFamily.AMLOGIC -> 450L
+            SocFamily.QUALCOMM, SocFamily.EXYNOS_TENSOR -> 250L
+            else -> 350L
+        }
+        return SocQuirkProfile(
+            socFamily = socFamily,
+            preferSurfaceViewForAiUpscaling = socFamily == SocFamily.NVIDIA,
+            afrSwitchDelayMs = afrDelay,
+            allowTunneledPlaybackOptIn = allowTunnelOptIn,
+            maxConcurrentHardwareDecoders = maxDecoders,
+            requiresDolbyVisionHdr10Fallback = !displaySupportsDv ||
+                socFamily in setOf(SocFamily.ROCKCHIP, SocFamily.ALLWINNER, SocFamily.REALTEK),
+            supportsTimeshiftBuffer = totalRamMb >= 2400L,
+            flushRequiresDecoderRecreate = socFamily in setOf(SocFamily.AMLOGIC, SocFamily.ROCKCHIP),
+            isNoGmsLikely = isNoGms
+        )
+    }
+
+    fun getSocQuirkProfile(context: Context): SocQuirkProfile {
+        cachedQuirkProfile?.let { return it }
+        val hw = getProfile(context)
+        val computed = computeSocQuirkProfile(
+            socFamily = hw.socFamily,
+            totalRamMb = hw.totalRamMb,
+            sdkInt = Build.VERSION.SDK_INT,
+            displaySupportsDv = supportsDisplayDolbyVision(context),
+            isNoGms = isNoGmsEnvironment(context)
+        )
+        cachedQuirkProfile = computed
+        return computed
     }
 
     /**

@@ -123,6 +123,8 @@ fun HomeScreen(
     listState: LazyListState = rememberLazyListState(),
     persistedCategoryId: String? = null,
     onCategoryChanged: (String) -> Unit = {},
+    onOpenEpgGrid: () -> Unit = {},
+    onOpenMultiview: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1230,6 +1232,50 @@ fun HomeScreen(
                                 Text(
                                     text = "📲 TRUYỀN ĐT",
                                     color = if (phoneCastActive) Color.White else Color(0xFF00E5FF),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            // 📅 EPG 2D Matrix Guide Button
+                            val epgBtnInter = remember { MutableInteractionSource() }
+                            val epgBtnFoc by epgBtnInter.collectIsFocusedAsState()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (epgBtnFoc) AccentRed else Color(0xFF0F172A))
+                                    .border(1.dp, if (epgBtnFoc) Color.White else Color(0xFF38BDF8), RoundedCornerShape(6.dp))
+                                    .clickable(interactionSource = epgBtnInter, indication = null) { onOpenEpgGrid() }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "📅 EPG 2D",
+                                    color = if (epgBtnFoc) Color.White else Color(0xFF38BDF8),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(6.dp))
+
+                            // 📺 Hardware-Gated Multiview Button (2-4 màn hình)
+                            val mvBtnInter = remember { MutableInteractionSource() }
+                            val mvBtnFoc by mvBtnInter.collectIsFocusedAsState()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (mvBtnFoc) AccentRed else Color(0xFF0F172A))
+                                    .border(1.dp, if (mvBtnFoc) Color.White else Color(0xFFA855F7), RoundedCornerShape(6.dp))
+                                    .clickable(interactionSource = mvBtnInter, indication = null) { onOpenMultiview() }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "📺 MULTIVIEW",
+                                    color = if (mvBtnFoc) Color.White else Color(0xFFC084FC),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )

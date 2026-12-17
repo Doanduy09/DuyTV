@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>DuyTV Samsung Tizen Wrapper</title>
+  <script type="text/javascript" src="$WEBAPIS/webapis/webapis.js"></script>
+  <script>
+    window.addEventListener('load', function () {
+      try {
+        if (window.tizen && tizen.tvinputdevice) {
+          ['ChannelUp', 'ChannelDown', 'MediaPlayPause', 'MediaPlay', 'MediaPause', 'ColorF0Red'].forEach(function (k) {
+            try { tizen.tvinputdevice.registerKey(k); } catch (_) {}
+          });
+        }
+      } catch (_) {}
+      window.location.replace('https://doanduy09.github.io/DuyTV/');
+    });
+  </script>
+</head>
+<body style="background:#0A0D14;color:#fff;display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif">
+  <h2>Đang mở DuyTV Everywhere cho Samsung Tizen TV...</h2>
+</body>
+</html>

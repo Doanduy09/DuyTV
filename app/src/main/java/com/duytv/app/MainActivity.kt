@@ -27,8 +27,10 @@ import com.duytv.app.data.AppCacheManager
 import com.duytv.app.data.EpisodeItemDto
 import com.duytv.app.data.MovieRepository
 import com.duytv.app.ui.components.VoiceOverlay
+import com.duytv.app.ui.screens.EpgGridScreen
 import com.duytv.app.ui.screens.HomeScreen
 import com.duytv.app.ui.screens.MovieDetailScreen
+import com.duytv.app.ui.screens.MultiviewScreen
 import com.duytv.app.ui.screens.PhotoViewerScreen
 import com.duytv.app.ui.screens.PlayerScreen
 import com.duytv.app.ui.screens.SearchScreen
@@ -43,6 +45,8 @@ sealed class AppScreen {
     data class CategoryHome(val categoryId: String) : AppScreen()
     object Search : AppScreen()
     data class SearchQuery(val query: String) : AppScreen()
+    object EpgGrid : AppScreen()
+    object Multiview : AppScreen()
     data class Detail(val slug: String) : AppScreen()
     data class PhotoViewer(
         val imagePathOrUrl: String,
@@ -643,6 +647,8 @@ class MainActivity : ComponentActivity() {
                         is AppScreen.Detail -> "detail"
                         is AppScreen.Player -> "player"
                         is AppScreen.PhotoViewer -> "photo"
+                        is AppScreen.EpgGrid -> "epg_grid"
+                        is AppScreen.Multiview -> "multiview"
                     }
                 }
                 val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -798,6 +804,9 @@ class MainActivity : ComponentActivity() {
                         is AppScreen.CategoryHome -> {
                             currentScreen = AppScreen.Home
                         }
+                        is AppScreen.EpgGrid, is AppScreen.Multiview -> {
+                            currentScreen = AppScreen.Home
+                        }
                         else -> {}
                     }
                 }
@@ -860,6 +869,49 @@ class MainActivity : ComponentActivity() {
                                     backupUrls = backups
                                 )
                             },
+                            onOpenEpgGrid = { currentScreen = AppScreen.EpgGrid },
+                            onOpenMultiview = { currentScreen = AppScreen.Multiview },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    is AppScreen.EpgGrid -> {
+                        EpgGridScreen(
+                            channels = AppCacheManager.activeChannels,
+                            onPlayChannel = { ch, overrideUrl ->
+                                val ranked = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
+                                val targetUrl = overrideUrl?.takeIf { it.isNotBlank() } ?: ranked.firstOrNull() ?: ch.streamUrl
+                                currentScreen = AppScreen.Player(
+                                    slug = "live_${ch.id}",
+                                    movieTitle = ch.name,
+                                    episodeName = if (overrideUrl != null) "XEM LẠI (CATCH-UP)" else "TRỰC TIẾP",
+                                    streamUrl = targetUrl,
+                                    posterUrl = ch.logoUrl,
+                                    subtitleUrl = null,
+                                    initialPositionMs = 0L,
+                                    backupUrls = ranked.drop(1)
+                                )
+                            },
+                            onBack = { currentScreen = AppScreen.Home },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    is AppScreen.Multiview -> {
+                        MultiviewScreen(
+                            channels = AppCacheManager.activeChannels,
+                            onExpandChannel = { ch ->
+                                val ranked = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls())
+                                currentScreen = AppScreen.Player(
+                                    slug = "live_${ch.id}",
+                                    movieTitle = ch.name,
+                                    episodeName = "TRỰC TIẾP",
+                                    streamUrl = ranked.firstOrNull() ?: ch.streamUrl,
+                                    posterUrl = ch.logoUrl,
+                                    subtitleUrl = null,
+                                    initialPositionMs = 0L,
+                                    backupUrls = ranked.drop(1)
+                                )
+                            },
+                            onBack = { currentScreen = AppScreen.Home },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -896,6 +948,8 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             initialCategoryId = screen.categoryId,
+                            onOpenEpgGrid = { currentScreen = AppScreen.EpgGrid },
+                            onOpenMultiview = { currentScreen = AppScreen.Multiview },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
