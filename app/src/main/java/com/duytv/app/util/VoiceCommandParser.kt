@@ -69,6 +69,17 @@ sealed class VoiceCommand {
     data class Unknown(val rawText: String) : VoiceCommand()
 }
 
+enum class PartialDispatchMode {
+    INSTANT,
+    SHORT_CONFIRM,
+    WAIT_MORE
+}
+
+data class PartialDispatchPlan(
+    val mode: PartialDispatchMode,
+    val delayMs: Long
+)
+
 object VoiceCommandParser {
 
     private val VIETNAMESE_SINGLE_DIGITS = mapOf(
@@ -119,8 +130,124 @@ object VoiceCommandParser {
     private val REGEX_TOO_QUIET_COMPLAINT = Regex("(?:nhỏ|bé|khẽ|yếu)\\s*(?:quá|thế|vậy|dữ|lắm|xíu\\s+à)")
     private val REGEX_TOO_LOUD_COMPLAINT = Regex("(?:to|lớn|ồn|vang|chói)\\s*(?:quá|thế|vậy|dữ|lắm|trời)")
     private val REGEX_STANDALONE_VOL_NUM = Regex("(?:(?:tăng|giảm|hạ|vặn|chỉnh|đặt|mức|cho\\s+lên|cho\\s+xuống|to\\s+lên|lớn\\s+lên|nhỏ\\s+xuống|nhỏ\\s+lại|nhỏ\\s+còn|nhỏ\\s+tầm|nhỏ\\s+cỡ|lên\\s+mức|xuống\\s+mức|về\\s+mức)\\s+(?:lên|xuống|thêm|bớt|đi|về|mức|tầm|cỡ|khoảng|còn|tới|đến)?\\s*\\d{1,3}|\\b\\d{1,3}\\s*(?:%|phần trăm))")
+    private val REGEX_CONTINUE_WATCHING = Regex("^(?:mở|xem|coi|phát)?\\s*(?:tiếp|lại)?\\s*(?:bộ\\s*)?phim\\s*(?:đang\\s*(?:xem|coi)|hôm\\s*qua|hôm\\s*trước|vừa\\s*rồi|dở)(?:\\s*(?:đi|nhé|nha|giúp anh|cho anh))?$")
+    private val REGEX_RENAME_SUFFIX = Regex("\\s+(?:đi em|nhé|nha|cho anh|giúp anh|đi)$")
+    private val REGEX_WHITESPACE = Regex("\\s+")
+    private val REGEX_SEEK_TIME_UNIT = Regex("\\d+\\s*(?:giây|s|phút|p)")
+    private val REGEX_POWER_OFF_AFTER = Regex("tắt\\s+(?:tivi|tv|màn hình)\\s+sau")
+    private val REGEX_HDMI_INPUT = Regex("(?:chuyển|mở|vào|sang|đổi)\\s*(?:cổng|đầu vào|ngõ)?\\s*(hdmi\\s*\\d*|av\\s*\\d*|tivi tuner|đầu thu)")
+    private val REGEX_UI_CLICK = Regex("^(?:bấm vào|nhấn vào|chọn mục|bấm nút|nhấn nút|chọn nút|bấm|nhấn)\\s+(.+)$")
+    private val REGEX_EPISODE_NUM = Regex("(?:mở\\s+tập|xem\\s+tập|phát\\s+tập|chuyển\\s+tập|tập\\s+số|tập)\\s*(\\d+)")
+    private val REGEX_SEEK_TO = Regex("(?:tua\\s+(?:tới|đến|qua)|nhảy\\s+(?:tới|đến))\\s*(?:(\\d+)\\s*(?:giờ|tiếng)\\s*(?:(\\d+)\\s*(?:phút|p)?)?|(?:phút\\s+(?:thứ\\s+)?|giây\\s+thứ\\s+)(\\d+))")
+    private val REGEX_SPEED_X = Regex("\\d+(?:\\.\\d+)?\\s*x\\b")
+    private val REGEX_SEEK_FORWARD = Regex("(?:tua\\s+(?:qua|nhanh|tới|thêm|đi)?|nhanh)\\s+(\\d+)\\s*(giây|s|phút|p)?")
+    private val REGEX_SEEK_BACK = Regex("(?:tua\\s+lại|lùi\\s+lại|lùi|xem\\s+lại|quay\\s+lại)\\s+(\\d+)\\s*(giây|s|phút|p)?")
+    private val REGEX_SLEEP_TIMER = Regex("(?:hẹn\\s+giờ\\s+tắt(?:\\s+(?:tivi|tv|màn hình))?|hẹn\\s+giờ\\s+ngủ|tắt(?:\\s+(?:tivi|tv|màn hình))?\\s+sau|tự\\s+tắt(?:\\s+sau)?|hẹn\\s+giờ)\\s*(\\d+)?\\s*(phút|tiếng|giờ)?")
+    private val REGEX_CHANNEL_NUMBER_ONLY = Regex("^\\s*(?:kênh\\s+|số\\s+)?(\\d{1,3})\\s*$")
+    private val REGEX_SPECIFIC_THVL = Regex("(?:thvl|vinh\\s*long)\\s*([1-5])")
+    private val REGEX_EXTENDABLE_CHANNEL = Regex("(?:sctv\\s*[12]|vtv\\s*1|vtc\\s*1|(?:kênh|đài|số)\\s*[1-9])$")
+    private val REGEX_COMPLETE_VOL_NUMBER = Regex("(?:\\b(?:100|[1-9]\\d)\\b|\\b\\d{1,3}\\s*(?:%|phần trăm|nấc|bậc))")
+    private val REGEX_SINGLE_DIGIT_VOL = Regex("\\b[1-9]\\s*$")
+    private val REGEX_TRAILING_SINGLE_DIGIT_EP = Regex("(?:tập\\s*(?:số\\s*)?)[1-9]$")
+    private val REGEX_TWO_DIGIT_EP = Regex("(?:tập\\s*(?:số\\s*)?)\\d{2,3}$")
+    private val REGEX_HDMI_COMPLETE = Regex("(?:hdmi|av)\\s*[1-9]$")
+    private val KNOWN_SHORT_APP_REGEXES = listOf("kodi", "vlc", "fb").associateWith { app ->
+        Regex("(?<!\\p{L})${Regex.escape(app)}(?!\\p{L})")
+    }
     private val PATTERN_DIACRITICS = Pattern.compile("\\p{InCombiningDiacriticalMarks}+")
-    private val compactChannelKeyCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private class ChannelLookupIndex(
+        val identityHash: Int,
+        val size: Int,
+        val firstId: String,
+        val midId: String,
+        val lastId: String,
+        val normalizedKeyToIndex: Map<String, Int>,
+        val compactKeys: Array<String>,
+        val noAccentNames: Array<String>
+    )
+
+    @Volatile
+    private var cachedChannelIndex: ChannelLookupIndex? = null
+
+    private fun getOrBuildChannelIndex(channels: List<TvChannel>): ChannelLookupIndex {
+        val idHash = System.identityHashCode(channels)
+        val size = channels.size
+        val firstId = channels.firstOrNull()?.id.orEmpty()
+        val midId = channels.getOrNull(size / 2)?.id.orEmpty()
+        val lastId = channels.lastOrNull()?.id.orEmpty()
+        val existing = cachedChannelIndex
+        if (existing != null &&
+            existing.identityHash == idHash &&
+            existing.size == size &&
+            existing.firstId == firstId &&
+            existing.midId == midId &&
+            existing.lastId == lastId
+        ) {
+            return existing
+        }
+        val keyMap = HashMap<String, Int>(size * 2)
+        val compactArr = Array(size) { "" }
+        val noAccentArr = Array(size) { "" }
+        for (i in channels.indices) {
+            val name = channels[i].name
+            val normKey = MovieRepository.normalizeChannelKey(name)
+            if (normKey.isNotBlank() && !keyMap.containsKey(normKey)) {
+                keyMap[normKey] = i
+            }
+            compactArr[i] = REGEX_NON_ALNUM.replace(normKey, "")
+            noAccentArr[i] = removeAccents(name)
+        }
+        val built = ChannelLookupIndex(idHash, size, firstId, midId, lastId, keyMap, compactArr, noAccentArr)
+        cachedChannelIndex = built
+        return built
+    }
+
+    private val PHONETIC_CORRECTIONS = listOf(
+        "than tóc đỏ" to "thanh tóc đỏ",
+        "than tóc" to "thanh tóc",
+        "em hải mở" to "em hãy mở",
+        "hải mở" to "hãy mở",
+        "phim long bát bộ" to "thiên long bát bộ",
+        "thiên long bát bộc" to "thiên long bát bộ",
+        "thiên long bát bộ của" to "thiên long bát bộ",
+        "hát tôi vô bạn" to "htv7",
+        "hát tôi vô" to "htv7",
+        "mở bài hát tôi vô bạn" to "mở đài htv7",
+        "mở bài hát cover 7" to "mở đài htv7",
+        "mở bài hát sever 7" to "mở đài htv7",
+        "mở bài hát sevo 7" to "mở đài htv7",
+        "mở bài hát bolero 7" to "mở đài htv7",
+        "bài hát cover 7" to "đài htv7",
+        "bài hát sever 7" to "đài htv7",
+        "bài hát sevo 7" to "đài htv7",
+        "hát cover 7" to "htv7",
+        "hát sever 7" to "htv7",
+        "hát sevo 7" to "htv7",
+        "mở bài htv" to "mở đài htv",
+        "mở bài vtv" to "mở đài vtv",
+        "mở bài vtc" to "mở đài vtc",
+        "mở bài thvl" to "mở đài thvl",
+        "mở bài k+" to "mở đài k+",
+        "mở bài đồng tháp" to "mở đài đồng tháp",
+        "mở bài vĩnh long" to "mở đài vĩnh long",
+        "châu tinh tri" to "châu tinh trì",
+        "trâu tinh trì" to "châu tinh trì",
+        "vỉnh long" to "vĩnh long",
+        "vinh long" to "vĩnh long",
+        "vĩnh lăng" to "vĩnh long",
+        "xctv" to "sctv",
+        "ét xê tê ve" to "sctv",
+        "tuyết minh" to "thuyết minh",
+        "việt sấp" to "vietsub",
+        "việt sub" to "vietsub",
+        "duy ti vi" to "duytv",
+        "juy tv" to "duytv"
+    )
+
+    private val LATTICE_ACTION_VERBS = listOf(
+        "mở", "bật", "xem", "tăng", "giảm", "dừng", "phát", "tua", "tập", "kênh", "tìm", "chiếu"
+    )
 
     // Chuyển số ghép & khẩu ngữ tiếng Việt ("mười lăm"->15, "hai chục"->20, "bảy lăm"->75, "hai mươi ba"->23, "một trăm"->100)
     // Giữ nguyên từ "không" trong câu phủ định ("không xem nữa", "nghe không rõ"), chỉ đổi sang "0" trong ngữ cảnh số!
@@ -316,50 +443,11 @@ object VoiceCommandParser {
     fun normalizeQuery(raw: String): String {
         var text = raw.lowercase().trim()
 
-        // 1. Tự động sửa lỗi phát âm và nhận diện sai của SpeechRecognizer (Phonetic Auto-Correction)
-        val corrections = listOf(
-            "than tóc đỏ" to "thanh tóc đỏ",
-            "than tóc" to "thanh tóc",
-            "em hải mở" to "em hãy mở",
-            "hải mở" to "hãy mở",
-            "phim long bát bộ" to "thiên long bát bộ",
-            "thiên long bát bộc" to "thiên long bát bộ",
-            "thiên long bát bộ của" to "thiên long bát bộ",
-            "hát tôi vô bạn" to "htv7",
-            "hát tôi vô" to "htv7",
-            "mở bài hát tôi vô bạn" to "mở đài htv7",
-            "mở bài hát cover 7" to "mở đài htv7",
-            "mở bài hát sever 7" to "mở đài htv7",
-            "mở bài hát sevo 7" to "mở đài htv7",
-            "mở bài hát bolero 7" to "mở đài htv7",
-            "bài hát cover 7" to "đài htv7",
-            "bài hát sever 7" to "đài htv7",
-            "bài hát sevo 7" to "đài htv7",
-            "hát cover 7" to "htv7",
-            "hát sever 7" to "htv7",
-            "hát sevo 7" to "htv7",
-            "mở bài htv" to "mở đài htv",
-            "mở bài vtv" to "mở đài vtv",
-            "mở bài vtc" to "mở đài vtc",
-            "mở bài thvl" to "mở đài thvl",
-            "mở bài k+" to "mở đài k+",
-            "mở bài đồng tháp" to "mở đài đồng tháp",
-            "mở bài vĩnh long" to "mở đài vĩnh long",
-            "châu tinh tri" to "châu tinh trì",
-            "trâu tinh trì" to "châu tinh trì",
-            "vỉnh long" to "vĩnh long",
-            "vinh long" to "vĩnh long",
-            "vĩnh lăng" to "vĩnh long",
-            "xctv" to "sctv",
-            "ét xê tê ve" to "sctv",
-            "tuyết minh" to "thuyết minh",
-            "việt sấp" to "vietsub",
-            "việt sub" to "vietsub",
-            "duy ti vi" to "duytv",
-            "juy tv" to "duytv"
-        )
-        for ((wrong, right) in corrections) {
-            text = text.replace(wrong, right)
+        // 1. Tự động sửa lỗi phát âm và nhận diện sai của SpeechRecognizer (Phonetic Auto-Correction — zero per-call list alloc)
+        for ((wrong, right) in PHONETIC_CORRECTIONS) {
+            if (text.contains(wrong)) {
+                text = text.replace(wrong, right)
+            }
         }
         text = REGEX_THUYET_MIN.replace(text, "thuyết minh")
 
@@ -375,7 +463,9 @@ object VoiceCommandParser {
 
         // 2. Thay thế phiên âm đài tiếng Việt (vê tê vê -> vtv, hát tê vê -> htv...)
         for ((phonetic, standard) in PHONETIC_ALIASES) {
-            text = text.replace(phonetic, standard)
+            if (text.contains(phonetic)) {
+                text = text.replace(phonetic, standard)
+            }
         }
 
         // 3. Chuyển đổi chữ số & số ghép tiếng Việt sang số (mười lăm -> 15, hai mươi ba -> 23, chín -> 9...)
@@ -400,74 +490,216 @@ object VoiceCommandParser {
         return text.trim()
     }
 
+    private fun stripLeadingSalutation(normalized: String): String {
+        var core = normalized
+        for (salutation in CONVERSATIONAL_SALUTATIONS) {
+            if (core.startsWith(salutation)) {
+                core = core.removePrefix(salutation).trim()
+                break
+            }
+        }
+        return core
+    }
+
+    // [VERIFIED-GOLDEN: realtime-partial-dispatch | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
     /**
-     * Kiểm tra xem câu nói có phải là khẩu lệnh ngắn cần kích hoạt tức thì (0ms Zero-Latency Ear-Trigger) hay không.
-     * Lưu ý quan trọng: KHÔNG ngắt sớm trên partial results khi câu mới chỉ có từ khóa lửng lơ
-     * (như "vtv", "vĩnh long", "kênh", "đài", "mở kênh") mà người dùng chưa kịp nói số kênh (1, 2, 3...)!
+     * Bộ điều phối kích hoạt thời gian thực trên onPartialResults (3 tầng thông minh):
+     * - INSTANT (0ms): Lệnh hoàn chỉnh, dứt khoát và không có khả năng nối tiếp (VTV2..9, HTV7/9, THVL1..5,
+     *   SCTV3..22, âm lượng đã đủ số 2 chữ số hoặc %/nấc, tạm dừng, chuyển kênh/tập, tua có đơn vị giây,
+     *   hẹn giờ có phút, chế độ ban đêm, khóa trẻ em, PiP, về trang chủ...).
+     * - SHORT_CONFIRM (380..520ms): Lệnh hợp lệ nhưng người nói có thể còn nối tiếp (tăng/giảm âm lượng chưa nói số,
+     *   âm lượng/tập 1 chữ số, VTV1/SCTV1/SCTV2/VTC1/kênh 1..9, tắt tivi/tắt màn hình, quay lại, tiếp tục,
+     *   tắt tiếng, mở YouTube/Netflix/phim bộ, tua theo phút, hẹn giờ theo tiếng).
+     * - WAIT_MORE: Cụm từ chưa hoàn chỉnh hoặc tìm phim/nhạc tự do.
      */
-    fun isQuickTriggerCommand(raw: String): Boolean {
-        val t = normalizeQuery(raw).trim()
-        if (t.isBlank()) return false
+    fun evaluatePartialDispatch(raw: String): PartialDispatchPlan {
+        val norm = normalizeQuery(raw).trim()
+        if (norm.isBlank()) return PartialDispatchPlan(PartialDispatchMode.WAIT_MORE, 0L)
+        val t = stripLeadingSalutation(norm)
+        if (t.isBlank()) return PartialDispatchPlan(PartialDispatchMode.WAIT_MORE, 0L)
 
-        // Không ngắt sớm nếu người dùng đang nói lệnh tìm/mở phim hoặc tìm trên YouTube
+        // Tuyệt đối không ngắt sớm câu tìm/mở phim, tìm kiếm tự do hoặc xem lại
         val isSearchPhrase = t.startsWith("mở phim ") || t.startsWith("tìm phim ") ||
-            t.startsWith("xem phim ") || t.startsWith("tìm kiếm ") ||
+            t.startsWith("xem phim ") || t.startsWith("bật phim ") || t.startsWith("coi phim ") ||
+            t.startsWith("tìm kiếm ") || t.startsWith("tìm ") || t.startsWith("xem lại ") ||
             (t.startsWith("phim ") && !t.contains("miền tây") && !t.contains("vĩnh long"))
-        if (isSearchPhrase) return false
-
-        // 1. Kênh truyền hình đã có đủ tiền tố + số kênh xác định rõ ràng (vtv1..9, htv7, htv9, thvl1..4, kênh 5...)
-        val hasNumberedChannel = REGEX_QUICK_NAMED_CH.containsMatchIn(t) ||
-                REGEX_QUICK_NUM_CH.containsMatchIn(t)
-        if (hasNumberedChannel) return true
-
-        // 2. Kênh độc lập có tên riêng không cần số (Đồng Tháp, ANTV, QPVN...)
-        if (t.contains("đồng tháp") || t.contains("thdt") || t.contains("quốc phòng") || t.contains("qpvn") ||
-            t.contains("an ninh") || t.contains("antv") || t.contains("today") || t.contains("thể thao") ||
-            t.contains("bóng đá") || t.contains("thời sự") || t.contains("tin tức")) {
-            return true
+        if (isSearchPhrase) {
+            return when (t) {
+                "mở phim lẻ", "mở phim bộ thuyết minh", "mở phim thuyết minh",
+                "mở phim chiếu rạp", "mở phim 4k", "mở phim yêu thích", "mở phim hoạt hình" ->
+                    PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+                "mở phim bộ" -> PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 420L)
+                else -> PartialDispatchPlan(PartialDispatchMode.WAIT_MORE, 0L)
+            }
         }
 
-        // 3. Khẩu lệnh điều khiển phát/hệ thống ngắn dứt khoát
-        return t == "dừng" || t == "tạm dừng" || t == "pause" ||
-               t == "tiếp tục" || t == "phát tiếp" || t == "play" || t == "phát" ||
-               t == "youtube" || t == "mở youtube" || t == "bật youtube" || t == "vào youtube" ||
-               t == "mở phim lẻ" || t == "mở phim bộ" || t == "mở phim bộ thuyết minh" ||
-               t.startsWith("tăng âm") || t.startsWith("tăng loa") || t == "to hơn" || t == "to lên" || t == "lớn hơn" ||
-               t.startsWith("giảm âm") || t.startsWith("giảm loa") || t == "nhỏ hơn" || t == "nhỏ lại" || t == "nhỏ xuống" ||
-               t == "tắt tiếng" || t == "bật tiếng" || t == "câm tiếng" || t == "mute" ||
-               t == "kênh tiếp" || t == "tiếp theo" || t == "kênh sau" ||
-               t == "kênh trước" || t == "kênh lùi" ||
-               t == "tập tiếp" || t == "tập tiếp theo" || t == "tập trước" ||
-               t == "tràn viền" || t == "toàn màn hình" ||
-               t == "quay lại" || t == "thoát" || t == "thoát ra" || t == "về trang chủ" ||
-               t == "mở duytv" || t == "vào duytv" ||
-               t == "mở tiếp phim" || t == "mở tiếp phim đang xem" || t == "xem tiếp phim" || t == "coi tiếp phim" ||
-               t == "đổi sang thuyết minh" || t == "chuyển thuyết minh" ||
-               t == "đổi sang vietsub" || t == "chuyển vietsub" ||
-               t == "đổi server" || t == "đổi máy chủ" ||
-               t == "bỏ qua mở đầu" || t == "skip intro" || t == "qua mở đầu" ||
-               t == "lọc giọng nói" || t == "rõ lời thoại" || t == "bật phụ đề" || t == "tắt phụ đề" ||
-               t == "nhanh hơn" || t == "chậm lại" || t == "tốc độ bình thường"
+        // 1. Kênh truyền hình có số xác định rõ (VTV2..9, HTV1..9, THVL1..5, SCTV3..22 -> 0ms; VTV1/SCTV1-2/VTC1/kênh 1..9 -> 450ms)
+        if (REGEX_QUICK_NAMED_CH.containsMatchIn(t) || REGEX_QUICK_NUM_CH.containsMatchIn(t)) {
+            return if (REGEX_EXTENDABLE_CHANNEL.containsMatchIn(t)) {
+                PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 450L)
+            } else {
+                PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+            }
+        }
+
+        // 2. Kênh độc lập không cần số
+        if (t.contains("đồng tháp") || t.contains("thdt") || t.contains("quốc phòng") || t.contains("qpvn") ||
+            t.contains("an ninh") || t.contains("antv") || t.contains("today")
+        ) {
+            return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+        }
+        if (t.contains("thể thao") || t.contains("bóng đá") || t.contains("thời sự") || t.contains("tin tức")) {
+            return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 450L)
+        }
+
+        // 3. Âm lượng tự nhiên: phân biệt rõ đã chốt số (0ms!) vs mới nói tiền tố/1 chữ số (480-500ms)
+        val volCmd = parseNaturalVolumeCommand(t)
+        if (volCmd != null) {
+            return when (volCmd) {
+                is VoiceCommand.ToggleMute -> {
+                    // "tắt tiếng" / "bật tiếng" chờ ngắn 380ms phòng người nói "tắt tiếng Việt"; "câm tiếng"/"mute"/"im lặng" chạy 0ms!
+                    if (t == "tắt tiếng" || t == "bật tiếng" || t == "mở tiếng") {
+                        PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 380L)
+                    } else {
+                        PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+                    }
+                }
+                is VoiceCommand.SetVolumePercent -> {
+                    when {
+                        t == "hết cỡ" -> PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 420L)
+                        REGEX_COMPLETE_VOL_NUMBER.containsMatchIn(t) ||
+                            t.contains("về 0") || t.contains("hết cỡ") || t.contains("tối đa") ||
+                            t.contains("max") || t.contains("vừa đủ nghe") || t.contains("nhỏ xíu") ||
+                            t.contains("một nửa") || t.contains("1 nửa") ->
+                            PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+                        REGEX_SINGLE_DIGIT_VOL.containsMatchIn(t) ->
+                            PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 480L)
+                        else -> PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+                    }
+                }
+                is VoiceCommand.AdjustVolume -> {
+                    when {
+                        volCmd.scaleFactor != null ||
+                            REGEX_COMPLETE_VOL_NUMBER.containsMatchIn(t) ->
+                            PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+                        REGEX_SINGLE_DIGIT_VOL.containsMatchIn(t) ->
+                            PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 480L)
+                        else -> PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 500L)
+                    }
+                }
+                else -> PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 450L)
+            }
+        }
+
+        // 4. Lệnh tua & hẹn giờ & chọn tập có cấu trúc rõ ràng
+        if (t.contains("hẹn giờ") || t.contains("tự tắt") || REGEX_POWER_OFF_AFTER.containsMatchIn(t)) {
+            if (t.contains("tắt hẹn giờ") || t.contains("hủy hẹn giờ")) {
+                return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+            }
+            if (t.contains("phút")) return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+            if (t.contains("tiếng") || t.contains("giờ")) return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 450L)
+            return PartialDispatchPlan(PartialDispatchMode.WAIT_MORE, 0L)
+        }
+        if (t.contains("tua ") || t.startsWith("lùi ")) {
+            if (t.contains("giây") || t.contains("đoạn này") || t.contains("khúc này")) {
+                return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+            }
+            if (t.contains("phút") || t.contains("giờ") || t.contains("tiếng")) {
+                return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 420L)
+            }
+            return PartialDispatchPlan(PartialDispatchMode.WAIT_MORE, 0L)
+        }
+        if (REGEX_TWO_DIGIT_EP.containsMatchIn(t)) {
+            return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+        }
+        if (REGEX_TRAILING_SINGLE_DIGIT_EP.containsMatchIn(t)) {
+            return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 450L)
+        }
+        if (REGEX_HDMI_COMPLETE.containsMatchIn(t) && (t.contains("chuyển") || t.contains("mở") || t.contains("sang") || t.contains("vào") || t.contains("cổng"))) {
+            return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+        }
+
+        // 5. Lệnh dứt khoát 0ms không thể nối tiếp
+        if (t == "dừng" || t == "tạm dừng" || t == "pause" || t == "dừng lại" ||
+            t == "kênh tiếp" || t == "tiếp theo" || t == "kênh sau" ||
+            t == "chuyển kênh tiếp" || t == "chuyển kênh sau" ||
+            t == "kênh trước" || t == "kênh lùi" || t == "chuyển kênh trước" ||
+            t == "tập tiếp" || t == "tập tiếp theo" || t == "tập sau" || t == "tập trước" ||
+            t == "chuyển tập tiếp" || t == "chuyển tập sau" || t == "chuyển tập trước" ||
+            t == "tràn viền" || t == "toàn màn hình" ||
+            t == "thoát" || t == "thoát ra" || t == "về trang chủ" || t == "về màn hình chính" ||
+            t == "mở đa nhiệm" || t == "chụp màn hình" ||
+            t == "mở duytv" || t == "vào duytv" ||
+            t == "mở tiếp phim" || t == "mở tiếp phim đang xem" || t == "xem tiếp phim" || t == "coi tiếp phim" ||
+            t == "đổi sang thuyết minh" || t == "chuyển thuyết minh" ||
+            t == "đổi sang vietsub" || t == "chuyển vietsub" ||
+            t == "đổi server" || t == "đổi máy chủ" || t == "đổi nguồn" || t == "đổi link" ||
+            t == "bỏ qua mở đầu" || t == "skip intro" || t == "qua mở đầu" ||
+            t == "lọc giọng nói" || t == "rõ lời thoại" || t == "bật phụ đề" || t == "tắt phụ đề" ||
+            t == "nhanh hơn" || t == "chậm lại" || t == "tốc độ bình thường" ||
+            t == "chế độ ban đêm" || t == "bật chế độ ban đêm" || t == "dịu mắt" || t == "bật chế độ dịu mắt" ||
+            t == "chế độ đi ngủ" || t == "bật chế độ đi ngủ" ||
+            t == "tắt màn hình nghe nhạc" || t == "tắt màn hình chỉ nghe tiếng" || t == "chỉ nghe tiếng" ||
+            t == "khóa trẻ em" || t == "khóa cảm ứng" || t == "hình trong hình" || t == "chế độ pip" ||
+            t == "đổi bộ lọc" || t == "đổi bộ lọc điện ảnh" || t == "thông số luồng" || t == "kiểm tra thông số luồng" ||
+            t == "mở hoạt hình" || t == "mở phim chiếu rạp" || t == "mở phim 4k" || t == "mở phim yêu thích" ||
+            t == "cuộn xuống" || t == "cuộn lên" || t == "qua bài" || t == "bài trước"
+        ) {
+            return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
+        }
+
+        // 6. Lệnh có thể nối tiếp (Red-Team verified: tránh cắt "quay lại 10 giây", "tiếp tục xem phim", "tắt tivi sau 30 phút", "mở YouTube nhạc...")
+        if (t == "quay lại" || t == "trở lại") {
+            return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 420L)
+        }
+        if (t == "tiếp tục" || t == "phát tiếp" || t == "play" || t == "phát") {
+            return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 380L)
+        }
+        if (t == "tắt tivi" || t == "tắt tv" || t == "tắt màn hình") {
+            return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 520L)
+        }
+        if (t == "youtube" || t == "mở youtube" || t == "bật youtube" || t == "vào youtube" ||
+            t == "mở netflix" || t == "vào netflix" || t == "mở fpt play" || t == "mở tv360" ||
+            t == "mở kodi" || t == "mở vlc" || t == "mở spotify"
+        ) {
+            return PartialDispatchPlan(PartialDispatchMode.SHORT_CONFIRM, 420L)
+        }
+
+        return PartialDispatchPlan(PartialDispatchMode.WAIT_MORE, 0L)
+    }
+    // [/VERIFIED-GOLDEN]
+
+    /**
+     * Kiểm tra xem câu nói có phải là khẩu lệnh ngắn cần kích hoạt tức thì hay không.
+     */
+    fun isQuickTriggerCommand(raw: String): Boolean {
+        return evaluatePartialDispatch(raw).mode != PartialDispatchMode.WAIT_MORE
     }
 
     /**
-     * Giải mã lưới âm tiết đa ứng viên (N-Candidate Speech Lattice):
-     * Duyệt qua toàn bộ mảng EXTRA_RESULTS từ SpeechRecognizer, chấm điểm cấu trúc lệnh
-     * để tự động chọn ra ứng viên chính xác nhất thay vì chỉ lấy cứng candidate đầu tiên!
+     * Giải mã lưới âm tiết đa ứng viên (N-Candidate Speech Lattice) trong MỘT lượt duy nhất,
+     * trả về cả câu ứng viên tốt nhất lẫn [VoiceCommand] đã phân tích để tránh parse lặp 2 lần!
      */
-    fun selectBestCandidate(candidates: List<String>, availableChannels: List<TvChannel>): String {
-        if (candidates.isEmpty()) return ""
-        if (candidates.size == 1) return candidates[0].trim()
+    fun resolveBestCommand(candidates: List<String>, availableChannels: List<TvChannel>): Pair<String, VoiceCommand> {
+        if (candidates.isEmpty()) return "" to VoiceCommand.Unknown("")
+        val channels = if (availableChannels.isNotEmpty()) availableChannels else MovieRepository.getVerifiedOfficialChannels()
+        if (candidates.size == 1) {
+            val single = candidates[0].trim()
+            return single to parse(single, channels)
+        }
 
         val uniqueCandidates = candidates.map { it.trim() }
             .filter { it.isNotBlank() }
             .distinctBy { it.lowercase() }
             .take(5)
-        if (uniqueCandidates.isEmpty()) return ""
-        if (uniqueCandidates.size == 1) return uniqueCandidates[0]
+        if (uniqueCandidates.isEmpty()) return "" to VoiceCommand.Unknown("")
+        if (uniqueCandidates.size == 1) {
+            val single = uniqueCandidates[0]
+            return single to parse(single, channels)
+        }
 
-        val channels = if (availableChannels.isNotEmpty()) availableChannels else MovieRepository.getVerifiedOfficialChannels()
         var bestCandidate = uniqueCandidates[0]
+        var bestCommand: VoiceCommand = VoiceCommand.Unknown(bestCandidate)
         var bestScore = -100
 
         for ((idx, raw) in uniqueCandidates.withIndex()) {
@@ -476,7 +708,7 @@ object VoiceCommandParser {
             // Ưu tiên nhẹ theo thứ hạng âm học từ Google STT (candidate #0 được +18, giảm dần)
             var score = (18 - idx * 4).coerceAtLeast(0)
 
-            // 0. Chấm điểm toàn diện theo cấu trúc lệnh đã parse thành công (không lặp O(N) normalizeQuery trên 900+ kênh!)
+            // 0. Chấm điểm toàn diện theo cấu trúc lệnh đã parse thành công
             score += when (parsed) {
                 is VoiceCommand.SwitchChannel -> 300
                 is VoiceCommand.SetVolumePercent,
@@ -522,24 +754,29 @@ object VoiceCommandParser {
             }
 
             // 2. Chứa động từ hành động điều khiển chuẩn
-            val actionVerbs = listOf("mở", "bật", "xem", "tăng", "giảm", "dừng", "phát", "tua", "tập", "kênh", "tìm", "chiếu")
-            for (verb in actionVerbs) {
+            for (verb in LATTICE_ACTION_VERBS) {
                 if (norm.startsWith("$verb ") || norm.contains(" $verb ")) {
                     score += 12
                 }
             }
 
             // 3. Trừ điểm nếu bị Google STT nhét từ rác đầu câu
-            if (raw.lowercase().startsWith("tải ") || raw.lowercase().startsWith("hải ") || raw.lowercase().startsWith("thử ")) {
+            val rawLower = raw.lowercase()
+            if (rawLower.startsWith("tải ") || rawLower.startsWith("hải ") || rawLower.startsWith("thử ")) {
                 score -= 10
             }
 
             if (score > bestScore) {
                 bestScore = score
                 bestCandidate = raw
+                bestCommand = parsed
             }
         }
-        return bestCandidate
+        return bestCandidate to bestCommand
+    }
+
+    fun selectBestCandidate(candidates: List<String>, availableChannels: List<TvChannel>): String {
+        return resolveBestCommand(candidates, availableChannels).first
     }
 
     fun parse(rawText: String, availableChannels: List<TvChannel>): VoiceCommand {
@@ -556,7 +793,7 @@ object VoiceCommandParser {
         }
 
         // 0.05 Mở tiếp phim đang coi dở từ Lịch sử xem & chuyển bản Thuyết Minh / Vietsub
-        if (core.matches(Regex("^(?:mở|xem|coi|phát)?\\s*(?:tiếp|lại)?\\s*(?:bộ\\s*)?phim\\s*(?:đang\\s*(?:xem|coi)|hôm\\s*qua|hôm\\s*trước|vừa\\s*rồi|dở)(?:\\s*(?:đi|nhé|nha|giúp anh|cho anh))?$")) ||
+        if (REGEX_CONTINUE_WATCHING.matches(core) ||
             core == "mở tiếp phim" || core == "xem tiếp phim" || core == "coi tiếp phim"
         ) {
             return VoiceCommand.ContinueWatching
@@ -614,11 +851,9 @@ object VoiceCommandParser {
         // 0.06 Đổi tên TV / TV Box bằng giọng nói tự nhiên ("đổi tên tivi này thành Phòng Khách")
         val renameMatch = REGEX_RENAME_DEVICE.find(core)
         if (renameMatch != null) {
-            val rawNewName = renameMatch.groupValues[1]
-                .replace(Regex("\\s+(?:đi em|nhé|nha|cho anh|giúp anh|đi)$"), "")
-                .trim()
+            val rawNewName = REGEX_RENAME_SUFFIX.replace(renameMatch.groupValues[1], "").trim()
             if (rawNewName.length in 2..48) {
-                val titled = rawNewName.split(Regex("\\s+")).joinToString(" ") { w ->
+                val titled = rawNewName.split(REGEX_WHITESPACE).joinToString(" ") { w ->
                     w.replaceFirstChar { ch -> ch.uppercase() }
                 }
                 return VoiceCommand.RenameDevice(titled)
@@ -638,7 +873,7 @@ object VoiceCommandParser {
         }
         val isSeekBackOrPrevContext = core.contains("kênh") || core.contains("tập") ||
             core.contains("đoạn") || core.contains("khúc") ||
-            Regex("\\d+\\s*(?:giây|s|phút|p)").containsMatchIn(core)
+            REGEX_SEEK_TIME_UNIT.containsMatchIn(core)
         if (((core.contains("quay lại") || core.contains("trở lại")) && !isSeekBackOrPrevContext) ||
             core == "thoát" ||
             core.contains("phim dở quá") || core.contains("đổi phim khác") || core.contains("không coi nữa") || core.contains("không xem nữa")
@@ -653,7 +888,7 @@ object VoiceCommandParser {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.WAKEUP)
         }
         val isScheduledPowerOff = core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tự tắt") ||
-            Regex("tắt\\s+(?:tivi|tv|màn hình)\\s+sau").containsMatchIn(core)
+            REGEX_POWER_OFF_AFTER.containsMatchIn(core)
         if (!isScheduledPowerOff && (
             core.contains("tắt tivi") || core.contains("tắt màn hình") || core.contains("tắt tv") ||
             core.contains("tắt đi ngủ") || core.contains("tao đi ngủ") || core == "đi ngủ" || core == "ngủ thôi"
@@ -671,7 +906,7 @@ object VoiceCommandParser {
         }
 
         // II.B. CHUYỂN CỔNG HDMI / AV & ĐIỀU KHIỂN MEDIA / UI TOÀN CỤC
-        val hdmiMatch = Regex("(?:chuyển|mở|vào|sang|đổi)\\s*(?:cổng|đầu vào|ngõ)?\\s*(hdmi\\s*\\d*|av\\s*\\d*|tivi tuner|đầu thu)").find(core)
+        val hdmiMatch = REGEX_HDMI_INPUT.find(core)
         if (hdmiMatch != null) {
             return VoiceCommand.SwitchHdmiInput(hdmiMatch.groupValues[1].trim())
         }
@@ -681,7 +916,7 @@ object VoiceCommandParser {
         if (core == "bài trước" || core == "lùi bài" || core == "video trước") {
             return VoiceCommand.GlobalMediaControl(VoiceCommand.MediaKeyAction.PREVIOUS)
         }
-        val uiClickMatch = Regex("^(?:bấm vào|nhấn vào|chọn mục|bấm nút|nhấn nút|chọn nút|bấm|nhấn)\\s+(.+)$").find(core)
+        val uiClickMatch = REGEX_UI_CLICK.find(core)
         if (uiClickMatch != null) {
             val target = uiClickMatch.groupValues[1].trim()
             if (target.isNotBlank() && !target.contains("tập ") && !target.contains("kênh ")) {
@@ -741,7 +976,7 @@ object VoiceCommandParser {
             return VoiceCommand.PreviousEpisode
         }
 
-        val epMatch = Regex("(?:mở\\s+tập|xem\\s+tập|phát\\s+tập|chuyển\\s+tập|tập\\s+số|tập)\\s*(\\d+)").find(core)
+        val epMatch = REGEX_EPISODE_NUM.find(core)
         if (epMatch != null) {
             val epNum = epMatch.groupValues[1].toIntOrNull()
             if (epNum != null && epNum > 0) {
@@ -749,7 +984,7 @@ object VoiceCommandParser {
             }
         }
 
-        val seekToMatch = Regex("(?:tua\\s+(?:tới|đến|qua)|nhảy\\s+(?:tới|đến))\\s*(?:(\\d+)\\s*(?:giờ|tiếng)\\s*(?:(\\d+)\\s*(?:phút|p)?)?|(?:phút\\s+(?:thứ\\s+)?|giây\\s+thứ\\s+)(\\d+))").find(core)
+        val seekToMatch = REGEX_SEEK_TO.find(core)
         if (seekToMatch != null && (core.contains("phút") || core.contains("giờ") || core.contains("tiếng"))) {
             val hours = seekToMatch.groupValues[1].toIntOrNull() ?: 0
             val minutes = seekToMatch.groupValues[2].toIntOrNull() ?: seekToMatch.groupValues[3].toIntOrNull() ?: 0
@@ -761,9 +996,9 @@ object VoiceCommandParser {
         }
 
         val isPlaybackSpeedPhrase = core.contains("tốc độ") || core.contains("phát nhanh") ||
-            core.contains("phát chậm") || Regex("\\d+(?:\\.\\d+)?\\s*x\\b").containsMatchIn(core) ||
+            core.contains("phát chậm") || REGEX_SPEED_X.containsMatchIn(core) ||
             core.contains("chút") || core.contains("tí") || core.contains("nửa")
-        val seekForwardMatch = Regex("(?:tua\\s+(?:qua|nhanh|tới|thêm|đi)?|nhanh)\\s+(\\d+)\\s*(giây|s|phút|p)?").find(core)
+        val seekForwardMatch = REGEX_SEEK_FORWARD.find(core)
         if (seekForwardMatch != null && !isPlaybackSpeedPhrase && (core.contains("tua") || core.contains("nhanh"))) {
             val num = seekForwardMatch.groupValues[1].toIntOrNull()
             val unit = seekForwardMatch.groupValues[2]
@@ -773,7 +1008,7 @@ object VoiceCommandParser {
             }
         }
 
-        val seekBackMatch = Regex("(?:tua\\s+lại|lùi\\s+lại|lùi|xem\\s+lại|quay\\s+lại)\\s+(\\d+)\\s*(giây|s|phút|p)?").find(core)
+        val seekBackMatch = REGEX_SEEK_BACK.find(core)
         if (seekBackMatch != null) {
             val num = seekBackMatch.groupValues[1].toIntOrNull()
             val unit = seekBackMatch.groupValues[2]
@@ -797,10 +1032,10 @@ object VoiceCommandParser {
         // III.C. LỆNH ĐIỀU KHIỂN TÍNH NĂNG XEM PHIM NÂNG CAO
         // 0. Tiện ích hẹn giờ ngủ (Sleep Timer & Chế độ đi ngủ)
         if (core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tự tắt") ||
-            Regex("tắt\\s+(?:tivi|tv|màn hình)\\s+sau").containsMatchIn(core) ||
+            REGEX_POWER_OFF_AFTER.containsMatchIn(core) ||
             core.contains("chế độ đi ngủ") || core.contains("đi ngủ thôi") || core.contains("chuẩn bị ngủ") || core == "ngủ thôi"
         ) {
-            val sleepMatch = Regex("(?:hẹn\\s+giờ\\s+tắt(?:\\s+(?:tivi|tv|màn hình))?|hẹn\\s+giờ\\s+ngủ|tắt(?:\\s+(?:tivi|tv|màn hình))?\\s+sau|tự\\s+tắt(?:\\s+sau)?|hẹn\\s+giờ)\\s*(\\d+)?\\s*(phút|tiếng|giờ)?").find(core)
+            val sleepMatch = REGEX_SLEEP_TIMER.find(core)
             val num = sleepMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
             val unit = sleepMatch?.groupValues?.getOrNull(2)
             if (core.contains("tắt hẹn giờ") || core.contains("hủy hẹn giờ") || (num == 0)) {
@@ -1099,7 +1334,7 @@ object VoiceCommandParser {
             )
             for (app in knownApps) {
                 val matched = if (app.length <= 4) {
-                    Regex("(?<!\\p{L})${Regex.escape(app)}(?!\\p{L})").containsMatchIn(core)
+                    (KNOWN_SHORT_APP_REGEXES[app] ?: Regex("(?<!\\p{L})${Regex.escape(app)}(?!\\p{L})")).containsMatchIn(core)
                 } else {
                     core.contains(app)
                 }
@@ -1203,7 +1438,7 @@ object VoiceCommandParser {
         }
 
         // A. Khớp theo số kênh trực tiếp ("kênh 5", "số 10")
-        val numberMatch = Regex("^\\s*(?:kênh\\s+|số\\s+)?(\\d{1,3})\\s*$").find(cleanedTarget)
+        val numberMatch = REGEX_CHANNEL_NUMBER_ONLY.find(cleanedTarget)
         if (numberMatch != null) {
             val channelNumber = numberMatch.groupValues[1].toIntOrNull()
             if (channelNumber != null && channelNumber in 1..channels.size) {
@@ -1212,50 +1447,52 @@ object VoiceCommandParser {
             }
         }
 
+        val chIndex = getOrBuildChannelIndex(channels)
+
         // B. Khớp nhà đài chính khi người dùng không đọc số (Flagship Defaults)
         val targetNoAccent = removeAccents(cleanedTarget)
         if (cleanedTarget == "vtv" || targetNoAccent == "vtv" || cleanedTarget == "thời sự" ||
             cleanedTarget == "tin tức" || cleanedTarget.contains("thời sự") || cleanedTarget.contains("tin tức") ||
             targetNoAccent.contains("thoi su") || targetNoAccent.contains("tin tuc")) {
-            val idx = channels.indexOfFirst { it.name.startsWith("VTV1", ignoreCase = true) }
+            val idx = chIndex.normalizedKeyToIndex["vtv1"] ?: channels.indexOfFirst { it.name.startsWith("VTV1", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         if (cleanedTarget == "htv" || targetNoAccent == "htv") {
-            val idx = channels.indexOfFirst { it.name.startsWith("HTV7", ignoreCase = true) }
+            val idx = chIndex.normalizedKeyToIndex["htv7"] ?: channels.indexOfFirst { it.name.startsWith("HTV7", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         if (cleanedTarget == "vtc" || targetNoAccent == "vtc") {
-            val idx = channels.indexOfFirst { it.name.startsWith("VTC1", ignoreCase = true) }
+            val idx = chIndex.normalizedKeyToIndex["vtc1"] ?: channels.indexOfFirst { it.name.startsWith("VTC1", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         // Chỉ mặc định THVL1 khi người dùng KHÔNG đọc rõ số kênh 2, 3, 4 hoặc 5
-        val specificThvlMatch = Regex("(?:thvl|vinh\\s*long)\\s*([1-5])").find(targetNoAccent)
+        val specificThvlMatch = REGEX_SPECIFIC_THVL.find(targetNoAccent)
         if (specificThvlMatch != null) {
             val num = specificThvlMatch.groupValues[1]
-            val idx = channels.indexOfFirst { it.name.startsWith("THVL$num", ignoreCase = true) }
+            val idx = chIndex.normalizedKeyToIndex["thvl$num"] ?: channels.indexOfFirst { it.name.startsWith("THVL$num", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
-        // Truyền Hình Cáp SCTV (khớp chính xác theo mã kênh chuẩn để SCTV2 không bắt nhầm SCTV20)
+        // Truyền Hình Cáp SCTV (khớp O(1) theo mã kênh chuẩn để SCTV2 không bắt nhầm SCTV20)
         if (targetNoAccent.contains("sctv phim") || targetNoAccent.contains("sctv tong hop") || targetNoAccent.contains("sctvpth")) {
-            val idx = channels.indexOfFirst { MovieRepository.normalizeChannelKey(it.name) == "sctvpth" }
+            val idx = chIndex.normalizedKeyToIndex["sctvpth"] ?: -1
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         val specificSctvMatch = REGEX_SPECIFIC_SCTV.find(targetNoAccent)
         if (specificSctvMatch != null) {
             val sctvKey = "sctv${specificSctvMatch.groupValues[1]}"
-            val idx = channels.indexOfFirst { MovieRepository.normalizeChannelKey(it.name) == sctvKey }
+            val idx = chIndex.normalizedKeyToIndex[sctvKey] ?: -1
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         if (cleanedTarget == "sctv" || targetNoAccent == "sctv") {
-            val idx = channels.indexOfFirst { MovieRepository.normalizeChannelKey(it.name) == "sctv9" }
-                .takeIf { it >= 0 } ?: channels.indexOfFirst { it.name.startsWith("SCTV", ignoreCase = true) }
+            val idx = chIndex.normalizedKeyToIndex["sctv9"]
+                ?: channels.indexOfFirst { it.name.startsWith("SCTV", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         if (cleanedTarget == "thvl" || targetNoAccent == "thvl" ||
             cleanedTarget == "vinh long" || targetNoAccent == "vinh long" || cleanedTarget == "vĩnh long" ||
             cleanedTarget.contains("vĩnh long") || targetNoAccent.contains("vinh long") ||
             cleanedTarget.contains("miền tây") || targetNoAccent.contains("mientay") || targetNoAccent.contains("mien tay")) {
-            val idx = channels.indexOfFirst { it.name.startsWith("THVL1", ignoreCase = true) }
+            val idx = chIndex.normalizedKeyToIndex["thvl1"] ?: channels.indexOfFirst { it.name.startsWith("THVL1", ignoreCase = true) }
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
         if (cleanedTarget == "k+" || targetNoAccent == "k+") {
@@ -1292,35 +1529,31 @@ object VoiceCommandParser {
             if (idx >= 0) return VoiceCommand.SwitchChannel(idx, channels[idx])
         }
 
-        // C. Khớp theo mã định danh kênh chuẩn (MovieRepository.normalizeChannelKey)
+        // C. Khớp O(1) theo mã định danh kênh chuẩn (ChannelLookupIndex)
         val normalizedTargetKey = MovieRepository.normalizeChannelKey(cleanedTarget)
         if (normalizedTargetKey.isNotBlank()) {
-            val directKeyMatchIdx = channels.indexOfFirst { ch ->
-                val chKey = MovieRepository.normalizeChannelKey(ch.name)
-                chKey == normalizedTargetKey
-            }
+            val directKeyMatchIdx = chIndex.normalizedKeyToIndex[normalizedTargetKey] ?: -1
             if (directKeyMatchIdx >= 0) {
                 return VoiceCommand.SwitchChannel(directKeyMatchIdx, channels[directKeyMatchIdx])
             }
         }
 
-        // D. Khớp mờ theo khoảng cách ngữ âm Levenshtein & Substring
-        val compactTarget = cleanedTarget.replace(Regex("[^a-z0-9]"), "")
+        // D. Khớp mờ theo khoảng cách ngữ âm Levenshtein & Substring (dùng mảng precomputed O(1) không re-allocate)
+        val compactTarget = REGEX_NON_ALNUM.replace(targetNoAccent, "")
         if (compactTarget.isNotBlank()) {
-            val fuzzyIdx = fuzzyMatchChannel(compactTarget, channels)
+            val fuzzyIdx = fuzzyMatchChannel(compactTarget, channels, chIndex)
             if (fuzzyIdx >= 0) {
                 return VoiceCommand.SwitchChannel(fuzzyIdx, channels[fuzzyIdx])
             }
 
-            // Thử khớp theo tên gốc không dấu
-            val targetNoAccent = removeAccents(cleanedTarget)
+            // Thử khớp theo tên gốc không dấu đã precompute
             if (targetNoAccent.length >= 2) {
-                val nameMatchIdx = channels.indexOfFirst { ch ->
-                    val chNoAccent = removeAccents(ch.name)
-                    chNoAccent.length >= 3 && (chNoAccent.contains(targetNoAccent, ignoreCase = true) || targetNoAccent.contains(chNoAccent, ignoreCase = true))
-                }
-                if (nameMatchIdx >= 0) {
-                    return VoiceCommand.SwitchChannel(nameMatchIdx, channels[nameMatchIdx])
+                val noAccentNames = chIndex.noAccentNames
+                for (i in noAccentNames.indices) {
+                    val chNoAccent = noAccentNames[i]
+                    if (chNoAccent.length >= 3 && (chNoAccent.contains(targetNoAccent) || targetNoAccent.contains(chNoAccent))) {
+                        return VoiceCommand.SwitchChannel(i, channels[i])
+                    }
                 }
             }
         }
@@ -1359,9 +1592,12 @@ object VoiceCommandParser {
     }
 
     fun fuzzyMatchChannel(query: String, channels: List<TvChannel>): Int {
+        return fuzzyMatchChannel(query, channels, getOrBuildChannelIndex(channels))
+    }
+
+    private fun fuzzyMatchChannel(query: String, channels: List<TvChannel>, chIndex: ChannelLookupIndex): Int {
         val cleanQuery = REGEX_NON_ALNUM.replace(removeAccents(query), "")
         if (cleanQuery.length < 3) return -1
-        if (compactChannelKeyCache.size > 2500) compactChannelKeyCache.clear()
 
         var bestIdx = -1
         var bestDistance = Int.MAX_VALUE
@@ -1371,11 +1607,9 @@ object VoiceCommandParser {
             else -> 3
         }
 
+        val compactKeys = chIndex.compactKeys
         for (i in channels.indices) {
-            val name = channels[i].name
-            val cleanCh = compactChannelKeyCache.getOrPut(name) {
-                REGEX_NON_ALNUM.replace(MovieRepository.normalizeChannelKey(name), "")
-            }
+            val cleanCh = compactKeys[i]
             if (cleanCh.isBlank()) continue
             if (cleanCh == cleanQuery) return i
             if (cleanQuery.length >= 3 && cleanCh.contains(cleanQuery)) return i

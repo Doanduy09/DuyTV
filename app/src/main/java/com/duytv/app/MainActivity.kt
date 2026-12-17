@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
         private var globalVoiceManagerRef: java.lang.ref.WeakReference<com.duytv.app.util.VoiceAssistantManager>? = null
 
         @Volatile
+        var playerVoiceManagerRef: java.lang.ref.WeakReference<com.duytv.app.util.VoiceAssistantManager>? = null
+
+        @Volatile
         var familyNotificationMessage: String? = null
         var familyNotificationTick by mutableIntStateOf(0)
 
@@ -230,7 +233,8 @@ class MainActivity : ComponentActivity() {
         fun executeRemoteCommand(text: String, context: android.content.Context) {
             val clean = text.trim()
             if (clean.isBlank()) return
-            val mgr = globalVoiceManagerRef?.get()
+            // Ưu tiên định tuyến trực tiếp vào PlayerScreen voiceManager khi đang phát (0ms in-place pause/play/zap/seek!)
+            val mgr = playerVoiceManagerRef?.get() ?: globalVoiceManagerRef?.get()
             val act = activeInstance?.get()
             if (mgr != null && isActivityInForeground && act != null && !act.isFinishing && !act.isDestroyed) {
                 act.runOnUiThread {
@@ -328,7 +332,7 @@ class MainActivity : ComponentActivity() {
         fun triggerVoiceFromService(context: android.content.Context, event: android.view.KeyEvent) {
             val now = android.os.SystemClock.elapsedRealtime()
             if (event.action == android.view.KeyEvent.ACTION_DOWN) {
-                if (now - lastVoiceTriggerMs < 800L) {
+                if (now - lastVoiceTriggerMs < 450L) {
                     return
                 }
                 lastVoiceTriggerMs = now
@@ -436,7 +440,7 @@ class MainActivity : ComponentActivity() {
                    intent.action == "android.intent.action.VOICE_COMMAND" ||
                    intent.getBooleanExtra("trigger_voice", false)) {
             val now = android.os.SystemClock.elapsedRealtime()
-            if (now - lastVoiceTriggerMs < 800L) {
+            if (now - lastVoiceTriggerMs < 450L) {
                 return
             }
             lastVoiceTriggerMs = now
@@ -457,7 +461,7 @@ class MainActivity : ComponentActivity() {
         handleLauncherIntent(intent)
         if (intent.getBooleanExtra("use_pending_command", false)) {
             intent.removeExtra("use_pending_command")
-            val mgr = globalVoiceManagerRef?.get()
+            val mgr = playerVoiceManagerRef?.get() ?: globalVoiceManagerRef?.get()
             val cmd = pendingRemoteCommand
             if (mgr != null && !cmd.isNullOrBlank()) {
                 pendingRemoteCommand = null
@@ -489,7 +493,7 @@ class MainActivity : ComponentActivity() {
             val now = android.os.SystemClock.elapsedRealtime()
             if (action == android.view.KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount > 0) return true
-                if (now - lastVoiceTriggerMs < 800L) {
+                if (now - lastVoiceTriggerMs < 450L) {
                     return true
                 }
                 lastVoiceTriggerMs = now
@@ -645,7 +649,10 @@ class MainActivity : ComponentActivity() {
                 val currentScreenState by rememberUpdatedState(currentScreen)
 
                 val globalVoiceManager = remember {
-                    VoiceAssistantManager(appContext) { recognizedText, candidates ->
+                    VoiceAssistantManager(
+                        context = appContext,
+                        onBeforeStartListening = { globalTts.stop() }
+                    ) { recognizedText, candidates ->
                         VoiceIntentHelper.handleRecognizedVoiceCommand(
                             appContext = appContext,
                             repository = repository,
@@ -679,6 +686,7 @@ class MainActivity : ComponentActivity() {
 
                 DisposableEffect(Unit) {
                     globalVoiceManagerRef = java.lang.ref.WeakReference(globalVoiceManager)
+                    globalVoiceManager.warmUp()
                     pendingRemoteCommand?.takeIf { it.isNotBlank() }?.let { cmd ->
                         pendingRemoteCommand = null
                         globalVoiceManager.submitExternalResult(cmd)
@@ -689,7 +697,7 @@ class MainActivity : ComponentActivity() {
                         val now = System.currentTimeMillis()
                         if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                             globalDownAtMs = now
-                            if (globalVoiceManager.state.value is VoiceState.Idle) {
+                            if (globalVoiceManager.canAcceptNewTrigger()) {
                                 globalVoiceManager.startListening()
                             }
                             return@listener true
@@ -712,7 +720,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(globalVoiceTriggerTick, currentScreen is AppScreen.Player) {
                     if (currentScreen !is AppScreen.Player && pendingVoiceTrigger) {
                         pendingVoiceTrigger = false
-                        if (globalVoiceManager.state.value is VoiceState.Idle) {
+                        if (globalVoiceManager.canAcceptNewTrigger()) {
                             globalVoiceManager.startListening()
                         }
                     }

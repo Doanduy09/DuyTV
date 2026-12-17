@@ -90,7 +90,7 @@ class VoiceOverlayActivity : ComponentActivity() {
             val now = System.currentTimeMillis()
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 downAtMs = now
-                if (voiceManagerRef?.state?.value is VoiceState.Idle) {
+                if (voiceManagerRef?.canAcceptNewTrigger() == true) {
                     voiceManagerRef?.startListening()
                 }
                 return true
@@ -114,7 +114,7 @@ class VoiceOverlayActivity : ComponentActivity() {
             return
         }
         isOverlayActive = true
-        if (voiceManagerRef?.state?.value is VoiceState.Idle) {
+        if (voiceManagerRef?.canAcceptNewTrigger() == true) {
             voiceManagerRef?.startListening()
         }
     }
@@ -153,7 +153,10 @@ class VoiceOverlayActivity : ComponentActivity() {
                 var hasEnteredActiveState by remember { mutableStateOf(false) }
 
                 val voiceManager = remember {
-                    VoiceAssistantManager(appContext) { recognizedText, candidates ->
+                    VoiceAssistantManager(
+                        context = appContext,
+                        onBeforeStartListening = { tts.stop() }
+                    ) { recognizedText, candidates ->
                         VoiceIntentHelper.handleRecognizedVoiceCommand(
                             appContext = appContext,
                             repository = repository,

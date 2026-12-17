@@ -651,6 +651,7 @@ fun HomeScreen(
         val isMobileBottomShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.MOBILE_BOTTOM_BAR
         val isTabletRailShell = capabilityProfile.uiShellMode == com.duytv.app.util.HardwareOptimizer.UiShellMode.TABLET_NAV_RAIL
         val epgMinuteBucket = currentHeartbeatMillis / 60_000L
+        val epgRevision by com.duytv.app.data.EpgManager.epgRevision.collectAsState()
         val hotMatchAlert = remember(tvSportsData, currentHeartbeatMillis / 30_000L) {
             com.duytv.app.util.MatchAlertEngine.findHotMatchAlert(tvSportsData?.matches.orEmpty(), currentHeartbeatMillis)
         }
@@ -1617,6 +1618,7 @@ fun HomeScreen(
                                                 TvChannelCard(
                                                     channel = channel,
                                                     epgMinuteBucket = epgMinuteBucket,
+                                                    epgRevision = epgRevision,
                                                     onClick = {
                                                         val ranked = AppCacheManager.rankHealthyStreams(channel.name, channel.allStreamUrls())
                                                         onPlayLiveStream(channel.name, ranked.firstOrNull() ?: channel.streamUrl, channel.logoUrl, ranked.drop(1))
@@ -1988,6 +1990,7 @@ fun HomeScreen(
                                                     TvChannelCard(
                                                         channel = channel,
                                                         epgMinuteBucket = epgMinuteBucket,
+                                                        epgRevision = epgRevision,
                                                         onClick = {
                                                             val ranked = AppCacheManager.rankHealthyStreams(channel.name, channel.allStreamUrls())
                                                             onPlayLiveStream(channel.name, ranked.firstOrNull() ?: channel.streamUrl, channel.logoUrl, ranked.drop(1))
