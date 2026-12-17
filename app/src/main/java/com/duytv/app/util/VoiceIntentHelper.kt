@@ -476,9 +476,9 @@ object VoiceIntentHelper {
         val channels = AppCacheManager.activeChannels.ifEmpty {
             MovieRepository.getVerifiedOfficialChannels()
         }
-        val bestCandidate = VoiceCommandParser.selectBestCandidate(candidates, channels)
+        val (bestCandidate, parsedBest) = VoiceCommandParser.resolveBestCommand(candidates, channels)
         val rawQuery = (if (bestCandidate.isNotBlank()) bestCandidate else recognizedText).trim()
-        val localCmd = VoiceCommandParser.parse(rawQuery, channels)
+        val localCmd = if (bestCandidate.isNotBlank()) parsedBest else VoiceCommandParser.parse(rawQuery, channels)
 
         fun runAppCommand(cmd: VoiceCommand) {
             when (cmd) {
@@ -504,15 +504,15 @@ object VoiceIntentHelper {
                                         "Dạ, đang mở kênh ${matchedCh.channel.name}"
                                     )
                                 } else {
+                                    launchYouTubeSearch(appContext, cmd.query)
                                     speak("YouTube: ${cmd.query.uppercase()}", "Dạ, em mở ${cmd.query} trên YouTube cho anh") {
-                                        launchYouTubeSearch(appContext, cmd.query)
                                         onExternalActionDone()
                                     }
                                 }
                             }
                         } catch (_: Exception) {
+                            launchYouTubeSearch(appContext, cmd.query)
                             speak("YouTube: ${cmd.query.uppercase()}", "Dạ, em mở ${cmd.query} trên YouTube cho anh") {
-                                launchYouTubeSearch(appContext, cmd.query)
                                 onExternalActionDone()
                             }
                         }
@@ -646,8 +646,8 @@ object VoiceIntentHelper {
                     }
                 }
                 is VoiceCommand.OpenSetting -> {
+                    launchSettingIntent(appContext, cmd.settingType)
                     speak("Đang mở cài đặt...", "Dạ, đang mở cài đặt") {
-                        launchSettingIntent(appContext, cmd.settingType)
                         onExternalActionDone()
                     }
                 }
@@ -738,12 +738,12 @@ object VoiceIntentHelper {
                 is VoiceCommand.SystemAction -> {
                     when (cmd.type) {
                         VoiceCommand.SystemActionType.HOME -> {
+                            val wentHome = DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+                            if (!wentHome) {
+                                onSystemHome()
+                            }
                             speak("Về trang chủ", "Dạ, về trang chủ") {
-                                if (!DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) {
-                                    onSystemHome()
-                                } else {
-                                    onExternalActionDone()
-                                }
+                                if (wentHome) onExternalActionDone()
                             }
                         }
                         VoiceCommand.SystemActionType.POWER -> {
@@ -758,48 +758,52 @@ object VoiceIntentHelper {
                             }
                         }
                         VoiceCommand.SystemActionType.WAKEUP -> {
+                            try {
+                                val pm = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                                @Suppress("DEPRECATION")
+                                val wl = pm?.newWakeLock(
+                                    android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                                    android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                                    android.os.PowerManager.ON_AFTER_RELEASE,
+                                    "DuyTV:ScreenWakeUpAction"
+                                )
+                                wl?.acquire(3000L)
+                            } catch (_: Exception) {}
                             speak("Bật màn hình", "Dạ, đã bật màn hình cho anh") {
-                                try {
-                                    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
-                                    @Suppress("DEPRECATION")
-                                    val wl = pm?.newWakeLock(
-                                        android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
-                                        android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
-                                        android.os.PowerManager.ON_AFTER_RELEASE,
-                                        "DuyTV:ScreenWakeUpAction"
-                                    )
-                                    wl?.acquire(3000L)
-                                } catch (_: Exception) {}
                                 onExternalActionDone()
                             }
                         }
                         VoiceCommand.SystemActionType.BACK -> {
+                            val wentBack = DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                            if (!wentBack) {
+                                onSystemBack()
+                            }
                             speak("Quay lại", "Dạ, quay lại") {
-                                if (!DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)) {
-                                    onSystemBack()
-                                } else {
-                                    onExternalActionDone()
-                                }
+                                if (wentBack) onExternalActionDone()
                             }
                         }
                         VoiceCommand.SystemActionType.RECENTS -> {
+                            DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
                             speak("Ứng dụng gần đây", "Dạ, mở đa nhiệm") {
-                                DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
                                 onExternalActionDone()
                             }
                         }
                         VoiceCommand.SystemActionType.QUICK_SETTINGS -> {
+                            DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                             speak("Cài đặt nhanh", "Dạ, mở bảng điều khiển nhanh") {
-                                DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                                 onExternalActionDone()
                             }
                         }
                         VoiceCommand.SystemActionType.SCREENSHOT -> {
-                            speak("Chụp màn hình", "Dạ, đã chụp màn hình") {
+                            // Ẩn VoiceOverlay trước khi chụp 180ms để ảnh chụp màn hình sạch 100%, không bị dính thanh mic!
+                            voiceManager.cancel()
+                            onExternalActionDone()
+                            scope.launch {
+                                delay(180L)
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                                     DuyVoiceAccessibilityService.performTvGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
                                 }
-                                onExternalActionDone()
+                                ttsAssistant.speak("Dạ, đã chụp màn hình")
                             }
                         }
                     }
@@ -826,8 +830,8 @@ object VoiceIntentHelper {
                             onExternalActionDone()
                         }
                     } else if (isExplicitYt) {
+                        launchYouTubeSearch(appContext, cmd.rawText)
                         speak("YouTube: ${cmd.rawText.uppercase()}", "Dạ, em mở nội dung này trên YouTube cho anh") {
-                            launchYouTubeSearch(appContext, cmd.rawText)
                             onExternalActionDone()
                         }
                     } else if (rawLower.contains("phim") || rawLower.length >= 3) {
@@ -1013,8 +1017,8 @@ object VoiceIntentHelper {
                             }
                         }
                         is VoiceCommand.OpenSetting -> {
+                            launchSettingIntent(appContext, mapped.settingType)
                             speak(tts, tts) {
-                                launchSettingIntent(appContext, mapped.settingType)
                                 onExternalActionDone()
                             }
                         }
@@ -1046,8 +1050,8 @@ object VoiceIntentHelper {
             when (primaryStep.action) {
                 "search_youtube" -> {
                     val q = primaryStep.query ?: rawQuery
+                    launchYouTubeSearch(appContext, q)
                     speak("YouTube: ${q.uppercase()}", tts ?: "Dạ, em mở trên YouTube cho anh") {
-                        launchYouTubeSearch(appContext, q)
                         onExternalActionDone()
                     }
                 }

@@ -38,6 +38,7 @@ fun TvChannelCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     epgMinuteBucket: Long = System.currentTimeMillis() / 60_000L,
+    epgRevision: Int = 0,
     onLongClick: (() -> Unit)? = null
 ) {
     val inter = remember { MutableInteractionSource() }
@@ -56,7 +57,7 @@ fun TvChannelCard(
             .trim()
             .take(12)
     }
-    val programInfo = remember(channel.name, epgMinuteBucket) {
+    val programInfo = remember(channel.name, epgMinuteBucket, epgRevision) {
         EpgManager.getCurrentProgramInfo(channel.name, epgMinuteBucket * 60_000L)
     }
     val currentShow = remember(programInfo) {

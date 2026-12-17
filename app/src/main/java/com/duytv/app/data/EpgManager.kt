@@ -2,6 +2,9 @@ package com.duytv.app.data
 
 import android.content.Context
 import com.google.gson.JsonParser
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.Request
 import java.io.File
 import java.text.Normalizer
@@ -51,6 +54,9 @@ object EpgManager {
 
     @Volatile
     private var realtimeChannels: Map<String, List<LiveProgramInfo>> = emptyMap()
+
+    private val _epgRevision = MutableStateFlow(0)
+    val epgRevision: StateFlow<Int> = _epgRevision.asStateFlow()
 
     @Volatile
     private var lastFetchTimeMs: Long = 0L
@@ -250,6 +256,7 @@ object EpgManager {
             }
             if (parsed.isNotEmpty()) {
                 realtimeChannels = parsed
+                _epgRevision.value = _epgRevision.value + 1
             }
             parsed.size
         } catch (_: Exception) {

@@ -12,7 +12,6 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.Locale
 
 sealed class VoiceState {
     object Idle : VoiceState()
@@ -24,10 +23,18 @@ sealed class VoiceState {
 
 class VoiceAssistantManager(
     private val context: Context,
+    private val onBeforeStartListening: (() -> Unit)? = null,
     private val onResult: VoiceAssistantManager.(String, List<String>) -> Unit
 ) {
     companion object {
         private const val TAG = "VoiceAssistantManager"
+        private const val COMPLETE_SILENCE_MS = 850
+        private const val POSSIBLY_COMPLETE_SILENCE_MS = 700
+        private const val MINIMUM_SPEECH_MS = 600
+        private const val SHORT_SILENCE_WATCHDOG_MS = 800L
+        private const val LONG_SEARCH_SILENCE_WATCHDOG_MS = 1200L
+        private const val STOP_RESULT_WATCHDOG_MS = 1500L
+        private const val SUCCESS_RESET_MS = 1100L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -37,12 +44,16 @@ class VoiceAssistantManager(
 
     @Volatile
     private var isDestroyed = false
+    @Volatile
     private var isListening = false
+    private var activeSessionId = 0L
     private var hasDispatchedResult = false
     private var lastPartialMatches: List<String> = emptyList()
+    private var lastPartialText: String = ""
     private var resetRunnable: Runnable? = null
     private var quickTriggerConfirmRunnable: Runnable? = null
     private var stopResultWatchdog: Runnable? = null
+    private var silenceWatchdogRunnable: Runnable? = null
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
     private var audioFocusRequest: android.media.AudioFocusRequest? = null
 
@@ -77,15 +88,55 @@ class VoiceAssistantManager(
         } catch (_: Exception) {}
     }
 
-    private val silenceWatchdog = Runnable {
-        if (isListening) {
-            Log.d(TAG, "Silence watchdog triggered -> gọi stopListening()")
-            stopListening()
+    private fun clearPendingTimers() {
+        resetRunnable?.let { mainHandler.removeCallbacks(it) }
+        resetRunnable = null
+        quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+        quickTriggerConfirmRunnable = null
+        stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+        stopResultWatchdog = null
+        silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        silenceWatchdogRunnable = null
+    }
+
+    private fun createFreshSpeechRecognizer(sessionId: Long): SpeechRecognizer {
+        // Ưu tiên chọn RecognitionService nền khác DuyTV (Google/Katniss STT) để tránh tự đệ quy
+        // khi DuyTV đã thay thế Google Voice làm VoiceInteractionService (ROLE_ASSISTANT) mặc định!
+        val externalStt = com.duytv.app.service.AssistantRoleHelper.resolveExternalRecognitionComponent(context)
+        return (if (externalStt != null) {
+            SpeechRecognizer.createSpeechRecognizer(context, externalStt)
+        } else {
+            SpeechRecognizer.createSpeechRecognizer(context)
+        }).apply {
+            setRecognitionListener(createListener(sessionId))
+        }
+    }
+
+    /**
+     * Khởi tạo ấm SpeechRecognizer ở nền (Main Thread) giúp bấm nút Micro lần đầu phản hồi tức thì (giảm 200-500ms cold-bind).
+     */
+    fun warmUp() {
+        if (isDestroyed) return
+        mainHandler.post {
+            if (isDestroyed || speechRecognizer != null || !isAvailable()) return@post
+            try {
+                speechRecognizer = createFreshSpeechRecognizer(activeSessionId)
+                Log.d(TAG, "SpeechRecognizer pre-warmed successfully")
+            } catch (e: Exception) {
+                Log.w(TAG, "SpeechRecognizer warmUp skipped: ${e.message}")
+            }
         }
     }
 
     fun isAvailable(): Boolean {
         return SpeechRecognizer.isRecognitionAvailable(context)
+    }
+
+    /**
+     * Cho phép kích hoạt phiên lắng nghe mới ngay cả khi đang hiển thị toast Success/Error (không khóa 1.6s giữa 2 lệnh liên tiếp).
+     */
+    fun canAcceptNewTrigger(): Boolean {
+        return !isDestroyed && !isListening
     }
 
     fun startListening() {
@@ -98,14 +149,17 @@ class VoiceAssistantManager(
                 return@post
             }
 
-            // Hủy lịch reset và silence watchdog trước đó
-            resetRunnable?.let { mainHandler.removeCallbacks(it) }
-            quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
-            quickTriggerConfirmRunnable = null
-            stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
-            stopResultWatchdog = null
-            mainHandler.removeCallbacks(silenceWatchdog)
+            // Ngắt TTS đang đọc (nếu có) trước khi mở micro để tránh âm TV lọt ngược vào micro
+            try {
+                onBeforeStartListening?.invoke()
+            } catch (_: Exception) {}
+
+            // Tăng sessionId đơn điệu để vô hiệu hóa mọi callback/onError trễ của phiên trước (Red-Team Race Guard)
+            activeSessionId++
+            val sessionId = activeSessionId
+            clearPendingTimers()
             lastPartialMatches = emptyList()
+            lastPartialText = ""
             hasDispatchedResult = false
 
             if (!isAvailable()) {
@@ -116,20 +170,16 @@ class VoiceAssistantManager(
 
             try {
                 if (speechRecognizer == null) {
-                    // Ưu tiên chọn RecognitionService nền khác DuyTV (Google/Katniss STT) để tránh tự đệ quy
-                    // khi DuyTV đã thay thế Google Voice làm VoiceInteractionService (ROLE_ASSISTANT) mặc định!
-                    val externalStt = com.duytv.app.service.AssistantRoleHelper.resolveExternalRecognitionComponent(context)
-                    speechRecognizer = (if (externalStt != null) {
-                        SpeechRecognizer.createSpeechRecognizer(context, externalStt)
-                    } else {
-                        SpeechRecognizer.createSpeechRecognizer(context)
-                    }).apply {
-                        setRecognitionListener(createListener())
-                    }
+                    speechRecognizer = createFreshSpeechRecognizer(sessionId)
                 } else {
                     try {
                         speechRecognizer?.cancel()
-                    } catch (_: Exception) {}
+                        speechRecognizer?.setRecognitionListener(createListener(sessionId))
+                    } catch (_: Exception) {
+                        // Tự động hồi sinh Binder nếu SpeechRecognizer nền bị LMK/Google App tái khởi động
+                        try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                        speechRecognizer = createFreshSpeechRecognizer(sessionId)
+                    }
                 }
 
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -140,16 +190,23 @@ class VoiceAssistantManager(
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMPLETE_SILENCE_MS)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, POSSIBLY_COMPLETE_SILENCE_MS)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, MINIMUM_SPEECH_MS)
                 }
 
                 requestAudioDucking()
-                speechRecognizer?.startListening(intent)
+                try {
+                    speechRecognizer?.startListening(intent)
+                } catch (_: Exception) {
+                    // Tự phục hồi 1 lần nếu Binder warmUp đã hết hạn
+                    try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                    speechRecognizer = createFreshSpeechRecognizer(sessionId)
+                    speechRecognizer?.startListening(intent)
+                }
                 isListening = true
                 _state.value = VoiceState.Listening(0f)
-                Log.d(TAG, "speechRecognizer.startListening started successfully")
+                Log.d(TAG, "speechRecognizer.startListening started successfully (session=$sessionId)")
             } catch (e: Exception) {
                 abandonAudioDucking()
                 Log.e(TAG, "Lỗi khi bắt đầu nhận diện giọng nói", e)
@@ -164,7 +221,9 @@ class VoiceAssistantManager(
         if (isDestroyed) return
         mainHandler.post {
             if (isDestroyed) return@post
-            mainHandler.removeCallbacks(silenceWatchdog)
+            val sessionId = activeSessionId
+            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            silenceWatchdogRunnable = null
             quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
             quickTriggerConfirmRunnable = null
             stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
@@ -172,14 +231,16 @@ class VoiceAssistantManager(
             if (isListening) {
                 try {
                     speechRecognizer?.stopListening()
-                    _state.value = VoiceState.Processing("Đang phân tích...")
+                    _state.value = VoiceState.Processing(lastPartialText.ifBlank { "Đang phân tích..." })
                     val watchdog = Runnable {
-                        if (isDestroyed || hasDispatchedResult) return@Runnable
+                        if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) return@Runnable
                         isListening = false
                         val fallback = lastPartialMatches
                         lastPartialMatches = emptyList()
+                        lastPartialText = ""
                         if (fallback.isNotEmpty()) {
                             hasDispatchedResult = true
+                            try { speechRecognizer?.cancel() } catch (_: Exception) {}
                             this@VoiceAssistantManager.onResult(fallback.first().trim(), fallback)
                         } else {
                             abandonAudioDucking()
@@ -187,7 +248,7 @@ class VoiceAssistantManager(
                         }
                     }
                     stopResultWatchdog = watchdog
-                    mainHandler.postDelayed(watchdog, 3500L)
+                    mainHandler.postDelayed(watchdog, STOP_RESULT_WATCHDOG_MS)
                 } catch (e: Exception) {
                     isListening = false
                     Log.e(TAG, "Lỗi dừng nhận diện giọng nói", e)
@@ -198,14 +259,12 @@ class VoiceAssistantManager(
 
     fun cancel() {
         mainHandler.post {
+            activeSessionId++
             abandonAudioDucking()
-            resetRunnable?.let { mainHandler.removeCallbacks(it) }
-            quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
-            quickTriggerConfirmRunnable = null
-            stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
-            stopResultWatchdog = null
-            mainHandler.removeCallbacks(silenceWatchdog)
+            clearPendingTimers()
             isListening = false
+            lastPartialMatches = emptyList()
+            lastPartialText = ""
             try {
                 speechRecognizer?.cancel()
             } catch (_: Exception) {}
@@ -229,7 +288,7 @@ class VoiceAssistantManager(
             if (isDestroyed) return@post
             isListening = false
             _state.value = VoiceState.Success(message)
-            scheduleReset(1600)
+            scheduleReset(SUCCESS_RESET_MS)
         }
     }
 
@@ -276,10 +335,9 @@ class VoiceAssistantManager(
         hasDispatchedResult = true
         mainHandler.removeCallbacksAndMessages(null)
         mainHandler.post {
+            activeSessionId++
             abandonAudioDucking()
-            resetRunnable = null
-            quickTriggerConfirmRunnable = null
-            stopResultWatchdog = null
+            clearPendingTimers()
             isListening = false
             try {
                 speechRecognizer?.destroy()
@@ -289,18 +347,38 @@ class VoiceAssistantManager(
         }
     }
 
-    private fun createListener(): RecognitionListener {
+    private fun dispatchPartialImmediate(sessionId: Long, partial: String, partialMatches: List<String>) {
+        if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) return
+        silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        silenceWatchdogRunnable = null
+        quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+        quickTriggerConfirmRunnable = null
+        stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
+        stopResultWatchdog = null
+        isListening = false
+        hasDispatchedResult = true
+        lastPartialMatches = emptyList()
+        lastPartialText = ""
+        // Giải phóng micro tức thì 0ms bằng cancel() (an toàn nhờ sessionId + hasDispatchedResult guard)
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {}
+        this@VoiceAssistantManager.onResult(partial, partialMatches)
+    }
+
+    private fun createListener(sessionId: Long): RecognitionListener {
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                if (isDestroyed) return
-                Log.d(TAG, "onReadyForSpeech")
+                if (isDestroyed || sessionId != activeSessionId) return
+                Log.d(TAG, "onReadyForSpeech (session=$sessionId)")
                 _state.value = VoiceState.Listening(0f)
             }
 
             override fun onBeginningOfSpeech() {
-                if (isDestroyed) return
-                Log.d(TAG, "onBeginningOfSpeech")
-                mainHandler.removeCallbacks(silenceWatchdog)
+                if (isDestroyed || sessionId != activeSessionId) return
+                Log.d(TAG, "onBeginningOfSpeech (session=$sessionId)")
+                silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                silenceWatchdogRunnable = null
                 _state.value = VoiceState.Listening(5f)
             }
 
@@ -311,22 +389,21 @@ class VoiceAssistantManager(
             override fun onBufferReceived(buffer: ByteArray?) {}
 
             override fun onEndOfSpeech() {
-                if (isDestroyed) return
-                Log.d(TAG, "onEndOfSpeech")
-                mainHandler.removeCallbacks(silenceWatchdog)
+                if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) return
+                Log.d(TAG, "onEndOfSpeech (session=$sessionId)")
+                silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                silenceWatchdogRunnable = null
                 isListening = false
-                _state.value = VoiceState.Processing("Đang xử lý khẩu lệnh...")
+                _state.value = VoiceState.Processing(lastPartialText.ifBlank { "Đang xử lý khẩu lệnh..." })
             }
 
             override fun onError(error: Int) {
-                if (isDestroyed || hasDispatchedResult) {
-                    Log.d(TAG, "Ignoring onError($error) because destroyed or result already dispatched.")
+                if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) {
+                    Log.d(TAG, "Ignoring stale/post-dispatch onError($error) for session=$sessionId (active=$activeSessionId)")
                     return
                 }
-                Log.w(TAG, "RecognitionListener onError: $error, lastPartial=$lastPartialMatches")
-                mainHandler.removeCallbacks(silenceWatchdog)
-                stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
-                stopResultWatchdog = null
+                Log.w(TAG, "RecognitionListener onError: $error (session=$sessionId), lastPartial=$lastPartialMatches")
+                clearPendingTimers()
                 isListening = false
                 if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                     !hasDispatchedResult && lastPartialMatches.isNotEmpty()
@@ -334,6 +411,7 @@ class VoiceAssistantManager(
                     val fallback = lastPartialMatches
                     hasDispatchedResult = true
                     lastPartialMatches = emptyList()
+                    lastPartialText = ""
                     Log.d(TAG, "Fallback to lastPartialMatches onError($error): ${fallback.firstOrNull()}")
                     this@VoiceAssistantManager.onResult(fallback.first().trim(), fallback)
                     return
@@ -358,12 +436,8 @@ class VoiceAssistantManager(
             }
 
             override fun onResults(results: Bundle?) {
-                if (isDestroyed) return
-                mainHandler.removeCallbacks(silenceWatchdog)
-                quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
-                quickTriggerConfirmRunnable = null
-                stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
-                stopResultWatchdog = null
+                if (isDestroyed || sessionId != activeSessionId) return
+                clearPendingTimers()
                 isListening = false
                 if (hasDispatchedResult) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
@@ -379,8 +453,9 @@ class VoiceAssistantManager(
                     }
                 }
                 val bestMatch = mergedCandidates.firstOrNull()
-                Log.d(TAG, "onResults: bestMatch=$bestMatch, merged=$mergedCandidates")
+                Log.d(TAG, "onResults (session=$sessionId): bestMatch=$bestMatch, merged=$mergedCandidates")
                 lastPartialMatches = emptyList()
+                lastPartialText = ""
                 if (!bestMatch.isNullOrBlank()) {
                     hasDispatchedResult = true
                     this@VoiceAssistantManager.onResult(bestMatch, mergedCandidates)
@@ -391,71 +466,74 @@ class VoiceAssistantManager(
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                if (isDestroyed || hasDispatchedResult) return
+                if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) return
                 val partialMatches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                 val partial = partialMatches.firstOrNull()?.trim()
                 if (!partial.isNullOrBlank()) {
+                    val isSamePartial = partial.equals(lastPartialText, ignoreCase = true)
                     lastPartialMatches = partialMatches
+                    lastPartialText = partial
                     _state.value = VoiceState.Processing(partial)
-                    quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
-                    quickTriggerConfirmRunnable = null
 
-                    // Zero-Latency Ear-Trigger thông minh:
-                    // - Lệnh dứt khoát không nối tiếp ("dừng", "vtv3", "htv7", "tắt tiếng"...) -> kích hoạt ngay 0ms.
-                    // - Lệnh có thể nối tiếp (âm lượng, YouTube, kênh 1 chữ số SCTV1->SCTV14 / VTV1->VTV10 / kênh 1..9, bóng đá) -> chờ ngắn 450-850ms để không cắt giữa câu!
-                    if (VoiceCommandParser.isQuickTriggerCommand(partial)) {
-                        val normP = VoiceCommandParser.normalizeQuery(partial)
-                        val isVolumePrefix = normP.startsWith("tăng âm") || normP.startsWith("giảm âm") ||
-                            normP.startsWith("tăng loa") || normP.startsWith("giảm loa") ||
-                            normP == "to hơn" || normP == "to lên" || normP == "lớn hơn" ||
-                            normP == "nhỏ hơn" || normP == "nhỏ lại" || normP == "nhỏ xuống"
-                        val isYoutubePrefix = normP == "youtube" || normP == "mở youtube" || normP == "bật youtube" || normP == "vào youtube"
-                        val isExtendableChannelOrTopic = Regex("""(?:sctv\s*[12]|vtv\s*1|(?:kênh|đài|số)\s*[1-9])$""").containsMatchIn(normP) ||
-                            normP.endsWith("bóng đá") || normP.endsWith("thời sự") || normP.endsWith("tin tức")
-                        if (isVolumePrefix || isYoutubePrefix || isExtendableChannelOrTopic) {
-                            val waitMs = when {
-                                isVolumePrefix -> 850L
-                                isExtendableChannelOrTopic -> 650L
-                                else -> 450L
-                            }
-                            val confirm = Runnable {
-                                if (!isDestroyed && !hasDispatchedResult && isListening) {
-                                    mainHandler.removeCallbacks(silenceWatchdog)
-                                    isListening = false
-                                    hasDispatchedResult = true
-                                    try { speechRecognizer?.stopListening() } catch (_: Exception) {}
-                                    this@VoiceAssistantManager.onResult(partial, partialMatches)
-                                }
-                            }
-                            quickTriggerConfirmRunnable = confirm
-                            mainHandler.postDelayed(confirm, waitMs)
-                            return
-                        }
-                        Log.d(TAG, "Quick command matched onPartialResults: $partial -> Fast execute 0ms!")
-                        mainHandler.removeCallbacks(silenceWatchdog)
-                        isListening = false
-                        hasDispatchedResult = true
-                        try {
-                            speechRecognizer?.stopListening()
-                        } catch (_: Exception) {}
-                        this@VoiceAssistantManager.onResult(partial, partialMatches)
+                    // Chống STT gửi lặp chuỗi partial giống hệt nhau trong lúc im lặng làm reset bộ đếm thời gian
+                    if (isSamePartial && (quickTriggerConfirmRunnable != null || silenceWatchdogRunnable != null)) {
                         return
                     }
 
-                    // Tự động chốt lệnh (1150ms cho lệnh ngắn, 1750ms cho câu tìm phim/nhạc dài để remote Bluetooth không cắt giữa chừng)
-                    val lowPartial = partial.trim().lowercase()
-                    val wordCount = lowPartial.split(Regex("\\s+")).count { it.isNotBlank() }
-                    val isLongSearchPrefix = lowPartial.startsWith("mở phim") ||
-                        lowPartial.startsWith("tìm phim") ||
-                        lowPartial.startsWith("xem phim") ||
-                        lowPartial.startsWith("bật phim") ||
-                        lowPartial.startsWith("mở nhạc") ||
-                        lowPartial.startsWith("tìm ") ||
-                        lowPartial.contains("youtube") ||
-                        lowPartial.contains("karaoke")
-                    val silenceDelayMs = if (!isLongSearchPrefix && wordCount in 1..4) 1150L else 1750L
-                    mainHandler.removeCallbacks(silenceWatchdog)
-                    mainHandler.postDelayed(silenceWatchdog, silenceDelayMs)
+                    quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+                    quickTriggerConfirmRunnable = null
+
+                    // ⚡ Real-Time 3-Tier Partial Dispatch Engine:
+                    // - INSTANT (0ms): thực thi ngay lập tức không chờ hết câu.
+                    // - SHORT_CONFIRM (380-520ms): chờ rất ngắn tránh cắt giữa câu nối tiếp rồi thực thi ngay.
+                    // - WAIT_MORE: dùng silence watchdog thích ứng (800ms lệnh ngắn / 1200ms tìm phim-nhạc).
+                    val plan = VoiceCommandParser.evaluatePartialDispatch(partial)
+                    when (plan.mode) {
+                        PartialDispatchMode.INSTANT -> {
+                            Log.d(TAG, "⚡ INSTANT 0ms partial execute (session=$sessionId): '$partial'")
+                            dispatchPartialImmediate(sessionId, partial, partialMatches)
+                            return
+                        }
+                        PartialDispatchMode.SHORT_CONFIRM -> {
+                            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                            silenceWatchdogRunnable = null
+                            val confirm = Runnable {
+                                if (!isDestroyed && sessionId == activeSessionId && !hasDispatchedResult && isListening) {
+                                    Log.d(TAG, "⚡ SHORT_CONFIRM ${plan.delayMs}ms execute (session=$sessionId): '$partial'")
+                                    dispatchPartialImmediate(sessionId, partial, partialMatches)
+                                }
+                            }
+                            quickTriggerConfirmRunnable = confirm
+                            mainHandler.postDelayed(confirm, plan.delayMs)
+                            return
+                        }
+                        PartialDispatchMode.WAIT_MORE -> {
+                            val lowPartial = partial.lowercase()
+                            val wordCount = lowPartial.split(' ').count { it.isNotBlank() }
+                            val isLongSearchPrefix = lowPartial.startsWith("mở phim") ||
+                                lowPartial.startsWith("tìm phim") ||
+                                lowPartial.startsWith("xem phim") ||
+                                lowPartial.startsWith("bật phim") ||
+                                lowPartial.startsWith("mở nhạc") ||
+                                lowPartial.startsWith("tìm ") ||
+                                lowPartial.contains("youtube") ||
+                                lowPartial.contains("karaoke")
+                            val silenceDelayMs = if (!isLongSearchPrefix && wordCount in 1..4) {
+                                SHORT_SILENCE_WATCHDOG_MS
+                            } else {
+                                LONG_SEARCH_SILENCE_WATCHDOG_MS
+                            }
+                            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val watchdog = Runnable {
+                                if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult) {
+                                    Log.d(TAG, "Silence watchdog (${silenceDelayMs}ms, session=$sessionId) -> stopListening()")
+                                    stopListening()
+                                }
+                            }
+                            silenceWatchdogRunnable = watchdog
+                            mainHandler.postDelayed(watchdog, silenceDelayMs)
+                        }
+                    }
                 }
             }
 

@@ -1904,7 +1904,10 @@ private fun PlayerScreenContent(
     val ttsAssistant = remember { VoiceTtsFeedback(context) }
 
     val voiceManager = remember {
-        VoiceAssistantManager(context) { recognizedText, candidates ->
+        VoiceAssistantManager(
+            context = context,
+            onBeforeStartListening = { ttsAssistant.stop() }
+        ) { recognizedText, candidates ->
             val player = currentExoPlayer
             fun speakAndReport(message: String, ttsPhrase: String = message, onDone: (() -> Unit)? = null) {
                 com.duytv.app.util.VoiceIntentHelper.speakAndReport(
@@ -1925,14 +1928,12 @@ private fun PlayerScreenContent(
                         switchToChannel(cmd.index)
                     }
                     is VoiceCommand.OpenApp -> {
-                        speakAndReport("Đang mở: ${cmd.target.uppercase()}", "Dạ, đang mở ứng dụng ${cmd.target}") {
-                            com.duytv.app.util.VoiceIntentHelper.launchAppByQuery(context, cmd.target)
-                        }
+                        com.duytv.app.util.VoiceIntentHelper.launchAppByQuery(context, cmd.target)
+                        speakAndReport("Đang mở: ${cmd.target.uppercase()}", "Dạ, đang mở ứng dụng ${cmd.target}")
                     }
                     is VoiceCommand.YouTubeSearch -> {
-                        speakAndReport("YouTube: ${cmd.query.uppercase()}", "Dạ, đang tìm trên YouTube: ${cmd.query}") {
-                            com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.query)
-                        }
+                        com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.query)
+                        speakAndReport("YouTube: ${cmd.query.uppercase()}", "Dạ, đang tìm trên YouTube: ${cmd.query}")
                     }
                     is VoiceCommand.AdjustVolume -> {
                         val newPct = com.duytv.app.util.VoiceIntentHelper.applySystemVolumeAdjust(
@@ -2080,9 +2081,14 @@ private fun PlayerScreenContent(
                                 com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
                             }
                             VoiceCommand.SystemActionType.SCREENSHOT -> {
-                                speakAndReport("Chụp màn hình", "Dạ, đã chụp màn hình")
-                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                                    com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                                // Ẩn VoiceOverlay 180ms trước khi chụp để ảnh sạch, không bị dính khung mic
+                                cancel()
+                                scope.launch {
+                                    kotlinx.coroutines.delay(180L)
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                                        com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                                    }
+                                    ttsAssistant.speak("Dạ, đã chụp màn hình")
                                 }
                             }
                         }
@@ -2366,15 +2372,13 @@ private fun PlayerScreenContent(
                                         speakAndReport("Đang mở: ${matchedCh.channel.name}", "Dạ, đang mở kênh ${matchedCh.channel.name}")
                                         switchToChannel(matchedCh.index)
                                     } else {
-                                        speakAndReport("YouTube: ${cmd.query.uppercase()}", "Dạ, em mở ${cmd.query} trên YouTube cho anh") {
-                                            com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.query)
-                                        }
+                                        com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.query)
+                                        speakAndReport("YouTube: ${cmd.query.uppercase()}", "Dạ, em mở ${cmd.query} trên YouTube cho anh")
                                     }
                                 }
                             } catch (e: Exception) {
-                                speakAndReport("YouTube: ${cmd.query.uppercase()}", "Dạ, em mở ${cmd.query} trên YouTube cho anh") {
-                                    com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.query)
-                                }
+                                com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.query)
+                                speakAndReport("YouTube: ${cmd.query.uppercase()}", "Dạ, em mở ${cmd.query} trên YouTube cho anh")
                             }
                         }
                     }
@@ -2399,9 +2403,8 @@ private fun PlayerScreenContent(
                                 switchToChannel(0)
                             }
                         } else if (cmd.rawText.isNotBlank()) {
-                            speakAndReport("YouTube: ${cmd.rawText.uppercase()}", "Dạ, em mở nội dung này trên YouTube cho anh") {
-                                com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.rawText)
-                            }
+                            com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.rawText)
+                            speakAndReport("YouTube: ${cmd.rawText.uppercase()}", "Dạ, em mở nội dung này trên YouTube cho anh")
                         } else {
                             speakAndReport("Chưa rõ lệnh", "Dạ, em chưa hiểu câu lệnh này")
                         }
@@ -2410,12 +2413,12 @@ private fun PlayerScreenContent(
             }
 
             val channels = if (currentAvailableChannels.isNotEmpty()) currentAvailableChannels else MovieRepository.getVerifiedOfficialChannels()
-            val bestCandidate = VoiceCommandParser.selectBestCandidate(candidates, channels)
+            val (bestCandidate, parsedBest) = VoiceCommandParser.resolveBestCommand(candidates, channels)
             val rawQuery = (if (bestCandidate.isNotBlank()) bestCandidate else recognizedText).trim()
             android.util.Log.i("VoiceCommandParser", "🎤 [VOICE INPUT BEST]: '$rawQuery' (từ danh sách: $candidates)")
 
-            // 1. Phân tích khẩu lệnh cục bộ tức thì 0ms (Zero-Latency Local Reflex)
-            val localCmd = VoiceCommandParser.parse(rawQuery, channels)
+            // 1. Phân tích khẩu lệnh cục bộ tức thì 0ms (Zero-Latency Local Reflex — 1 lượt duy nhất!)
+            val localCmd = if (bestCandidate.isNotBlank()) parsedBest else VoiceCommandParser.parse(rawQuery, channels)
 
             // 2. NẾU LÀ LỆNH ĐIỀU KHIỂN RÕ RÀNG (Kênh truyền hình, Nhà đài, Âm lượng, Playback, Cài đặt, YouTube, App, Phim rõ ràng):
             // THỰC THI NGAY LẬP TỨC 0ms - TUYỆT ĐỐI KHÔNG CHỜ MẠNG, KHÔNG QUA AI!
@@ -2438,9 +2441,8 @@ private fun PlayerScreenContent(
                             "search_youtube" -> {
                                 val q = aiAction.query ?: rawQuery
                                 val tts = aiAction.ttsReply ?: "Dạ, em mở ngay trên YouTube cho anh"
-                                speakAndReport("YouTube: ${q.uppercase()}", tts) {
-                                    com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, q)
-                                }
+                                com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, q)
+                                speakAndReport("YouTube: ${q.uppercase()}", tts)
                             }
                             "play_tv" -> {
                                 val q = aiAction.query ?: rawQuery
@@ -2490,7 +2492,12 @@ private fun PlayerScreenContent(
         }
     }
     DisposableEffect(Unit) {
+        com.duytv.app.MainActivity.playerVoiceManagerRef = java.lang.ref.WeakReference(voiceManager)
+        voiceManager.warmUp()
         onDispose {
+            if (com.duytv.app.MainActivity.playerVoiceManagerRef?.get() === voiceManager) {
+                com.duytv.app.MainActivity.playerVoiceManagerRef = null
+            }
             voiceManager.destroy()
             ttsAssistant.destroy()
         }
@@ -2552,8 +2559,8 @@ private fun PlayerScreenContent(
                 val now = System.currentTimeMillis()
                 if (action == KeyEvent.ACTION_DOWN) {
                     if (event.repeatCount == 0) {
-                        // Khử rung / chống dội phím (Debounce 800ms) để triệt tiêu hoàn toàn trùng lặp tín hiệu
-                        if (now - lastVoiceTriggerTimestampMs < 800L) {
+                        // Khử rung / chống dội phím (Debounce 450ms) giúp ra 2 lệnh liên tiếp cực mượt không bị khóa
+                        if (now - lastVoiceTriggerTimestampMs < 450L) {
                             return@listener true
                         }
                         lastVoiceTriggerTimestampMs = now
@@ -2566,8 +2573,8 @@ private fun PlayerScreenContent(
                         showQuickActionSheet = false
                         showQualityMenu = false
 
-                        // Bắt đầu lắng nghe ổn định - Tuyệt đối không hủy nếu đang nghe (tránh nhấp nháy UI)
-                        if (voiceManager.state.value is VoiceState.Idle) {
+                        // Bắt đầu lắng nghe tức thì (cho phép kích hoạt lại ngay cả khi đang hiện toast Success/Error)
+                        if (voiceManager.canAcceptNewTrigger()) {
                             voiceManager.startListening()
                         }
                     }
@@ -3063,7 +3070,7 @@ private fun PlayerScreenContent(
                             showQuickActionSheet = false
                             showQualityMenu = false
                             val vs = voiceManager.state.value
-                            if (vs is VoiceState.Idle) {
+                            if (voiceManager.canAcceptNewTrigger()) {
                                 voiceManager.startListening()
                             } else if (vs is VoiceState.Listening) {
                                 voiceManager.stopListening()
