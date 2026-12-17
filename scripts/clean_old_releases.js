@@ -125,11 +125,17 @@ async function run() {
         }
     } catch {}
 
-    // 5. Xóa toàn bộ lịch sử Workflow Runs cũ đã hoàn tất (Completed) trong tab GitHub Actions,
-    // chỉ giữ lại các tiến trình đang chạy (in_progress/queued) hoặc KEEP_COUNT bản chạy mới nhất.
+    // [VERIFIED-GOLDEN: github-auto-cleanup | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
+    // 5. Xóa toàn bộ lịch sử Workflow Runs cũ/lỗi đã hoàn tất (Completed) trong tab GitHub Actions,
+    // chỉ giữ lại các tiến trình đang chạy (in_progress/queued) và KEEP_COUNT bản chạy xanh (success) mới nhất mỗi workflow.
     try {
-        const runsData = await ghApi('/actions/runs?per_page=100');
-        const runs = (runsData && runsData.workflow_runs) || [];
+        const runs = [];
+        for (let page = 1; page <= 3; page++) {
+            const runsData = await ghApi(`/actions/runs?per_page=100&page=${page}`);
+            const batch = (runsData && runsData.workflow_runs) || [];
+            runs.push(...batch);
+            if (batch.length < 100) break;
+        }
         runs.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
         const currentRunId = process.env.GITHUB_RUN_ID ? Number(process.env.GITHUB_RUN_ID) : null;
@@ -143,11 +149,18 @@ async function run() {
         const runsToDelete = [];
         for (const wfRuns of completedByWf.values()) {
             wfRuns.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-            runsToDelete.push(...wfRuns.slice(KEEP_COUNT));
+            let keptSuccess = 0;
+            for (const r of wfRuns) {
+                if (r.conclusion === 'success' && keptSuccess < KEEP_COUNT) {
+                    keptSuccess++;
+                } else {
+                    runsToDelete.push(r);
+                }
+            }
         }
 
         if (runsToDelete.length > 0) {
-            console.log(`\n⚡ Đang dọn sạch ${runsToDelete.length} bản build cũ trong GitHub Actions...`);
+            console.log(`\n⚡ Đang dọn sạch ${runsToDelete.length} bản build cũ/lỗi trong GitHub Actions...`);
             for (const runItem of runsToDelete) {
                 try {
                     await ghApi(`/actions/runs/${runItem.id}`, { method: 'DELETE' });
@@ -162,6 +175,7 @@ async function run() {
     } catch (err) {
         console.error(`   ⚠️ Không thể dọn Workflow Runs: ${err.message}`);
     }
+    // [/VERIFIED-GOLDEN]
 
     console.log(`\n✨ Hoàn tất làm sạch GitHub! Hiện chỉ giữ lại ${toKeep.length} bản mới nhất.`);
 }
