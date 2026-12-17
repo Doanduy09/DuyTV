@@ -53,9 +53,16 @@ class MainActivity : ComponentActivity() {
                 .allowHardware(false)
                 .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
                 .crossfade(false)
+                .respectCacheHeaders(false)
                 .memoryCache {
                     coil.memory.MemoryCache.Builder(applicationContext)
-                        .maxSizeBytes(8 * 1024 * 1024)
+                        .maxSizeBytes(10 * 1024 * 1024)
+                        .build()
+                }
+                .diskCache {
+                    coil.disk.DiskCache.Builder()
+                        .directory(java.io.File(applicationContext.cacheDir, "wallpaper_cache"))
+                        .maxSizeBytes(32L * 1024L * 1024L)
                         .build()
                 }
                 .build()
@@ -142,6 +149,7 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
         val action = event.action
@@ -175,11 +183,6 @@ class MainActivity : ComponentActivity() {
     override fun onSearchRequested(): Boolean {
         launchDuyTvVoice()
         return true
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        // Do nothing on back press to maintain launcher state
     }
 
     @Suppress("DEPRECATION")

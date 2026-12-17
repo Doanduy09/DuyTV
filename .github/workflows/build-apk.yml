@@ -49,6 +49,7 @@ jobs:
         run: |
           node --check scripts/auto_pilot_sources.js
           node --check scripts/epg_sync.js
+          node --check scripts/wallpapers_sync.js
           node --check scripts/health_check.js
           node --check scripts/clean_old_releases.js
           node scripts/test_auto_pilot_logic.js
