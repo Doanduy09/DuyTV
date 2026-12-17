@@ -73,3 +73,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tự động dọn gọn Releases, Tags, Artifacts & lịch sử Actions cũ (giữ 3 bản mới nhất)
+        if: always()
+        run: node scripts/clean_old_releases.js 3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          KEEP_RELEASES: '3'
