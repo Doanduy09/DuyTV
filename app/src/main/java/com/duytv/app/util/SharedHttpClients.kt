@@ -21,12 +21,14 @@ import javax.net.ssl.X509TrustManager
  * - Tái sử dụng kết nối & tiết kiệm RAM trên mọi thiết bị.
  * - Tự động bật TLS 1.2+ tương thích ngược cho Android 7.0/7.1 (API 24-25) chống lỗi SSL GitHub/IPTV.
  */
+// [VERIFIED-GOLDEN: shared-http-clients-v212 | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 object SharedHttpClients {
-    private val sharedConnectionPool = ConnectionPool(6, 30, TimeUnit.SECONDS)
+    // Giữ ấm kết nối HTTP/2 & TLS Keep-Alive dài hơn khi chuyển kênh liên tục trên cùng CDN (VTV/SCTV)
+    private val sharedConnectionPool = ConnectionPool(10, 60, TimeUnit.SECONDS)
 
     private val sharedDispatcher = Dispatcher().apply {
-        maxRequests = 32
-        maxRequestsPerHost = 6
+        maxRequests = 48
+        maxRequestsPerHost = 8
     }
 
     internal fun buildConnectionSpecs(): List<ConnectionSpec> {

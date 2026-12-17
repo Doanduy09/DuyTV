@@ -11,6 +11,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
+import java.util.TimeZone
 
 class V211ComprehensiveAuditRegressionTest {
 
@@ -71,12 +72,13 @@ class V211ComprehensiveAuditRegressionTest {
 
     @Test
     fun `vietnamese lunar answer uses mung for days 1 to 10 and ngay for days above 10`() {
-        val tet2026 = Calendar.getInstance().apply { set(2026, Calendar.FEBRUARY, 17, 9, 0, 0) }.timeInMillis
+        val vnTz = TimeZone.getTimeZone("GMT+7")
+        val tet2026 = Calendar.getInstance(vnTz).apply { set(2026, Calendar.FEBRUARY, 17, 9, 0, 0) }.timeInMillis
         val early = QuickAiAnswerResolver.tryLocalAnswer("hôm nay âm lịch mùng mấy", tet2026)
         assertNotNull(early)
         assertTrue("Expected 'mùng 1' in: $early", early!!.contains("mùng 1"))
 
-        val midAutumn2025 = Calendar.getInstance().apply { set(2025, Calendar.OCTOBER, 6, 9, 0, 0) }.timeInMillis
+        val midAutumn2025 = Calendar.getInstance(vnTz).apply { set(2025, Calendar.OCTOBER, 6, 9, 0, 0) }.timeInMillis
         val mid = QuickAiAnswerResolver.tryLocalAnswer("hôm nay âm lịch ngày mấy", midAutumn2025)
         assertNotNull(mid)
         assertFalse("Must NOT say 'mùng 15' in: $mid", mid!!.contains("mùng 15"))
@@ -85,7 +87,7 @@ class V211ComprehensiveAuditRegressionTest {
 
     @Test
     fun `match alert engine detects live HHmm match and excludes finished match`() {
-        val cal = Calendar.getInstance().apply {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("GMT+7")).apply {
             set(Calendar.HOUR_OF_DAY, 20)
             set(Calendar.MINUTE, 30)
             set(Calendar.SECOND, 0)

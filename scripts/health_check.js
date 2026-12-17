@@ -106,7 +106,7 @@ function isValidMovieApi(body, type) {
     if (!body || isPoisonedOrParked(body)) return false;
     try {
         const json = JSON.parse(body);
-        if (type === 'kkphim' || type === 'ophim') {
+        if (type === 'kkphim' || type === 'ophim' || type === 'vsmov') {
             return (json.status === true || json.status === 'success' || json.status === 'ok') &&
                    (Array.isArray(json.items) || Array.isArray(json.data?.items) || Boolean(json.movie));
         }
@@ -195,6 +195,31 @@ async function run() {
         } else {
             console.log(`❌ BỊ LỖI (Đã tự xử lý)`);
             results.push({ name: kk.name, url: kk.api_base, status: 'DISABLED', error: res.error });
+        }
+    }
+
+    // ==========================================
+    // 1b. VSMOV
+    // ==========================================
+    const vsmov = config.sources.vsmov;
+    if (vsmov) {
+        process.stdout.write(`Đang kiểm tra [${vsmov.name}] (${vsmov.api_base})... `);
+        const vRes = await checkUrl(`${vsmov.api_base}/danh-sach/phim-moi-cap-nhat?page=1`);
+        const vValid = vRes.ok && isValidMovieApi(vRes.body, 'vsmov');
+        if (vValid) {
+            if (!vsmov.enabled) {
+                vsmov.enabled = true;
+                hasChanges = true;
+                actionsLog.push(`VSMov -> Tự động phục hồi (enabled: true)`);
+            }
+            console.log(`✅ HOẠT ĐỘNG TỐT (${vRes.latency}ms)`);
+            results.push({ name: vsmov.name, url: vsmov.api_base, status: 'OK', latency: vRes.latency });
+        } else if (vRes.status === 403 || vRes.status === 429) {
+            console.log(`🛡️ BỊ CHẶN DATACENTER (HTTP ${vRes.status} - ${vRes.latency}ms, giữ nguyên cho mạng VN)`);
+            results.push({ name: vsmov.name, url: vsmov.api_base, status: 'CF_403_VN_ONLY', latency: vRes.latency, error: `HTTP ${vRes.status}` });
+        } else {
+            console.log(`⚠️ Tạm gián đoạn (${vRes.error || 'Sai dữ liệu'})`);
+            results.push({ name: vsmov.name, url: vsmov.api_base, status: 'WARNING', error: vRes.error || 'INVALID_SCHEMA' });
         }
     }
 

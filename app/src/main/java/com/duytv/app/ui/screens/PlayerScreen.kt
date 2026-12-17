@@ -818,6 +818,60 @@ private fun PlayerScreenContent(
         }
     }
 
+    // Tự động khôi phục phát lại khi Wi-Fi / Mesh chuyển vùng hoặc có mạng trở lại sau khi mất kết nối
+    DisposableEffect(context, exoPlayer) {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val sawNetworkLoss = java.util.concurrent.atomic.AtomicBoolean(false)
+        var registeredCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+        if (cm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: android.net.Network) {
+                    sawNetworkLoss.set(true)
+                }
+
+                override fun onCapabilitiesChanged(
+                    network: android.net.Network,
+                    caps: android.net.NetworkCapabilities
+                ) {
+                    if (!sawNetworkLoss.get()) return
+                    val hasInternet = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    if (hasInternet && sawNetworkLoss.compareAndSet(true, false)) {
+                        mainHandler.post {
+                            val isSwitching = failoverSwitchJob?.isActive == true ||
+                                episodeSwitchJob?.isActive == true ||
+                                serverSwitchJob?.isActive == true
+                            if (!isSwitching && (errorMessage != null || exoPlayer.playbackState == Player.STATE_IDLE)) {
+                                streamAttempts.reset()
+                                errorMessage = null
+                                showTransientBadge("🌐 Mạng đã khôi phục — đang kết nối lại...", 2500L)
+                                try {
+                                    exoPlayer.prepare()
+                                    if (isLive) exoPlayer.seekToDefaultPosition()
+                                    exoPlayer.playWhenReady = true
+                                    exoPlayer.play()
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+            }
+            try {
+                cm.registerDefaultNetworkCallback(cb)
+                registeredCallback = cb
+            } catch (_: Exception) {}
+        }
+
+        onDispose {
+            mainHandler.removeCallbacksAndMessages(null)
+            registeredCallback?.let { cb ->
+                try { cm?.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun showChannelOsd(channel: TvChannel, index: Int, total: Int, sourceIdx: Int = 0) {
         showControls = false
         val totalSources = getActiveLiveUrls().size.coerceAtLeast(1)
@@ -1183,6 +1237,8 @@ private fun PlayerScreenContent(
                                 currentBackupIndex = nextBackupIdx
                                 errorMessage = null
                                 channelOsdVisible = false
+                                // Đánh dấu làm mát tạm thời luồng vừa treo để tránh tự nhảy ngược lại nguồn lag
+                                AppCacheManager.markStreamFailed(reqUrl, isFatal = false)
                                 loadLiveStreamUrl(allUrls[nextBackupIdx])
                             }
                         }
@@ -4962,6 +5018,7 @@ private fun buildStreamMediaSource(
             DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
         )
     val msFactory = DefaultMediaSourceFactory(dsFactory, extractorsFactory)
+        .setLoadErrorHandlingPolicy(com.duytv.app.util.HlsAdBlockEngine.FastFailLiveLoadErrorPolicy())
     val mediaItemB = MediaItem.Builder().setUri(url)
     if (url.contains("/rtp/") || url.contains("video/mp2t") || url.contains("a3iptv.goitoi.co") || url.contains("r2h-token=") || url.substringBefore("?").endsWith(".ts")) {
         mediaItemB.setMimeType(MimeTypes.VIDEO_MP2T)

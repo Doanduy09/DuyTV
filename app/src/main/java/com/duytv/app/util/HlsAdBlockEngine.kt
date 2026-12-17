@@ -47,6 +47,48 @@ object HlsAdBlockEngine {
 
     private const val MAX_DNS_CACHE_ENTRIES = 128
 
+    /** Dọn các bản ghi DNS đã hết TTL (lock-free, an toàn khi hệ thống báo onTrimMemory). */
+    fun purgeExpiredDnsCache(now: Long = System.currentTimeMillis()): Int {
+        var removed = 0
+        val it = dnsCache.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value.expiresAtMs <= now) {
+                it.remove()
+                removed++
+            }
+        }
+        return removed
+    }
+
+    /**
+     * Chính sách xử lý lỗi tải luồng Media3 tối ưu chuyển kênh nhanh:
+     * - Với Manifest (M3U8) gặp lỗi chết cứng 403/404/410 -> hủy retry ngay (C.TIME_UNSET) để nhảy sang link dự phòng trong < 0.5s.
+     * - Với phân đoạn Media (.ts/.m4s) -> vẫn cho phép retry chuẩn để không ngắt luồng Live chỉ vì 1 gói CDN trễ biên.
+     */
+    @OptIn(UnstableApi::class)
+    class FastFailLiveLoadErrorPolicy : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+        internal fun fastFailDelayOverride(dataType: Int, httpStatusCode: Int?): Long? {
+            if (dataType == androidx.media3.common.C.DATA_TYPE_MANIFEST &&
+                (httpStatusCode == 403 || httpStatusCode == 404 || httpStatusCode == 410)
+            ) {
+                return androidx.media3.common.C.TIME_UNSET
+            }
+            return null
+        }
+
+        override fun getRetryDelayMsFor(loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val httpErr = generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }
+                .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                .firstOrNull()
+            fastFailDelayOverride(loadErrorInfo.mediaLoadData.dataType, httpErr?.responseCode)?.let { return it }
+            return super.getRetryDelayMsFor(loadErrorInfo)
+        }
+
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int {
+            return if (dataType == androidx.media3.common.C.DATA_TYPE_MANIFEST) 2 else 3
+        }
+    }
+
     private fun putDnsCache(hostname: String, addresses: List<java.net.InetAddress>, now: Long) {
         if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
             dnsCache.entries.removeIf { it.value.expiresAtMs <= now }

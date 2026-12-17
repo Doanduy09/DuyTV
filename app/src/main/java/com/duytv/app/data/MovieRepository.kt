@@ -249,6 +249,27 @@ class MovieRepository {
         private val REGEX_NON_ALNUM = Regex("[^a-z0-9]")
         private val REGEX_SCTV_NUM = Regex("sctv(\\d{1,2})(?:$|[^0-9])")
 
+        // Danh sách tĩnh các domain chết / DRM khóa cứng / độc hại bị loại ngay khi đọc M3U cộng đồng
+        private val BLOCKED_DEAD_STREAM_PATTERNS = listOf(
+            ".coin",
+            "dropboxusercontent.coin",
+            "vnns.net",
+            "freem3u.xyz",
+            "error.mp4",
+            "vmttv.dpdns.org",
+            "bsod999cuteptgyoutuber",
+            "sctvonline.vn",
+            "/manifest/sctv15/",
+            "/manifest/sctv17/",
+            "/manifest/sctv22/"
+        )
+
+        internal fun isBlockedDeadStreamUrl(url: String): Boolean {
+            if (url.isBlank()) return true
+            val lower = url.lowercase()
+            return BLOCKED_DEAD_STREAM_PATTERNS.any { lower.contains(it) }
+        }
+
         fun normalizeChannelKey(rawName: String): String {
             val noAccent = java.text.Normalizer.normalize(rawName, java.text.Normalizer.Form.NFD)
                 .replace(REGEX_DIACRITICS, "")
@@ -919,7 +940,7 @@ class MovieRepository {
             if (trimmed.startsWith("#EXTINF:")) {
                 currentExt = trimmed
             } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-                if (trimmed.contains(".coin") || trimmed.contains("dropboxusercontent.coin")) {
+                if (isBlockedDeadStreamUrl(trimmed)) {
                     currentExt = null
                     continue
                 }

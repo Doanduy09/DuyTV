@@ -128,9 +128,10 @@ object QuickAiAnswerResolver {
         val q = rawQuery.lowercase().trim()
         if (q.isBlank()) return null
 
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.forLanguageTag("vi-VN"))
-        val dateFmt = SimpleDateFormat("EEEE, dd/MM/yyyy", Locale.forLanguageTag("vi-VN"))
+        val vnTz = java.util.TimeZone.getTimeZone("GMT+7")
+        val cal = Calendar.getInstance(vnTz).apply { timeInMillis = nowMs }
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.forLanguageTag("vi-VN")).apply { timeZone = vnTz }
+        val dateFmt = SimpleDateFormat("EEEE, dd/MM/yyyy", Locale.forLanguageTag("vi-VN")).apply { timeZone = vnTz }
 
         return when {
             q.contains("mấy giờ") || q.contains("may gio") || q.contains("bây giờ là") ->
