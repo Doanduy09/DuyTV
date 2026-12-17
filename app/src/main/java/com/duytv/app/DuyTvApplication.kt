@@ -49,9 +49,14 @@ class DuyTvApplication : Application(), ImageLoaderFactory {
         AppCacheManager.init(this, MovieRepository.getVerifiedOfficialChannels())
         com.duytv.app.util.GeminiVoiceClient.init(this)
 
+        // Nạp lịch phát sóng EPG Việt Nam thời gian thực từ đĩa & đồng bộ ngầm (không cản Cold Start)
+        val appCtx = applicationContext
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            com.duytv.app.data.EpgManager.initAndRefreshAsync(appCtx)
+        }, 800L)
+
         // Lazy-start các máy chủ LAN/DLNA ở luồng nền sau khi UI sẵn sàng để không chậm Cold Start;
         // Chỉ tự động giữ máy chủ LAN 24/7 trên Android TV (tránh hao pin trên Điện thoại / Tablet).
-        val appCtx = applicationContext
         if (com.duytv.app.util.HardwareOptimizer.isTvDevice(appCtx)) {
             android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                 com.duytv.app.util.LanCommandReceiver.start(appCtx)

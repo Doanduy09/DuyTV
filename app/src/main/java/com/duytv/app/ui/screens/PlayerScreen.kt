@@ -417,6 +417,7 @@ private fun PlayerScreenContent(
     }
     var isAmbilightEnabled by remember { mutableStateOf(AppCacheManager.getPreferredAmbilight(context)) }
     var isDrcVoiceEnabled by remember { mutableStateOf(AppCacheManager.getPreferredDrcVoice(context)) }
+    var isAfrSeamlessEnabled by remember { mutableStateOf(AppCacheManager.getPreferredAfrSeamless(context)) }
     var zeroStallFailoverEnabled by remember { mutableStateOf(true) }
     var autoSkipIntroEnabled by remember { mutableStateOf(AppCacheManager.getPreferredAutoSkipIntro(context)) }
     var isHlsAdBlockEnabled by remember { mutableStateOf(com.duytv.app.util.HlsAdBlockEngine.isEnabled) }
@@ -874,13 +875,20 @@ private fun PlayerScreenContent(
 
     fun showChannelOsd(channel: TvChannel, index: Int, total: Int, sourceIdx: Int = 0) {
         showControls = false
-        val totalSources = getActiveLiveUrls().size.coerceAtLeast(1)
         val now = System.currentTimeMillis()
-        val currentShow = EpgManager.getCurrentProgram(channel.name, now)
+        val liveInfo = EpgManager.getCurrentProgramInfo(channel.name, now)
         val nextShow = EpgManager.getNextProgram(channel.name, now)
         channelOsdName = "${index + 1}. ${channel.name}"
         channelOsdSub = buildString {
-            append(if (currentShow == EpgManager.UNKNOWN) currentShow else "🕒 Dự kiến: $currentShow")
+            when {
+                liveInfo == null -> append(EpgManager.UNKNOWN)
+                liveInfo.isRealtime -> {
+                    val range = liveInfo.formatTimeRange()
+                    if (range.isNotBlank()) append("📺 $range ") else append("📺 ")
+                    append(liveInfo.title)
+                }
+                else -> append("🕒 Dự kiến: ${liveInfo.title}")
+            }
             if (nextShow != EpgManager.UNKNOWN) append("  •  Tiếp: $nextShow")
             append(" (${index + 1}/$total)")
         }
@@ -3373,6 +3381,17 @@ private fun PlayerScreenContent(
                     isNightWarmMode = enabled
                     AppCacheManager.savePreferredNightMode(context, enabled)
                 },
+                isAfrSeamlessEnabled = isAfrSeamlessEnabled,
+                onSetAfrSeamless = { enabled ->
+                    isAfrSeamlessEnabled = enabled
+                    AppCacheManager.savePreferredAfrSeamless(context, enabled)
+                    try {
+                        exoPlayer.setVideoChangeFrameRateStrategy(
+                            if (enabled) C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                            else C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                        )
+                    } catch (_: Exception) {}
+                },
                 selectedQualityMode = selectedQualityMode,
                 onSelectQuality = { applyQualitySetting(it) },
                 audioBoostPercent = audioBoostPercent,
@@ -4353,6 +4372,8 @@ private fun PlayerQuickActionSheet(
     onSelectAspectMode: (VideoAspectMode) -> Unit,
     isNightWarmMode: Boolean,
     onSetNightWarmMode: (Boolean) -> Unit,
+    isAfrSeamlessEnabled: Boolean,
+    onSetAfrSeamless: (Boolean) -> Unit,
     selectedQualityMode: String,
     onSelectQuality: (String) -> Unit,
     audioBoostPercent: Int,
@@ -4576,6 +4597,22 @@ private fun PlayerQuickActionSheet(
                                 isSelected = isNightWarmMode,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onSetNightWarmMode(true) }
+                            )
+                        }
+
+                        SettingSectionHeader("🎞️ KHỚP TẦN SỐ QUÉT (AFR — MƯỢT 24P / CHỐNG CHỚP HDMI)")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            SettingChoicePill(
+                                title = "🎞️ TỰ ĐỘNG MƯỢT",
+                                isSelected = isAfrSeamlessEnabled,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onSetAfrSeamless(true) }
+                            )
+                            SettingChoicePill(
+                                title = "TẮT (CHỐNG CHỚP)",
+                                isSelected = !isAfrSeamlessEnabled,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onSetAfrSeamless(false) }
                             )
                         }
 
@@ -5105,7 +5142,12 @@ private fun createConfiguredExoPlayer(
         .apply {
             setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
             setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
-            setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
+            val afrStrategy = if (AppCacheManager.getPreferredAfrSeamless(context)) {
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+            } else {
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+            }
+            setVideoChangeFrameRateStrategy(afrStrategy)
             setMediaSource(mediaSource)
             prepare()
             if (initialPositionMs > 0) {

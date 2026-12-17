@@ -26,14 +26,14 @@ jobs:
 
     steps:
       - name: Tải mã nguồn repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Cài đặt Node.js môi trường tự hành
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
 
       - name: Chạy Auto-Pilot Engine kiểm định nguồn Phim, Bóng Đá & Truyền Hình
         run: node scripts/auto_pilot_sources.js
@@ -50,7 +50,7 @@ jobs:
             echo "⚡ Phát hiện thay đổi nguồn (thêm link sống / xóa link chết). Bắt đầu đồng bộ lên GitHub..."
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add config/sources.json config/tv_channels_clean.m3u app/src/main/assets/tv_channels_clean.m3u .config
+            git add config/sources.json config/tv_channels_clean.m3u config/epg_vn.json app/src/main/assets/tv_channels_clean.m3u .config
             if [ "${{ inputs.rebuild_apk }}" = "true" ]; then
               git add app/build.gradle.kts
             fi

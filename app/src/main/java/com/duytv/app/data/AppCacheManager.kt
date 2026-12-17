@@ -427,6 +427,16 @@ object AppCacheManager {
             .edit().putBoolean("pref_auto_play_last_tv", enabled).apply()
     }
 
+    fun getPreferredAfrSeamless(context: Context): Boolean {
+        return context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("pref_afr_seamless", true)
+    }
+
+    fun savePreferredAfrSeamless(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(FAV_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("pref_afr_seamless", enabled).apply()
+    }
+
     fun exportSyncBackupJson(context: Context): String {
         val root = org.json.JSONObject()
         val favArr = org.json.JSONArray()
@@ -452,8 +462,9 @@ object AppCacheManager {
                 if (n.isNotBlank()) set.add(n)
             }
             if (set.isNotEmpty()) {
-                favoriteChannelNames = set.toSet()
-                ed.putStringSet(KEY_FAV_NAMES, HashSet(set))
+                val mergedFavs = (favoriteChannelNames + set).toSet()
+                favoriteChannelNames = mergedFavs
+                ed.putStringSet(KEY_FAV_NAMES, HashSet(mergedFavs))
                 if (activeChannels.isNotEmpty()) activeChannels = sortChannelsWithFavoritesFirst(activeChannels)
                 restored += set.size
             }

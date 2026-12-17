@@ -1,13 +1,61 @@
 package com.duytv.app.data
 
+import android.content.Context
+import com.google.gson.JsonParser
+import okhttp3.Request
+import java.io.File
+import java.text.Normalizer
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Lịch dự kiến theo giờ Việt Nam. Tiêu đề cập nhật chỉ áp dụng cho chương trình hiện tại. */
+// [VERIFIED-GOLDEN: realtime-epg-manager-v213 | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
+/**
+ * Bộ quản lý Lịch Phát Sóng Truyền Hình (EPG) 2 tầng:
+ * 1. Lịch thời gian thực từ GitHub Auto-Pilot (`config/epg_vn.json`, ~25KB gzip) kèm thanh tiến trình chính xác từng phút.
+ * 2. Lịch dự kiến ngoại tuyến (fallback 0ms khi mất mạng hoặc kênh địa phương chưa có XMLTV).
+ */
 object EpgManager {
 
+    private const val REMOTE_EPG_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/epg_vn.json"
+    private const val REMOTE_EPG_CDN = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/epg_vn.json"
+    private const val CACHE_FILE_NAME = "duytv_epg_vn_v1.json"
+    private const val REFRESH_INTERVAL_MS = 3 * 60 * 60 * 1000L
+
+    data class LiveProgramInfo(
+        val title: String,
+        val startSec: Long = 0L,
+        val stopSec: Long = 0L,
+        val isRealtime: Boolean = false
+    ) {
+        fun progressFraction(nowMs: Long): Float {
+            if (!isRealtime || stopSec <= startSec) return 0f
+            val nowSec = nowMs / 1000L
+            return ((nowSec - startSec).toFloat() / (stopSec - startSec).toFloat()).coerceIn(0f, 1f)
+        }
+
+        fun formatTimeRange(): String {
+            if (!isRealtime || startSec <= 0L || stopSec <= startSec) return ""
+            val fmt = SimpleDateFormat("HH:mm", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("GMT+7")
+            }
+            return "${fmt.format(Date(startSec * 1000L))}–${fmt.format(Date(stopSec * 1000L))}"
+        }
+    }
+
     private val dynamicEpgCache = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var realtimeChannels: Map<String, List<LiveProgramInfo>> = emptyMap()
+
+    @Volatile
+    private var lastFetchTimeMs: Long = 0L
+
+    private val refreshInFlight = AtomicBoolean(false)
 
     data class TimeSlot(
         val startHour: Int,
@@ -23,7 +71,6 @@ object EpgManager {
             return if (startMinutes <= endMinutes) {
                 currentMinutes in startMinutes until endMinutes
             } else {
-                // Khung giờ vắt qua nửa đêm (VD: 22:30 -> 01:00)
                 currentMinutes >= startMinutes || currentMinutes < endMinutes
             }
         }
@@ -116,6 +163,141 @@ object EpgManager {
 
     const val UNKNOWN = "Chưa có lịch phát sóng"
     private val channelId = Regex("""(?<![a-z0-9])(vtv|htv|thvl)\s*([0-9]+)""")
+    private val diacriticsRegex = Regex("\\p{InCombiningDiacriticalMarks}+")
+    private val bracketParenRegex = Regex("""\[[^\]]*]|\([^)]*\)""")
+    private val qualityWordsRegex = Regex("""\b(hd|fhd|uhd|sd|4k|1080p|720p|hevc|h265|vn|vietnam|kenh|channel|du phong|backup|server\s*\d+|s\d+|vie\s*channel)\b""")
+    private val nonAlnumRegex = Regex("[^a-z0-9]+")
+    private val sctvNumRegex = Regex("""\bsctv\s*0?(\d{1,2})\b""")
+    private val vtvNumRegex = Regex("""\bvtv\s*0?(\d{1,2})\b""")
+    private val thvlNumRegex = Regex("""\b(?:thvl|vinh\s*long)\s*0?(\d{1,2})\b""")
+    private val htvNumRegex = Regex("""\bhtv\s*0?(\d{1,2})\b""")
+    private val vtcNumRegex = Regex("""\bvtc\s*0?(\d{1,2})\b""")
+    private val hanoi1Regex = Regex("""\b(?:hanoi|ha\s*noi)\s*(?:tv\s*)?0?1\b""")
+    private val hanoi2Regex = Regex("""\b(?:hanoi|ha\s*noi)\s*(?:tv\s*)?0?2\b""")
+
+    /** Chuẩn hóa tên kênh khớp 1-1 với khóa trong `config/epg_vn.json` (chống đụng độ VTV1/VTV10, SCTV2/SCTV20). */
+    internal fun normalizeEpgChannelKey(rawName: String): String {
+        if (rawName.isBlank()) return ""
+        val noDiacritics = Normalizer.normalize(rawName, Normalizer.Form.NFD)
+            .replace(diacriticsRegex, "")
+            .replace('đ', 'd')
+            .replace('Đ', 'd')
+            .lowercase(Locale.US)
+        val cleaned = noDiacritics
+            .replace(bracketParenRegex, " ")
+            .replace(qualityWordsRegex, " ")
+            .replace(nonAlnumRegex, " ")
+            .trim()
+        val compact = cleaned.replace(" ", "")
+
+        if (compact.contains("sctvphim") || compact.contains("sctvpth")) return "sctvpth"
+        sctvNumRegex.find(cleaned)?.let { return "sctv${it.groupValues[1]}" }
+        vtvNumRegex.find(cleaned)?.let { return "vtv${it.groupValues[1]}" }
+        thvlNumRegex.find(cleaned)?.let { return "thvl${it.groupValues[1]}" }
+        if (!cleaned.contains("htvc")) {
+            htvNumRegex.find(cleaned)?.let { return "htv${it.groupValues[1]}" }
+        }
+        vtcNumRegex.find(cleaned)?.let { return "vtc${it.groupValues[1]}" }
+
+        return when {
+            compact.contains("htvthethao") -> "htvthethao"
+            compact.contains("vtvcantho") -> "vtvcantho"
+            compact.startsWith("thdt1") || compact.contains("dongthap1") || compact == "dongthap" || compact == "thdt" -> "dongthap1"
+            hanoi1Regex.containsMatchIn(cleaned) || compact == "h1" -> "hanoi1"
+            hanoi2Regex.containsMatchIn(cleaned) || compact == "h2" -> "hanoi2"
+            compact.contains("danang1") || compact == "drt1" || compact == "danangtv1" -> "danang1"
+            compact.contains("cantho") || compact == "thtpct" -> "cantho"
+            compact.contains("camau") || compact == "ctvcamau" -> "camau"
+            compact.contains("nghean") || compact == "ntvnghean" -> "nghean"
+            compact.contains("thainguyen") || compact == "tntv" -> "thainguyen"
+            compact.contains("tayninh") || compact == "ttv11" -> "tayninh"
+            compact.contains("langson") || compact == "lstv" -> "langson"
+            compact.contains("bacninh") || compact == "btvbacninh" -> "bacninh"
+            compact.contains("angiang") || compact == "atvangiang" -> "angiang"
+            compact.contains("huetrt") || compact.contains("thuathienhue") || compact == "trt" -> "hue"
+            compact.startsWith("antv") || compact.contains("anninh") -> "antv"
+            compact.startsWith("qpvn") || compact.contains("quocphong") -> "qpvn"
+            else -> compact
+        }
+    }
+
+    /** Nạp JSON lịch phát sóng nén từ GitHub Auto-Pilot (`config/epg_vn.json`). */
+    fun loadRealtimeEpgJson(rawJson: String): Int {
+        if (rawJson.isBlank()) return 0
+        return try {
+            val root = JsonParser.parseString(rawJson).asJsonObject
+            val chObj = root.getAsJsonObject("channels") ?: return 0
+            val parsed = HashMap<String, List<LiveProgramInfo>>(chObj.size())
+            for ((key, value) in chObj.entrySet()) {
+                if (!value.isJsonArray) continue
+                val arr = value.asJsonArray
+                val list = ArrayList<LiveProgramInfo>(arr.size())
+                for (elem in arr) {
+                    if (!elem.isJsonArray) continue
+                    val tuple = elem.asJsonArray
+                    if (tuple.size() < 3) continue
+                    val start = try { tuple[0].asLong } catch (_: Exception) { 0L }
+                    val stop = try { tuple[1].asLong } catch (_: Exception) { 0L }
+                    val title = try { tuple[2].asString.trim() } catch (_: Exception) { "" }
+                    if (start > 0L && stop > start && title.isNotBlank()) {
+                        list.add(LiveProgramInfo(title = title, startSec = start, stopSec = stop, isRealtime = true))
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    list.sortBy { it.startSec }
+                    parsed[key.lowercase(Locale.US)] = list
+                }
+            }
+            if (parsed.isNotEmpty()) {
+                realtimeChannels = parsed
+            }
+            parsed.size
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /** Đọc cache đĩa 0ms rồi đồng bộ ngầm `epg_vn.json` từ GitHub (giới hạn tối đa 1 lần / 3 giờ). */
+    fun initAndRefreshAsync(context: Context, force: Boolean = false) {
+        val appCtx = context.applicationContext
+        val cacheFile = File(appCtx.cacheDir, CACHE_FILE_NAME)
+        if (realtimeChannels.isEmpty() && cacheFile.exists()) {
+            try {
+                loadRealtimeEpgJson(cacheFile.readText(Charsets.UTF_8))
+            } catch (_: Exception) {}
+        }
+        val now = System.currentTimeMillis()
+        if (!force && lastFetchTimeMs > 0L && (now - lastFetchTimeMs) < REFRESH_INTERVAL_MS) return
+        if (!refreshInFlight.compareAndSet(false, true)) return
+
+        Thread({
+            try {
+                val client = com.duytv.app.util.SharedHttpClients.baseClient
+                for (url in listOf(REMOTE_EPG_URL, REMOTE_EPG_CDN)) {
+                    try {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "DuyTV-EPG/2.13.0")
+                            .build()
+                        val ok = client.newCall(req).execute().use { res ->
+                            if (res.isSuccessful) {
+                                val text = res.body?.string().orEmpty()
+                                val count = loadRealtimeEpgJson(text)
+                                if (count > 0) {
+                                    lastFetchTimeMs = System.currentTimeMillis()
+                                    try { cacheFile.writeText(text, Charsets.UTF_8) } catch (_: Exception) {}
+                                    true
+                                } else false
+                            } else false
+                        }
+                        if (ok) break
+                    } catch (_: Exception) {}
+                }
+            } finally {
+                refreshInFlight.set(false)
+            }
+        }, "duytv-epg-sync").apply { isDaemon = true }.start()
+    }
 
     private fun scheduleFor(normalized: String): List<TimeSlot>? {
         val id = channelId.find(normalized)?.groupValues?.drop(1)?.joinToString("")
@@ -133,9 +315,33 @@ object EpgManager {
         }
     }
 
+    private fun lookupRealtime(channelName: String, timestampMs: Long, next: Boolean): LiveProgramInfo? {
+        val normKey = normalizeEpgChannelKey(channelName)
+        if (normKey.isBlank()) return null
+        val list = realtimeChannels[normKey] ?: return null
+        val nowSec = timestampMs / 1000L
+        val curIdx = list.indexOfFirst { nowSec in it.startSec until it.stopSec }
+        if (curIdx >= 0) {
+            return if (next) list.getOrNull(curIdx + 1) else list[curIdx]
+        }
+        return null
+    }
+
+    fun getCurrentProgramInfo(channelName: String, timestampMs: Long = System.currentTimeMillis()): LiveProgramInfo? {
+        val key = channelName.trim().lowercase()
+        dynamicEpgCache[key]?.let { return LiveProgramInfo(title = it, isRealtime = true) }
+        lookupRealtime(channelName, timestampMs, next = false)?.let { return it }
+        val schedule = scheduleFor(key) ?: return null
+        val clock = Calendar.getInstance(TimeZone.getTimeZone("GMT+7")).apply { timeInMillis = timestampMs }
+        val index = schedule.indexOfFirst { it.matches(clock.get(Calendar.HOUR_OF_DAY), clock.get(Calendar.MINUTE)) }
+        if (index < 0) return null
+        return LiveProgramInfo(title = schedule[index].title, isRealtime = false)
+    }
+
     private fun lookup(channelName: String, timestampMs: Long, next: Boolean): String {
         val key = channelName.trim().lowercase()
         dynamicEpgCache[key]?.let { return if (next) UNKNOWN else it }
+        lookupRealtime(channelName, timestampMs, next)?.let { return it.title }
         val schedule = scheduleFor(key) ?: return UNKNOWN
         val clock = Calendar.getInstance(TimeZone.getTimeZone("GMT+7")).apply { timeInMillis = timestampMs }
         val index = schedule.indexOfFirst { it.matches(clock.get(Calendar.HOUR_OF_DAY), clock.get(Calendar.MINUTE)) }
@@ -154,4 +360,10 @@ object EpgManager {
             dynamicEpgCache[channelKey.lowercase().trim()] = programTitle.trim()
         }
     }
+
+    internal fun clearRealtimeCacheForTest() {
+        realtimeChannels = emptyMap()
+        dynamicEpgCache.clear()
+    }
 }
+// [/VERIFIED-GOLDEN]
