@@ -165,23 +165,61 @@ jobs:
           retention-days: 30
 
       - name: Tự động phát hành bản Release công khai
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: "v${{ env.APP_VERSION }}-build-${{ env.APP_BUILD }}"
-          name: "DuyTV Full Edition v${{ env.APP_VERSION }} (Build #${{ env.APP_BUILD }})"
-          body: |
-            ### 🚀 Bản phát hành DuyTV Full Edition v${{ env.APP_VERSION }} (Build #${{ env.APP_BUILD }})
-            ${{ env.APP_NOTES }}
-
-            ---
-            - **Cơ chế**: Tự động cập nhật 1 chạm (In-App OTA), Tự động đồng bộ nguồn phim & kênh TV
-            - **Thiết bị hỗ trợ**: Tivi Sharp Aquos, Sony, Xiaomi, TCL, Samsung Galaxy Z Fold, Máy tính bảng Android, TV Box.
-          files: |
-            release_apk/DuyTV-Full-Latest.apk
-            release_apk/DuyLauncher-Latest.apk
-          fail_on_unmatched_files: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -f release_apk/DuyTV-Full-Latest.apk
+          test -f release_apk/DuyLauncher-Latest.apk
+          TAG="v${APP_VERSION}-build-${APP_BUILD}"
+          TITLE="DuyTV Full Edition v${APP_VERSION} (Build #${APP_BUILD})"
+          NOTES_FILE="$RUNNER_TEMP/release_notes.md"
+          cat <<EOF > "$NOTES_FILE"
+          ### 🚀 Bản phát hành ${TITLE}
+          ${APP_NOTES}
+
+          ---
+          - **Cơ chế**: Tự động cập nhật 1 chạm (In-App OTA), Tự động đồng bộ nguồn phim & kênh TV
+          - **Thiết bị hỗ trợ**: Tivi Sharp Aquos, NVIDIA SHIELD TV, Sony, Xiaomi, TCL, Xiaomi Pad / Máy tính bảng Android, Samsung Galaxy Z Fold, TV Box.
+          EOF
+          sed -i 's/^          //' "$NOTES_FILE"
+
+          publish_release() {
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "♻️ Release $TAG đã tồn tại — cập nhật APK mới nhất (--clobber)..."
+              gh release upload "$TAG" \
+                release_apk/DuyTV-Full-Latest.apk \
+                release_apk/DuyLauncher-Latest.apk \
+                --repo "$GITHUB_REPOSITORY" --clobber
+              gh release edit "$TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --title "$TITLE" \
+                --notes-file "$NOTES_FILE" \
+                --latest
+            else
+              echo "🚀 Tạo mới GitHub Release $TAG..."
+              gh release create "$TAG" \
+                release_apk/DuyTV-Full-Latest.apk \
+                release_apk/DuyLauncher-Latest.apk \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes-file "$NOTES_FILE" \
+                --latest
+            fi
+          }
+
+          for attempt in 1 2 3 4 5; do
+            if publish_release; then
+              echo "✅ Đã phát hành thành công Release $TAG"
+              exit 0
+            fi
+            wait_sec=$((attempt * 5))
+            echo "⚠️ Lần thử $attempt gặp lỗi tạm thời — thử lại sau ${wait_sec}s..."
+            sleep "$wait_sec"
+          done
+          echo "::error::Không thể phát hành Release $TAG sau 5 lần thử."
+          exit 1
 
       - name: Đồng bộ SHA-256 thực tế của APK CI vào config/version.json & config/launcher_version.json (Sau khi Release đã sẵn sàng)
         run: |
