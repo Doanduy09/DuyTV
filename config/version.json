@@ -1,7 +1,7 @@
 {
-  "versionCode": 138,
-  "versionName": "2.13.2",
+  "versionCode": 137,
+  "versionName": "2.13.1",
   "sha256": "D0F72FD972CCEF927D3EEECF88D0A295DAA19EF5071B973B56EF7FB58B030674",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.13.2-build-138/DuyTV-Full-Latest.apk",
-  "releaseNotes": "Sửa lỗi cắt micro sớm 600ms trên Android TV Katniss, chuẩn hóa cảnh báo Private DNS và sửa lỗi UTF-8 danh sách kênh."
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.13.1-build-137/DuyTV-Full-Latest.apk",
+  "releaseNotes": "Bản cập nhật mới nhất"
 }
