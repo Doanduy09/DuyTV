@@ -2105,11 +2105,13 @@ private fun PlayerScreenContent(
                         speakAndReport("Tạm dừng phát", "Dạ, đã tạm dừng")
                         player.pause()
                         isPlaying = false
+                        com.duytv.app.MainActivity.notifyPlaybackState(false)
                     }
                     VoiceCommand.Resume -> {
                         speakAndReport("Tiếp tục phát", "Dạ, tiếp tục phát")
                         player.play()
                         isPlaying = true
+                        com.duytv.app.MainActivity.notifyPlaybackState(true)
                     }
                     VoiceCommand.SwitchBackupSource -> {
                         speakAndReport("Đổi server dự phòng", "Dạ, đã đổi server")

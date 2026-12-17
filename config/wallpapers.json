@@ -1,7 +1,49 @@
 {
-  "version": "2.1.0",
-  "updated_at": "2026-12-16",
-  "note": "Bộ sưu tập 20 màn hình 4K nghệ thuật theo 4 mùa & đêm phòng khách — DuyLauncher tự động tải và xoay đổi mượt mà.",
+  "version": "2.2.0",
+  "updated_at": "2026-12-17",
+  "note": "Bộ sưu tập 40 màn hình 4K nghệ thuật theo 4 mùa & đêm phòng khách + 8 ảnh đẹp mỗi ngày từ Bing Daily — DuyLauncher v2.2.0 tự động đổi theo mùa hoặc theo ngày mượt mà.",
+  "daily_bing": [
+    {
+      "id": "bing_20261217",
+      "title": "Bing Hôm Nay · Taking the scenic route",
+      "url": "https://www.bing.com/th?id=OHR.TadamiLineTrain_EN-US7961115982_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261216",
+      "title": "Bing Hôm Nay · Snow and alpenglow",
+      "url": "https://www.bing.com/th?id=OHR.Pokljuka_EN-US7749486814_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261215",
+      "title": "Bing Hôm Nay · Aglow in the Black Forest",
+      "url": "https://www.bing.com/th?id=OHR.BlackForest_EN-US3776423690_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261214",
+      "title": "Bing Hôm Nay · Birdwatchers assemble!",
+      "url": "https://www.bing.com/th?id=OHR.CarduelisFlammea_EN-US3173535785_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261213",
+      "title": "Bing Hôm Nay · Small but sturdy",
+      "url": "https://www.bing.com/th?id=OHR.FourGait_EN-US3037551528_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261212",
+      "title": "Bing Hôm Nay · Hailing a holiday favorite",
+      "url": "https://www.bing.com/th?id=OHR.PoinsettiaSparkle_EN-US2807284454_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261211",
+      "title": "Bing Hôm Nay · Celebrating nature's giants",
+      "url": "https://www.bing.com/th?id=OHR.ChoptaTrek_EN-US2628208207_1920x1080.jpg"
+    },
+    {
+      "id": "bing_20261210",
+      "title": "Bing Hôm Nay · Breath of the wild",
+      "url": "https://www.bing.com/th?id=OHR.CheshireDeer_EN-US3821670690_1920x1080.jpg"
+    }
+  ],
   "spring_tet": [
     {
       "id": "sp1",
@@ -22,6 +64,26 @@
       "id": "sp4",
       "title": "Đèn Lồng Phố Đêm Tết",
       "url": "https://images.unsplash.com/photo-1518998053901-5348d3961a04?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "sp5",
+      "title": "Phố Cổ Hội An Đèn Lồng",
+      "url": "https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "sp6",
+      "title": "Vườn Hoa Xuân Rực Rỡ",
+      "url": "https://images.unsplash.com/photo-1457530378978-8bac673b8062?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "sp7",
+      "title": "Núi Phú Sĩ & Hoa Anh Đào",
+      "url": "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "sp8",
+      "title": "Hoa Đào Nở Sớm Mai",
+      "url": "https://images.unsplash.com/photo-1524413840807-0c3cb6fa808d?auto=format&fit=crop&w=1920&q=85"
     }
   ],
   "summer": [
@@ -44,6 +106,26 @@
       "id": "su4",
       "title": "Hoàng Hôn Trên Biển",
       "url": "https://images.unsplash.com/photo-1473496169904-658ba7c44d8a?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "su5",
+      "title": "Ninh Bình Non Nước Hữu Tình",
+      "url": "https://images.unsplash.com/photo-1557750255-c76072a7aad1?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "su6",
+      "title": "Bờ Biển Ngọc Lam",
+      "url": "https://images.unsplash.com/photo-1505118380757-91f5f5632de0?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "su7",
+      "title": "Đảo Xanh Nắng Vàng",
+      "url": "https://images.unsplash.com/photo-1519046904884-53103b34b206?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "su8",
+      "title": "Thác Nước Rừng Xanh",
+      "url": "https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?auto=format&fit=crop&w=1920&q=85"
     }
   ],
   "autumn": [
@@ -66,6 +148,26 @@
       "id": "au4",
       "title": "Sương Sớm Đồi Lá Đỏ",
       "url": "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "au5",
+      "title": "Ruộng Bậc Thang Mùa Lúa Chín",
+      "url": "https://images.unsplash.com/photo-1509030450996-dd1a26dda07a?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "au6",
+      "title": "Rừng Phong Lá Đỏ Chiều Thu",
+      "url": "https://images.unsplash.com/photo-1507041957456-9c397ce39c97?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "au7",
+      "title": "Sương Mù Rừng Thông Đà Lạt",
+      "url": "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "au8",
+      "title": "Trăng Rằm Đêm Trung Thu",
+      "url": "https://images.unsplash.com/photo-1532693322450-2cb5c511067d?auto=format&fit=crop&w=1920&q=85"
     }
   ],
   "winter_xmas": [
@@ -88,6 +190,26 @@
       "id": "wi4",
       "title": "Hồ Băng Hoàng Hôn Đông",
       "url": "https://images.unsplash.com/photo-1491002052546-bf38f186af56?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "wi5",
+      "title": "Ngôi Làng Tuyết Đêm Giáng Sinh",
+      "url": "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "wi6",
+      "title": "Rừng Tuyết Trắng Bình Minh",
+      "url": "https://images.unsplash.com/photo-1478265409131-1f65c88f965c?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "wi7",
+      "title": "Ánh Đèn Ấm Đêm Đông",
+      "url": "https://images.unsplash.com/photo-1513297887119-d46091b24bfa?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "wi8",
+      "title": "Dãy Alps Tuyết Phủ",
+      "url": "https://images.unsplash.com/photo-1454496522488-7a8e488e8606?auto=format&fit=crop&w=1920&q=85"
     }
   ],
   "night_ambient": [
@@ -110,6 +232,26 @@
       "id": "ni4",
       "title": "Bầu Trời Sao Núi Đêm",
       "url": "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "ni5",
+      "title": "Thành Phố Lung Linh Về Đêm",
+      "url": "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "ni6",
+      "title": "Cực Quang Xanh Tím Bắc Cực",
+      "url": "https://images.unsplash.com/photo-1483347756197-71ef80e95f73?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "ni7",
+      "title": "Trăng Sáng Đỉnh Núi Yên Bình",
+      "url": "https://images.unsplash.com/photo-1475274047050-1d0c0975c63e?auto=format&fit=crop&w=1920&q=85"
+    },
+    {
+      "id": "ni8",
+      "title": "Đêm Sao Rừng Thông Tĩnh Lặng",
+      "url": "https://images.unsplash.com/photo-1507400492013-162706c8c05e?auto=format&fit=crop&w=1920&q=85"
     }
   ]
 }

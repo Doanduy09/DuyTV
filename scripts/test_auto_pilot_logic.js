@@ -90,5 +90,18 @@ assert.equal(epgBuilt.programme_count, 2);
 assert.equal(epgBuilt.channels.vtv1[0][2], 'Thời sự 19h & Tiêu điểm');
 assert.equal(epgBuilt.channels.thvl1[0][2], 'Phim truyện Miền Tây');
 
-console.log(`✅ ALL AUTO-PILOT & EPG LOGIC TESTS PASSED (${MASTER_CHANNELS.length} master channels verified)`);
+const { parseBingPayload } = require('./wallpapers_sync');
+
+const bingParsed = parseBingPayload({
+    images: [
+        { startdate: '20261217', urlbase: '/th?id=OHR.Test', title: 'Winter Forest', copyright: 'Forest (© Author)' },
+        { startdate: '20261216', urlbase: '/th?id=OHR.Test2', title: 'Info', copyright: 'Ha Long Bay (© Getty)' }
+    ]
+});
+assert.equal(bingParsed.length, 2);
+assert.equal(bingParsed[0].url, 'https://www.bing.com/th?id=OHR.Test_1920x1080.jpg');
+assert.equal(bingParsed[0].title, 'Bing Hôm Nay · Winter Forest');
+assert.equal(bingParsed[1].title, 'Bing Hôm Nay · Ha Long Bay');
+
+console.log(`✅ ALL AUTO-PILOT, EPG & WALLPAPER LOGIC TESTS PASSED (${MASTER_CHANNELS.length} master channels verified)`);
 // [/VERIFIED-GOLDEN]

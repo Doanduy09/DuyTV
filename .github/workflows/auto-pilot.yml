@@ -36,7 +36,9 @@ jobs:
           node-version: 24
 
       - name: Chạy Auto-Pilot Engine kiểm định nguồn Phim, Bóng Đá & Truyền Hình
-        run: node scripts/auto_pilot_sources.js
+        run: |
+          node scripts/auto_pilot_sources.js
+          node scripts/wallpapers_sync.js
         env:
           AUTO_PILOT_BUMP_VERSION: ${{ inputs.rebuild_apk == true && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -46,29 +48,24 @@ jobs:
 
       - name: Tự động commit nguồn mới lên GitHub (mọi TV/Box tự nhận ngay không cần cài lại APK)
         run: |
-          if [ -f "auto_pilot_triggered.flag" ]; then
-            echo "⚡ Phát hiện thay đổi nguồn (thêm link sống / xóa link chết). Bắt đầu đồng bộ lên GitHub..."
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add config/sources.json config/tv_channels_clean.m3u config/epg_vn.json app/src/main/assets/tv_channels_clean.m3u .config
-            if [ "${{ inputs.rebuild_apk }}" = "true" ]; then
-              git add app/build.gradle.kts
-            fi
-            if ! git diff --cached --quiet; then
-              CHANGED_LIST=$(git diff --cached --name-only | tr '\n' ' ')
-              git commit -m "chore(auto-pilot): tự lọc link chết, cập nhật nguồn phim/TV/bóng đá hàng ngày [skip ci]"
-              git pull --rebase --autostash origin main
-              git push origin main
-              echo "✅ Đã đồng bộ cấu hình mới ($CHANGED_LIST) — tất cả TV & TV Box sẽ tự cập nhật!"
-              if [ "${{ inputs.rebuild_apk }}" = "true" ]; then
-                echo "🚀 Kích hoạt Build DuyTV APK theo yêu cầu..."
-                gh workflow run build-apk.yml --ref main
-              fi
-            else
-              echo "✅ Không có thay đổi thực tế cần commit."
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add config/sources.json config/tv_channels_clean.m3u config/epg_vn.json config/wallpapers.json app/src/main/assets/tv_channels_clean.m3u .config
+          if [ "${{ inputs.rebuild_apk }}" = "true" ]; then
+            git add app/build.gradle.kts
+          fi
+          if ! git diff --cached --quiet; then
+            CHANGED_LIST=$(git diff --cached --name-only | tr '\n' ' ')
+            git commit -m "chore(auto-pilot): tự lọc link chết, cập nhật nguồn phim/TV/EPG & hình nền ngày mới [skip ci]"
+            git pull --rebase --autostash origin main
+            git push origin main
+            echo "✅ Đã đồng bộ cấu hình mới ($CHANGED_LIST) — tất cả TV & TV Box sẽ tự cập nhật!"
+            if [ -f "auto_pilot_triggered.flag" ] && [ "${{ inputs.rebuild_apk }}" = "true" ]; then
+              echo "🚀 Kích hoạt Build DuyTV APK theo yêu cầu..."
+              gh workflow run build-apk.yml --ref main
             fi
           else
-            echo "✅ Toàn bộ hệ thống nguồn phim, bóng đá và kênh TV đang hoàn hảo 100%."
+            echo "✅ Toàn bộ hệ thống nguồn phim, bóng đá, EPG và hình nền đang hoàn hảo 100%."
           fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
