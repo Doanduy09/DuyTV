@@ -1,7 +1,7 @@
 {
-    "versionCode":  10,
-    "versionName":  "2.2.0",
-    "sha256":  "F3CAF2D9073C4D491FCD5BBDBA5EFE3C52171B58E1A87DC2067D2D98BD463AFE",
-    "apkUrlCloud":  "https://github.com/Doanduy09/DuyTV/releases/download/v2.14.0-build-140/DuyLauncher-Latest.apk",
-    "releaseNotes":  "DuyLauncher v2.2.0: 40 áº£nh Ä‘áº¹p 4K theo mÃ¹a + áº¢nh Ä‘áº¹p má»—i ngÃ y Bing Daily tá»± Ä‘á»•i theo ngÃ y/mÃ¹a, báº­t R8 tá»‘i Æ°u gá»n APK (~3.5MB), cache áº£nh 32MB 0ms, bá» System.gc() \u0026 táº¡m dá»«ng hoÃ n toÃ n khi á»Ÿ ná»n."
+  "versionCode": 10,
+  "versionName": "2.2.0",
+  "sha256": "910C0F23AACFA18A963A3739A6B3229B896F7CDFC7554DB7A63CAC1DCB5A8932",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.14.0-build-140/DuyLauncher-Latest.apk",
+  "releaseNotes": "DuyLauncher v2.2.0: 40 áº£nh Ä‘áº¹p 4K theo mÃ¹a + áº¢nh Ä‘áº¹p má»—i ngÃ y Bing Daily tá»± Ä‘á»•i theo ngÃ y/mÃ¹a, báº­t R8 tá»‘i Æ°u gá»n APK (~3.5MB), cache áº£nh 32MB 0ms, bá» System.gc() & táº¡m dá»«ng hoÃ n toÃ n khi á»Ÿ ná»n."
 }

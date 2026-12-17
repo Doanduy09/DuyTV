@@ -1,7 +1,7 @@
 {
-    "versionCode":  140,
-    "versionName":  "2.14.0",
-    "sha256":  "B2AF86736E9ED3B1D3420CCE32997396FCC3B16F5C6701CF67A0F05CF338CE2D",
-    "apkUrlCloud":  "https://github.com/Doanduy09/DuyTV/releases/download/v2.14.0-build-140/DuyTV-Full-Latest.apk",
-    "releaseNotes":  "Báº£n cáº­p nháº­t má»›i nháº¥t"
+  "versionCode": 140,
+  "versionName": "2.14.0",
+  "sha256": "23672777B7BFB17A73CDF1C2EC4A6A45431A3EC3D291FD9A8738C70CC301A853",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.14.0-build-140/DuyTV-Full-Latest.apk",
+  "releaseNotes": "DuyTV v2.14.0: Toi uu chuyen kenh tuc thi (Zero-Teardown In-Place Switch, Fast-Fail DNS/Manifest, Parallel DoH 1.5s, 400ms Live Buffer, Chunkless HLS, don 9 link chet)."
 }
