@@ -1,7 +1,7 @@
 {
   "versionCode": 10,
   "versionName": "2.2.0",
-  "sha256": "1120F02D6621E249BA66B7FE4D2678B3FC3C9B7899ECE46C180022233C306182",
+  "sha256": "7838636BF496B456300880AA9E8751AED58628978F0776BC8B6BF642AB0FAD64",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.13.1-build-137/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v2.2.0: 40 ảnh đẹp 4K theo mùa + Ảnh đẹp mỗi ngày Bing Daily tự đổi theo ngày/mùa, bật R8 tối ưu gọn APK (~3.5MB), cache ảnh 32MB 0ms, bỏ System.gc() & tạm dừng hoàn toàn khi ở nền."
 }
