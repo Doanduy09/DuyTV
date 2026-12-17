@@ -31,7 +31,7 @@
     },
     "cobephim": {
       "name": "CoBePhim",
-      "api_base": "https://cobephim.ws",
+      "api_base": "https://cobephim.rest",
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
       "enabled": true
     },
