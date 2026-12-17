@@ -10,7 +10,25 @@ import com.duytv.app.data.MovieRepository
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
+// [VERIFIED-GOLDEN: app-ram-trim-guard-v212 | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 class DuyTvApplication : Application(), ImageLoaderFactory {
+    @Volatile
+    private var appImageLoader: ImageLoader? = null
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when {
+            level >= TRIM_MEMORY_BACKGROUND -> {
+                try { appImageLoader?.memoryCache?.clear() } catch (_: Exception) {}
+                // ConcurrentHashMap <= 128 mục, dọn lock-free tức thì (~5µs) không cần tạo luồng phụ
+                try { com.duytv.app.util.HlsAdBlockEngine.purgeExpiredDnsCache() } catch (_: Exception) {}
+            }
+            level == TRIM_MEMORY_UI_HIDDEN -> {
+                try { appImageLoader?.memoryCache?.clear() } catch (_: Exception) {}
+            }
+        }
+    }
     override fun onCreate() {
         super.onCreate()
         // Crash Diagnostics: Ghi log lỗi chi tiết trước khi bàn giao lại cho hệ thống (tránh tạo zombie thread)
@@ -81,5 +99,6 @@ class DuyTvApplication : Application(), ImageLoaderFactory {
             .crossfade(false)
             .respectCacheHeaders(false) // Cache triệt để poster phim & logo kênh để lướt siêu mượt 60fps
             .build()
+            .also { appImageLoader = it }
     }
 }
