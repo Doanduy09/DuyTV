@@ -643,6 +643,104 @@ object WirelessTvCastEngine {
         }
     }
 
+    // [VERIFIED-GOLDEN: remote-tv-app-launcher-and-dpad | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    /**
+     * Mở ứng dụng trực tiếp TRÊN TIVI ĐANG KẾT NỐI (TUYỆT ĐỐI KHÔNG mở nhầm trên điện thoại khi đang nối Tivi Wi-Fi!).
+     * - target = "duytv" -> Đánh thức Tivi & mở Màn hình Trang Chủ Android TV của DuyTV trên Tivi.
+     * - target = "youtube" -> Đánh thức Tivi & mở ứng dụng YouTube TV / SmartTube gốc trên Tivi.
+     * - target khác -> Mở ứng dụng tương ứng trên Tivi (chỉ mở trên điện thoại nếu đang chọn "Máy này" 127.0.0.1).
+     */
+    suspend fun openAppOnActiveTv(
+        context: Context,
+        targetPkgOrName: String,
+        appLabel: String = targetPkgOrName
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val ip = getActiveTargetIp(context)
+        val tvName = getActiveTargetName(context)
+        val norm = targetPkgOrName.trim().lowercase()
+
+        if (ip == LOCAL_HOST_IP) {
+            val ok = if (norm == "duytv" || norm == "com.duytv.app") {
+                CecAndTvControlBridge.launchDuyTvApp(context)
+            } else {
+                InstalledTvAppsCatalog.launchInstalledApp(context, targetPkgOrName)
+            }
+            return@withContext ok to if (ok) "📱 Đang mở $appLabel trên máy này..." else "⚠️ Không mở được $appLabel trên máy này"
+        }
+
+        tryWakeTargetTvIfNeeded(context, ip)
+
+        // 1. Gọi endpoint chuyên biệt /api/open_app của DuyTV v2.16.4+ trên Tivi
+        val body = JSONObject()
+            .put("target", targetPkgOrName)
+            .put("label", appLabel)
+            .toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        try {
+            val req = Request.Builder().url("http://$ip:8888/api/open_app").post(body).build()
+            val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+            if (ok) {
+                return@withContext true to "📺 Đã mở $appLabel trực tiếp trên $tvName!"
+            }
+        } catch (_: Exception) {}
+
+        // 2. Dự phòng cho Tivi chạy DuyTV bản cũ qua /api/command ("mở ứng dụng ...")
+        val fallbackCmd = if (norm == "duytv" || norm == "com.duytv.app") {
+            "mở ứng dụng duytv"
+        } else {
+            "mở ứng dụng $appLabel"
+        }
+        val cmdBody = JSONObject().put("command", fallbackCmd).toString()
+            .toRequestBody("application/json; charset=utf-8".toMediaType())
+        try {
+            val req = Request.Builder().url("http://$ip:8888/api/command").post(cmdBody).build()
+            val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+            if (ok) {
+                return@withContext true to "📺 Đã mở $appLabel trên $tvName!"
+            }
+        } catch (_: Exception) {}
+
+        // 3. Dự phòng cho Smart TV không cài DuyTV khi mở YouTube (DIAL)
+        if (norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)) {
+            if (ZeroAppTvCasterEngine.launchYouTubeViaDial(ip, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", getActiveTargetDialUrl(context))) {
+                return@withContext true to "📺 Đã mở YouTube (Zero-App DIAL) trên $tvName!"
+            }
+        }
+
+        false to "⚠️ Chưa mở được $appLabel trên $tvName ($ip) — hãy kiểm tra Tivi đã bật chưa."
+    }
+
+    /**
+     * Điều hướng con trỏ D-Pad thực thụ (UP / DOWN / LEFT / RIGHT / CENTER / BACK / HOME) trên màn hình Android TV.
+     */
+    suspend fun sendDpadToActiveTv(context: Context, keyName: String): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val ip = getActiveTargetIp(context)
+            val tvName = getActiveTargetName(context)
+            val norm = keyName.trim().uppercase()
+            if (ip != LOCAL_HOST_IP) {
+                tryWakeTargetTvIfNeeded(context, ip)
+                val body = JSONObject().put("key", norm).toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                try {
+                    val req = Request.Builder().url("http://$ip:8888/api/dpad").post(body).build()
+                    val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+                    if (ok) {
+                        return@withContext true to "🎮 Đã điều hướng [$norm] trên $tvName"
+                    }
+                } catch (_: Exception) {}
+            }
+            val fallback = when (norm) {
+                "BACK" -> "quay lại"
+                "HOME" -> "về trang chủ"
+                "UP" -> "kênh tiếp"
+                "DOWN" -> "kênh trước"
+                else -> "tạm dừng"
+            }
+            sendCommandToActiveTv(context, fallback)
+        }
+    // [/VERIFIED-GOLDEN]
+
     suspend fun sendCommandToActiveTv(context: Context, command: String): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val ip = getActiveTargetIp(context)

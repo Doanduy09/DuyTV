@@ -418,6 +418,44 @@ object LanMediaServer {
                     }
                 }
 
+                // Mở thẳng Màn hình Chính DuyTV Android TV hoặc bất kỳ ứng dụng TV nào từ điện thoại (POST JSON)
+                method == "POST" && rawPath.startsWith("/api/open_app") -> {
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    } else if (!contentType.contains("application/json", ignoreCase = true)) {
+                        sendJsonResponse(output, 415, JSONObject().put("error", "Unsupported Media Type: JSON required"))
+                    } else {
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            val json = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
+                            val target = json.optString("target").ifBlank { json.optString("package") }
+                            val opened = MainActivity.openTvHomeOrTargetApp(target, context)
+                            sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("opened", opened).put("target", target))
+                        }
+                    }
+                }
+
+                // Điều hướng con trỏ D-Pad thực thụ (Lên/Xuống/Trái/Phải/OK/Back/Home) cho giao diện Android TV
+                method == "POST" && rawPath.startsWith("/api/dpad") -> {
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    } else if (!contentType.contains("application/json", ignoreCase = true)) {
+                        sendJsonResponse(output, 415, JSONObject().put("error", "Unsupported Media Type: JSON required"))
+                    } else {
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            val json = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
+                            val key = json.optString("key")
+                            val ok = MainActivity.dispatchRemoteDpadKey(key, context)
+                            sendJsonResponse(output, 200, JSONObject().put("status", "ok").put("dispatched", ok).put("key", key))
+                        }
+                    }
+                }
+
                 // Điều khiển nhanh / lệnh giọng nói từ Web (POST JSON - chống CSRF bằng Origin + JSON Content-Type)
                 method == "POST" && rawPath.startsWith("/api/command") -> {
                     if (!isAllowedLanOrigin(originHeader)) {

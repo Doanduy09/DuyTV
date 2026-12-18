@@ -33,6 +33,8 @@ object DuyAiBrainEngine {
     sealed class AiDispatchResult {
         data class WakeGreeting(val wakeName: String) : AiDispatchResult()
         data class RenameAssistant(val newName: String) : AiDispatchResult()
+        data class OpenTvApp(val target: String, val label: String) : AiDispatchResult()
+        data class SearchAndPlayYouTube(val query: String) : AiDispatchResult()
         data class CastYouTube(val url: String, val label: String) : AiDispatchResult()
         data class TvPower(val turnOn: Boolean) : AiDispatchResult()
         data class TvVolume(val delta: Int) : AiDispatchResult()
@@ -80,9 +82,21 @@ object DuyAiBrainEngine {
         val foldedCustom = foldVietnamese(sanitizeWakeName(customWakeName))
         val out = linkedSetOf<String>()
         if (foldedCustom.isNotEmpty()) {
+            out.add("alo $foldedCustom oi")
+            out.add("hey $foldedCustom oi")
             out.add("$foldedCustom oi")
             out.add("hey $foldedCustom")
             out.add("ok $foldedCustom")
+            out.add("alo $foldedCustom")
+            // Khớp biến thể mất 40ms phụ âm đầu khi chuyển tiếp mic (chỉ khớp khi đi kèm chữ "ơi" để 0 kích hoạt nhầm!)
+            if (foldedCustom == "lam") {
+                out.add("am oi")
+                out.add("nam oi")
+                out.add("ram oi")
+            } else if (!foldedCustom.contains(" ") && foldedCustom.length >= 3) {
+                val tail = foldedCustom.drop(1)
+                if (tail.length >= 2) out.add("$tail oi")
+            }
             out.add(foldedCustom)
         }
         out.add("duy box")
@@ -208,7 +222,13 @@ object DuyAiBrainEngine {
             return AiDispatchResult.RenameAssistant(candidate)
         }
 
-        // 2. Mở YouTube 4K / 8K trực tiếp lên TV
+        // 2. Mở Trang Chủ DuyTV hoặc YouTube TV / Tìm & phát video YouTube thực tế theo yêu cầu
+        if (folded == "mo duytv" || folded == "mo duy tv" || folded == "vao duytv" || folded == "trang chu duytv") {
+            return AiDispatchResult.OpenTvApp(target = "duytv", label = "DuyTV 4K")
+        }
+        if (folded == "mo youtube" || folded == "bat youtube" || folded == "vao youtube") {
+            return AiDispatchResult.OpenTvApp(target = "youtube", label = "YouTube TV")
+        }
         if (folded.contains("youtube 8k") || folded.contains("mo youtube 8k")) {
             return AiDispatchResult.CastYouTube(
                 url = "https://www.youtube.com/watch?v=ChOhcHD8fBA",
@@ -221,15 +241,20 @@ object DuyAiBrainEngine {
                 label = "YouTube 4K 60fps HDR"
             )
         }
-        if (folded.startsWith("mo youtube ") || folded.startsWith("tim youtube ")) {
-            val q = clean.replaceFirst(Regex("""(?i)^(mở|mo|tìm|tim)\s+youtube\s+"""), "").trim()
+        val ytOnSuffix = Regex("""(?i)^(?:mở|mo|tìm|tim|phát|phat|bật|bat|nghe)\s+(.+?)\s+(?:trên|tren|ở|o)\s+youtube$""").find(clean)
+        if (ytOnSuffix != null) {
+            val q = ytOnSuffix.groupValues[1].trim()
+            if (q.isNotEmpty()) return AiDispatchResult.SearchAndPlayYouTube(q)
+        }
+        if (folded.startsWith("mo youtube ") || folded.startsWith("tim youtube ") || folded.startsWith("tim tren youtube ")) {
+            val q = clean.replaceFirst(Regex("""(?i)^(?:mở|mo|tìm trên|tim tren|tìm|tim)\s+youtube\s+"""), "").trim()
             if (q.isNotEmpty()) {
-                val enc = URLEncoder.encode(q, "UTF-8")
-                return AiDispatchResult.CastYouTube(
-                    url = "https://www.youtube.com/results?search_query=$enc",
-                    label = "YouTube: $q"
-                )
+                return AiDispatchResult.SearchAndPlayYouTube(q)
             }
+        }
+        if (folded.startsWith("mo karaoke ") || folded.startsWith("hat karaoke ")) {
+            val q = clean.replaceFirst(Regex("""(?i)^(?:mở|mo|hát|hat)\s+"""), "").trim()
+            if (q.isNotEmpty()) return AiDispatchResult.SearchAndPlayYouTube(q)
         }
 
         return when {
