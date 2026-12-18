@@ -579,9 +579,11 @@ class DuyBoxUltraTest {
         )
         assertNotNull(computedSecret)
         assertTrue(expectedDigest.contentEquals(computedSecret!!))
+        val wrongFirstHex = if (firstHex == "00") "FF" else "00"
+        val invalidPin = "${wrongFirstHex}3AF1"
         assertNull(
             com.duytv.duybox.engine.AtvRemoteV2Client.computePairingSecretHash(
-                pub.modulus, pub.publicExponent, pub.modulus, pub.publicExponent, "000000".takeIf { it != validPin } ?: "FFFFFF"
+                pub.modulus, pub.publicExponent, pub.modulus, pub.publicExponent, invalidPin
             )
         )
 
