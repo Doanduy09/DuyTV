@@ -197,7 +197,7 @@ internal fun DuyBoxUltraHome(
     var activeTvLive by remember { mutableStateOf(CecAndTvControlBridge.DuyTvLiveStatus()) }
     var continuousWifiVoice by remember { mutableStateOf(VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) }
     var installedApps by remember { mutableStateOf<List<InstalledTvAppsCatalog.TvAppEntry>>(emptyList()) }
-    var statusBanner by remember { mutableStateOf("🟢 Sẵn sàng · Gọi \"$wakeName ơi + lệnh\"") }
+    var statusBanner by remember { mutableStateOf("🤫 Êm lặng chờ gọi \"$wakeName ơi\"") }
 
     var showSettingsPanel by remember { mutableStateOf(false) }
     var showAiPanel by remember { mutableStateOf(false) }
@@ -475,7 +475,7 @@ internal fun DuyBoxUltraHome(
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = if (micActive) "🟢 🎙️ $wakeName" else "🎙️ $wakeName",
+                            text = if (micActive) "🤫 🎙️ $wakeName" else "🎙️ $wakeName",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -634,7 +634,7 @@ internal fun DuyBoxUltraHome(
                 onToggleContinuousVoice = { enabled ->
                     continuousWifiVoice = enabled
                     VoiceAntiNoiseBridge.setContinuousWifiVoiceEnabled(context, enabled)
-                    statusBanner = if (enabled) "🟢 Đã BẬT tự nghe \"$wakeName ơi\"!" else "⏸️ Đã TẮT tự nghe liên tục"
+                    statusBanner = if (enabled) "🤫 Đã BẬT chế độ êm lặng chờ \"$wakeName ơi\" (0 tiếng típ)!" else "⏸️ Đã TẮT chờ đánh thức ngầm"
                 },
                 onToggleUsbTether = {
                     if (!usbTetherBusy) {
@@ -1498,7 +1498,7 @@ private fun DuyBoxSettingsOverlay(
 
             // Các công tắc nhanh (Tự nghe giọng nói · USB Internet · OLED Trackpad · Ghi nhớ AI)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                SmallBtn(if (continuousVoiceOn) "🟢 Tự Nghe \"$initialWakeName ơi\": BẬT" else "⚪ Tự Nghe: TẮT") {
+                SmallBtn(if (continuousVoiceOn) "🤫 Êm Lặng Chờ \"$initialWakeName ơi\": BẬT" else "⚪ Chờ Đánh Thức: TẮT") {
                     onToggleContinuousVoice(!continuousVoiceOn)
                 }
                 SmallBtn(if (usbTetherBusy) "⏳ USB Internet..." else if (usbTetherOn) "🌐 USB Internet: BẬT" else "🔌 USB Internet: TẮT") {
