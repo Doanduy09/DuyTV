@@ -240,6 +240,7 @@ object WirelessTvCastEngine {
         if (lockCurrentSession) {
             sessionLocked.set(true)
         }
+        com.duytv.duybox.DuyBoxCastSessionService.syncWithActiveSession(context)
     }
 
     // [VERIFIED-GOLDEN: persistent-cast-session-and-auto-reconnect | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
@@ -323,6 +324,12 @@ object WirelessTvCastEngine {
                 }
             } catch (_: Exception) {}
 
+            // Tivi đã ghép mã PIN Google TV Remote v2 (:6466): tắt nguồn phần cứng chuẩn Google TV không cần ADB!
+            if (!sleepSent && AtvRemoteV2Client.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP)) {
+                sleepSent = true
+                anySuccess = true
+            }
+
             // Tivi Android 8.0 (SDK 26 như Tivi SHARP AQUOS) hoặc TV đang mở YouTube/ngoài DuyTV: bắn trực tiếp KEYCODE_SLEEP (223) qua ADB TCP :5555!
             if (!sleepSent) {
                 if (AdbLanPowerClient.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP)) {
@@ -372,6 +379,13 @@ object WirelessTvCastEngine {
                                 } catch (_: Exception) {}
                                 if (!compSlept) {
                                     try {
+                                        if (AtvRemoteV2Client.sendKeyEvent(context, compIp, android.view.KeyEvent.KEYCODE_SLEEP)) {
+                                            compSlept = true
+                                        }
+                                    } catch (_: Exception) {}
+                                }
+                                if (!compSlept) {
+                                    try {
                                         if (AdbLanPowerClient.sendKeyEvent(context, compIp, android.view.KeyEvent.KEYCODE_SLEEP, pairingWaitMs = 1500)) {
                                             compSlept = true
                                         }
@@ -406,6 +420,7 @@ object WirelessTvCastEngine {
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         disconnectSession()
+        com.duytv.duybox.DuyBoxCastSessionService.stop(context)
         ZeroAppTvCasterEngine.updateWebReceiverMedia("", isPhoto = false, title = "Đã ngắt đường truyền")
 
         val shouldPowerOff = forcePowerOff ?: isPowerOffOnDisconnectEnabled(context)
@@ -846,6 +861,9 @@ object WirelessTvCastEngine {
             try { CecAndTvControlBridge.sendWakeOnLan(mac) } catch (_: Exception) {}
         }
         try {
+            AtvRemoteV2Client.sendKeyEvent(context, ip, android.view.KeyEvent.KEYCODE_WAKEUP)
+        } catch (_: Exception) {}
+        try {
             AdbLanPowerClient.sendKeyEvent(
                 context = context,
                 hostIp = ip,
@@ -1042,8 +1060,11 @@ object WirelessTvCastEngine {
                     }
                 } catch (_: Exception) {}
 
-                val adbKeyCode = AdbLanPowerClient.mapDpadNameToKeyCode(norm)
-                if (adbKeyCode != null && AdbLanPowerClient.sendKeyEvent(context, ip, adbKeyCode)) {
+                val hwKeyCode = AdbLanPowerClient.mapDpadNameToKeyCode(norm)
+                if (hwKeyCode != null && AtvRemoteV2Client.sendKeyEvent(context, ip, hwKeyCode)) {
+                    return@withContext true to "🎮 Đã điều khiển Google TV [:6466 $norm] trên $tvName"
+                }
+                if (hwKeyCode != null && AdbLanPowerClient.sendKeyEvent(context, ip, hwKeyCode)) {
                     return@withContext true to "🎮 Đã bấm phím [$norm] toàn hệ thống trên $tvName"
                 }
             }

@@ -60,9 +60,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.duytv.duybox.engine.AtvRemoteV2Client
 import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
+import com.duytv.duybox.engine.DuyTvLiveSyncEngine
 import com.duytv.duybox.engine.InstalledTvAppsCatalog
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
@@ -70,6 +72,10 @@ import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
 import com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine
 import com.duytv.duybox.engine.ZeroAppTvCasterEngine
+import com.duytv.duybox.ui.AtvPinPairingOverlay
+import com.duytv.duybox.ui.ContinueWatchingAndLiveFootballSection
+import com.duytv.duybox.ui.PowerAndExitOverlay
+import com.duytv.duybox.ui.UsbShareAssistOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,6 +96,8 @@ class MainActivity : ComponentActivity() {
     private var onVoiceKey: (() -> Unit)? = null
     private var onMediaActionKey: ((String) -> Unit)? = null
     private var lastHwVolStepMs: Long = 0L
+    private var requestedOpenTabState = mutableIntStateOf(-1)
+    private var requestedOpenTabTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,11 +107,14 @@ class MainActivity : ComponentActivity() {
         VoiceAntiNoiseBridge.onRequestExitApp = {
             runOnUiThread { closeDuyBoxAppCleanly() }
         }
+        consumeOpenTabIntent(intent)
         hideSystemBars()
 
         setContent {
             DuyBoxUltraHome(
                 isExternalTvWindow = false,
+                requestedTabIndex = requestedOpenTabState.intValue,
+                requestedTabTick = requestedOpenTabTick.intValue,
                 registerDigitHandler = { handler -> onDigitKey = handler },
                 registerVoiceKeyHandler = { handler -> onVoiceKey = handler },
                 registerMediaActionHandler = { handler -> onMediaActionKey = handler },
@@ -112,6 +123,20 @@ class MainActivity : ComponentActivity() {
                 },
                 onExitApp = { closeDuyBoxAppCleanly() }
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeOpenTabIntent(intent)
+    }
+
+    private fun consumeOpenTabIntent(incoming: Intent?) {
+        val idx = incoming?.getIntExtra("open_tab", -1) ?: -1
+        if (idx in 0..4) {
+            requestedOpenTabState.intValue = idx
+            requestedOpenTabTick.intValue++
         }
     }
 
@@ -223,6 +248,8 @@ private data class PendingCastRequest(
 @Composable
 internal fun DuyBoxUltraHome(
     isExternalTvWindow: Boolean,
+    requestedTabIndex: Int = -1,
+    requestedTabTick: Int = 0,
     registerDigitHandler: ((Int) -> Unit) -> Unit,
     registerVoiceKeyHandler: (() -> Unit) -> Unit,
     registerMediaActionHandler: ((String) -> Unit) -> Unit = {},
@@ -232,7 +259,13 @@ internal fun DuyBoxUltraHome(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var activeTab by remember { mutableStateOf(GoogleTvTab.FOR_YOU) }
+    var activeTab by remember {
+        val initTab = GoogleTvTab.entries.getOrNull(requestedTabIndex) ?: GoogleTvTab.FOR_YOU
+        mutableStateOf(initTab)
+    }
+    LaunchedEffect(requestedTabTick) {
+        GoogleTvTab.entries.getOrNull(requestedTabIndex)?.let { activeTab = it }
+    }
     var overscan by remember { mutableStateOf(DuyBoxHardwareCore.getOverscan(context)) }
     var telemetry by remember { mutableStateOf(DuyBoxHardwareCore.readTelemetry(context)) }
     var powerGuard by remember { mutableStateOf(UniversalThermalPowerGuard.readUniversalPowerGuard(context)) }
@@ -254,10 +287,12 @@ internal fun DuyBoxUltraHome(
         mutableStateOf(
             listOf(
                 WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.218", "SHIELD TV", reachable = false, duyTvOnline = false),
-                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.170", "Tivi SHARP", reachable = false, duyTvOnline = false)
+                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.169", "Tivi SHARP", reachable = false, duyTvOnline = false)
             )
         )
     }
+    var liveHubSnapshot by remember { mutableStateOf(DuyTvLiveSyncEngine.LiveHubSnapshot()) }
+    var showAtvPinPanel by remember { mutableStateOf(false) }
     var continuousWifiVoice by remember { mutableStateOf(VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) }
     var autoConnectTv by remember { mutableStateOf(WirelessTvCastEngine.isAutoConnectTvEnabled(context)) }
     var powerOffOnDisconnect by remember { mutableStateOf(WirelessTvCastEngine.isPowerOffOnDisconnectEnabled(context)) }
@@ -295,11 +330,23 @@ internal fun DuyBoxUltraHome(
         }
     }
 
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        DuyBoxCastSessionService.syncWithActiveSession(context)
+    }
+
     LaunchedEffect(Unit) {
         if (!hasAudioPerm) audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         installedApps = withContext(Dispatchers.IO) { InstalledTvAppsCatalog.loadInstalledApps(context) }
         launch {
             tvChannelsCatalog = YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
+        }
+        launch {
+            liveHubSnapshot = DuyTvLiveSyncEngine.fetchLiveHub(context)
         }
         // Tự động tìm & kết nối lại Tivi/Box lần trước (nếu bật Tự nối) + quét toàn mạng Wi-Fi (mDNS + SSDP DLNA/DIAL + :8888)
         autoScanningLan = true
@@ -314,7 +361,28 @@ internal fun DuyBoxUltraHome(
         }
         knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
         activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
+        liveHubSnapshot = DuyTvLiveSyncEngine.fetchLiveHub(context, forceRefresh = true)
+        DuyBoxCastSessionService.syncWithActiveSession(
+            context,
+            activeTvLive.title.takeIf { it.isNotBlank() }
+        )
         autoScanningLan = false
+    }
+
+    // Khi cắm cáp USB-C to HDMI: tự bật Bảo vệ pin 80% 24/7 + tự chuyển thân máy Z Flip5 sang màn đen OLED VFD sau 3.5s
+    LaunchedEffect(externalTv?.displayId, isExternalTvWindow) {
+        val ext = externalTv ?: return@LaunchedEffect
+        if (isExternalTvWindow) return@LaunchedEffect
+        if (DuyBoxHardwareCore.isAutoProtectBatteryEnabled(context)) {
+            DuyBoxHardwareCore.setSamsungBatteryProtection80Pct(context, enable = true)
+        }
+        if (DuyBoxHardwareCore.isAutoOledOnHdmiEnabled(context)) {
+            statusBanner = "🖥️ Đã xuất 16:9 lên ${ext.resolutionLabel()} — tự tắt đen OLED máy sau 3s..."
+            delay(3500L)
+            if (UniversalDisplayEngine.inspectExternalDisplays(context).isNotEmpty()) {
+                onLaunchCoverVfd()
+            }
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -489,6 +557,13 @@ internal fun DuyBoxUltraHome(
             if (tick % 3 == 0) {
                 CecAndTvControlBridge.syncFanPwmToEsp32(context, telemetry.recommendedFanDutyPct)
             }
+            if (tick % 5 == 0) {
+                liveHubSnapshot = DuyTvLiveSyncEngine.fetchLiveHub(context)
+            }
+            DuyBoxCastSessionService.syncWithActiveSession(
+                context,
+                activeTvLive.title.takeIf { it.isNotBlank() }
+            )
             tick++
             delay(5000L)
         }
@@ -988,6 +1063,30 @@ internal fun DuyBoxUltraHome(
                         nationalChannels = nationalShelf,
                         sctvRegionalChannels = sctvAndRegionalShelf,
                         totalChannelCount = tvChannelsCatalog.size,
+                        liveHubSnapshot = liveHubSnapshot,
+                        onResumeWatching = { cw ->
+                            dispatchWithTvChoice(cw.title) { _, _ ->
+                                val (_, msg) = DuyTvLiveSyncEngine.resumeContinueWatchingOnTv(context, cw)
+                                msg
+                            }
+                        },
+                        onPlayFootballMatch = { fb ->
+                            dispatchWithTvChoice("${fb.homeTeam} vs ${fb.awayTeam}") { _, _ ->
+                                val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                                    context = context,
+                                    mediaUrl = fb.streamUrl,
+                                    title = "⚽ ${fb.homeTeam} vs ${fb.awayTeam}",
+                                    usePhoneProxy = true
+                                )
+                                msg
+                            }
+                        },
+                        onRefreshLiveHub = {
+                            scope.launch {
+                                liveHubSnapshot = DuyTvLiveSyncEngine.fetchLiveHub(context, forceRefresh = true)
+                                statusBanner = "🔄 Đã đồng bộ Xem tiếp & Lịch bóng đá trực tiếp!"
+                            }
+                        },
                         onOpenTargetSelector = { showWirelessPanel = true },
                         onOpenDuyTvHub = {
                             if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
@@ -1112,6 +1211,7 @@ internal fun DuyBoxUltraHome(
                     SmartTvRemoteContent(
                         wakeName = wakeName,
                         isMuted = isMuted,
+                        isAtvPaired = AtvRemoteV2Client.isPaired(context, activeTargetIp),
                         onCommand = runRemoteCmd,
                         onDpad = runDpadKey,
                         onToggleMute = {
@@ -1120,6 +1220,7 @@ internal fun DuyBoxUltraHome(
                         },
                         onOpenTv = launchWatchNow,
                         onOpenYouTube = openRealYouTubeNow,
+                        onOpenAtvPinPairing = { showAtvPinPanel = true },
                         onVoice = startVoiceCommand
                     )
                 }
@@ -1312,6 +1413,10 @@ internal fun DuyBoxUltraHome(
                     showSettingsPanel = false
                     showPowerExitPanel = true
                 },
+                onOpenAtvPinPairing = {
+                    showSettingsPanel = false
+                    showAtvPinPanel = true
+                },
                 onSaveWakeName = { saved ->
                     wakeName = saved
                     statusBanner = "✅ Đã đổi tên trợ lý thành \"$saved ơi\"!"
@@ -1409,6 +1514,15 @@ internal fun DuyBoxUltraHome(
                     DuyBoxHardwareCore.openAirplaneModeSettings(context)
                 },
                 onClose = { usbRootPrompt = null }
+            )
+        }
+
+        if (showAtvPinPanel) {
+            AtvPinPairingOverlay(
+                targetIp = activeTargetIp,
+                targetName = activeTargetName,
+                onPairedStatusChanged = { msg -> statusBanner = msg },
+                onClose = { showAtvPinPanel = false }
             )
         }
     }
@@ -1588,6 +1702,10 @@ private fun TvBoxLauncherContent(
     nationalChannels: List<QuickChannelCard>,
     sctvRegionalChannels: List<QuickChannelCard>,
     totalChannelCount: Int,
+    liveHubSnapshot: DuyTvLiveSyncEngine.LiveHubSnapshot,
+    onResumeWatching: (DuyTvLiveSyncEngine.ContinueWatchingEntry) -> Unit,
+    onPlayFootballMatch: (DuyTvLiveSyncEngine.LiveFootballEntry) -> Unit,
+    onRefreshLiveHub: () -> Unit,
     onOpenTargetSelector: () -> Unit,
     onOpenDuyTvHub: () -> Unit,
     onOpenRealYouTube: () -> Unit,
@@ -1727,6 +1845,15 @@ private fun TvBoxLauncherContent(
                 }
             }
         }
+
+        // 1B. KHAY ĐỒNG BỘ TRỰC TIẾP "▶️ XEM TIẾP TỪ TIVI" & "⚽ LỊCH BÓNG ĐÁ TRỰC TIẾP"
+        ContinueWatchingAndLiveFootballSection(
+            snapshot = liveHubSnapshot,
+            targetTvName = activeTargetName,
+            onResumeMovie = onResumeWatching,
+            onPlayFootballMatch = onPlayFootballMatch,
+            onRefreshHub = onRefreshLiveHub
+        )
 
         // 2. HÀNG ỨNG DỤNG GOOGLE TV BOX (YOUTUBE MỞ THẲNG YOUTUBE THẬT CỦA ĐIỆN THOẠI / HDMI 16:9!)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2158,11 +2285,13 @@ private fun ChannelPosterTile(card: QuickChannelCard, onClick: () -> Unit) {
 private fun SmartTvRemoteContent(
     wakeName: String,
     isMuted: Boolean,
+    isAtvPaired: Boolean,
     onCommand: (String) -> Unit,
     onDpad: (String) -> Unit,
     onToggleMute: () -> Unit,
     onOpenTv: () -> Unit,
     onOpenYouTube: () -> Unit,
+    onOpenAtvPinPairing: () -> Unit,
     onVoice: () -> Unit
 ) {
     Column(
@@ -2271,6 +2400,7 @@ private fun SmartTvRemoteContent(
             SmallBtn("⏯ Phát / Dừng") { onCommand("tạm dừng") }
             SmallBtn("⏩ Tới 15s") { onCommand("tua tới 15 giây") }
             SmallBtn("▶️ Mở YouTube Thật") { onOpenYouTube() }
+            SmallBtn(if (isAtvPaired) "✅ Google TV (:6466)" else "🔐 Ghép PIN TV (:6466)") { onOpenAtvPinPairing() }
         }
 
         // 3. HÀNG 4 NÚT NGÓN CÁI LỚN DƯỚI CÙNG (QUAY LẠI | TRANG CHỦ | MIC "LÂM ƠI" | DUYTV)
@@ -3191,6 +3321,7 @@ private fun DuyBoxSettingsOverlay(
     onLaunchTvOrVfd: () -> Unit,
     onOpenAiMemory: () -> Unit,
     onOpenPowerExit: () -> Unit,
+    onOpenAtvPinPairing: () -> Unit = {},
     onSaveWakeName: (String) -> Unit,
     onSaveOverscan: (DuyBoxHardwareCore.OverscanInsets) -> Unit,
     onClose: () -> Unit
@@ -3206,6 +3337,9 @@ private fun DuyBoxSettingsOverlay(
     var fanManual by remember { mutableIntStateOf(DuyBoxHardwareCore.getManualFanDuty(context)) }
     var autoLaunchTv by remember { mutableStateOf(UniversalDisplayEngine.isAutoLaunchExternalEnabled(context)) }
     var passthroughAudio by remember { mutableStateOf(VoiceAntiNoiseBridge.isPassthroughAudioEnabled(context)) }
+    var autoOledOnHdmi by remember { mutableStateOf(DuyBoxHardwareCore.isAutoOledOnHdmiEnabled(context)) }
+    var protectBatt80 by remember { mutableStateOf(DuyBoxHardwareCore.isAutoProtectBatteryEnabled(context)) }
+    var battfeedback by remember { mutableStateOf("") }
     val powerReport = remember { UniversalThermalPowerGuard.readUniversalPowerGuard(context) }
 
     Box(
@@ -3267,7 +3401,35 @@ private fun DuyBoxSettingsOverlay(
                     onToggleContinuousVoice(!continuousVoiceOn)
                 }
                 SmallBtn(if (hasExternalTv) "🖥️ Phóng TV 16:9" else "🖥️ OLED Trackpad") { onLaunchTvOrVfd() }
+                SmallBtn("🔐 Ghép PIN Google TV (:6466)") { onOpenAtvPinPairing() }
                 SmallBtn("🧠 Ghi Nhớ DuyAI") { onOpenAiMemory() }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                SmallBtn(if (autoOledOnHdmi) "🌑 Cắm HDMI tự tắt đen OLED: BẬT" else "⚪ Cắm HDMI tắt OLED: TẮT") {
+                    autoOledOnHdmi = !autoOledOnHdmi
+                    DuyBoxHardwareCore.setAutoOledOnHdmiEnabled(context, autoOledOnHdmi)
+                }
+                SmallBtn(if (protectBatt80) "🔋 Bảo vệ pin 80% 24/7: BẬT" else "⚪ Bảo vệ pin 80%: TẮT") {
+                    protectBatt80 = !protectBatt80
+                    DuyBoxHardwareCore.setAutoProtectBatteryEnabled(context, protectBatt80)
+                    scope.launch {
+                        val (_, msg) = DuyBoxHardwareCore.setSamsungBatteryProtection80Pct(
+                            context = context,
+                            enable = protectBatt80,
+                            openSettingsOnFallback = true
+                        )
+                        battfeedback = msg
+                    }
+                }
+                if (!DuyBoxHardwareCore.canDrawOverlaysForBoot(context)) {
+                    SmallBtn("🚀 Cấp quyền Tự mở khi cấp điện") {
+                        DuyBoxHardwareCore.openOverlayPermissionSettings(context)
+                    }
+                }
+            }
+            if (battfeedback.isNotBlank()) {
+                Text(battfeedback, color = Color(0xFF86EFAC), fontSize = 11.sp)
             }
 
             OutlinedTextField(
@@ -3461,258 +3623,5 @@ private fun SmallBtn(text: String, onClick: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun PowerAndExitOverlay(
-    activeTargetName: String,
-    activeTargetIp: String,
-    isWifiTarget: Boolean,
-    powerOffOnDisconnect: Boolean,
-    isBusy: Boolean,
-    onShutdownTvAndExitApp: () -> Unit,
-    onShutdownTvOnly: () -> Unit,
-    onWakeTvOnly: () -> Unit,
-    onExitAppOnly: () -> Unit,
-    onTogglePowerOffOnDisconnect: (Boolean) -> Unit,
-    onClose: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xE0000000))
-            .padding(14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF0F172A))
-                .border(1.5.dp, Color(0xFFF87171), RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("🔴 TẮT TIVI / TV BOX & THOÁT APP", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
-                SmallBtn("✕ ĐÓNG", onClose)
-            }
-
-            Text(
-                text = if (isWifiTarget) {
-                    "Đang liên kết: $activeTargetName ($activeTargetIp)"
-                } else {
-                    "Đang ở chế độ Máy này (chưa khóa phiên Tivi Wi-Fi)"
-                },
-                color = Color(0xFF93C5FD),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            // 1. Nút chính to rõ nhất: TẮT TIVI / TV BOX & THOÁT LUÔN APP DUYBOX!
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Brush.horizontalGradient(listOf(Color(0xFFDC2626), Color(0xFF991B1B))))
-                    .border(1.5.dp, Color(0xFFFCA5A5), RoundedCornerShape(14.dp))
-                    .clickable(enabled = !isBusy, onClick = onShutdownTvAndExitApp)
-                    .padding(vertical = 13.dp, horizontal = 14.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = if (isBusy) "⏳ ĐANG TẮT TIVI & ĐÓNG APP..." else "🔴 TẮT ${activeTargetName.uppercase(Locale.ROOT)} & THOÁT APP",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Black,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Ngắt đường truyền · đưa Tivi & TV Box về Standby · đóng sạch DuyBox",
-                        color = Color(0xFFFEE2E2),
-                        fontSize = 10.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            // 2. Hàng tách riêng: Chỉ Tắt Tivi/Box | Bật Lại Tivi/Box
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF7C2D12))
-                        .border(1.dp, Color(0xFFFB923C), RoundedCornerShape(12.dp))
-                        .clickable(enabled = !isBusy, onClick = onShutdownTvOnly)
-                        .padding(vertical = 11.dp, horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("📺 Chỉ Tắt Tivi/Box", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF14532D))
-                        .border(1.dp, Color(0xFF4ADE80), RoundedCornerShape(12.dp))
-                        .clickable(enabled = !isBusy, onClick = onWakeTvOnly)
-                        .padding(vertical = 11.dp, horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("⚡ Bật Lại Tivi/Box", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-
-            // 3. Chỉ thoát App DuyBox (giữ nguyên Tivi đang phát)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1E293B))
-                    .border(1.dp, Color(0xFF64748B), RoundedCornerShape(12.dp))
-                    .clickable(enabled = !isBusy, onClick = onExitAppOnly)
-                    .padding(vertical = 11.dp, horizontal = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("✕ Chỉ Thoát App DuyBox (Giữ Tivi đang mở)", color = Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-
-            // 4. Công tắc tự động Tắt Tivi & Box khi bấm "Ngắt đường truyền"
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (powerOffOnDisconnect) Color(0xFF0E7490) else Color(0xFF172033))
-                    .border(1.dp, if (powerOffOnDisconnect) Color(0xFF38BDF8) else Color(0x4464748B), RoundedCornerShape(12.dp))
-                    .clickable { onTogglePowerOffOnDisconnect(!powerOffOnDisconnect) }
-                    .padding(vertical = 10.dp, horizontal = 12.dp)
-            ) {
-                Text(
-                    text = if (powerOffOnDisconnect) {
-                        "✓ Khi bấm \"Ngắt truyền\" tự động Tắt Tivi & Tắt Box: ĐANG BẬT"
-                    } else {
-                        "⚪ Khi bấm \"Ngắt truyền\" tự động Tắt Tivi & Tắt Box: ĐANG TẮT"
-                    },
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun UsbShareAssistOverlay(
-    prompt: DuyBoxHardwareCore.UsbTetherResult.RootRequired,
-    onOpenKernelSu: () -> Unit,
-    onOpenSamsungTether: () -> Unit,
-    onOpenAirplaneSettings: () -> Unit,
-    onClose: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xE0000000))
-            .padding(14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 560.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF0F172A))
-                .border(1.5.dp, Color(0xFF38BDF8), RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("🌐 MỞ KHÓA BẬT/TẮT CHIA SẺ USB 1 CHẠM", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black)
-                SmallBtn("✕ ĐÓNG", onClose)
-            }
-
-            if (prompt.hasKernelSu || prompt.hasMagisk) {
-                val mgrName = if (prompt.hasKernelSu) "KernelSU" else "Magisk"
-                Text(
-                    text = "Máy đang dùng $mgrName (mặc định ẩn quyền su và không tự bật bảng hỏi). Anh chỉ cần mở $mgrName → mục Superuser → gạt BẬT cho DuyBox Ultra 1 lần duy nhất để bật/tắt chia sẻ USB 1 chạm ngay cả khi bật Chế độ Máy bay!",
-                    color = Color(0xFFBAE6FD),
-                    fontSize = 11.sp
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Color(0xFF15803D))
-                        .border(1.5.dp, Color(0xFF4ADE80), RoundedCornerShape(13.dp))
-                        .clickable(onClick = onOpenKernelSu)
-                        .padding(vertical = 12.dp, horizontal = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "🔑 MỞ ${mgrName.uppercase(Locale.ROOT)} → BẬT QUYỀN CHO DUYBOX ULTRA",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Black,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-
-            if (prompt.airplaneModeOn) {
-                Text(
-                    text = "✈️ Lưu ý Cài đặt gốc Samsung: Chế độ Máy bay đang BẬT nên Samsung làm mờ không cho gạt công tắc \"Kết nối USB internet\". Nếu gạt bằng Cài đặt Samsung, hãy tắt Chế độ Máy bay trước.",
-                    color = Color(0xFFFDE68A),
-                    fontSize = 11.sp
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1E293B))
-                        .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(12.dp))
-                        .clickable(onClick = onOpenSamsungTether)
-                        .padding(vertical = 11.dp, horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("⚙️ Chia sẻ kết nối Samsung", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                }
-                if (prompt.airplaneModeOn) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xFF78350F))
-                            .border(1.dp, Color(0xFFFBBF24), RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenAirplaneSettings)
-                            .padding(vertical = 11.dp, horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("✈️ Cài đặt Máy bay", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    }
-                }
-            }
-        }
     }
 }

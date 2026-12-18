@@ -215,7 +215,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val activeTopPkg = try {
+                com.duytv.app.service.DuyVoiceAccessibilityService.captureScreenContext(maxLabels = 1).activePackage.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val stuckInTvInputOverlay = activeTopPkg.contains("aquostvappasia", ignoreCase = true) ||
+                activeTopPkg.contains("tvinput", ignoreCase = true)
+            if (stuckInTvInputOverlay) {
+                com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
+                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+                )
+            }
+
             fireLaunchOnce()
+            if (stuckInTvInputOverlay && appCtx != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ fireLaunchOnce() }, 320L)
+            }
             // Trên Tivi Sharp AQUOS khi thức dậy từ ngủ sâu, firmware hãng tự bật aquostvappasia ở giây ~2.5 -> kéo DuyTV/YouTube lên lại ở giây 2.9!
             if (wasSleeping && appCtx != null) {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ fireLaunchOnce() }, 2900L)

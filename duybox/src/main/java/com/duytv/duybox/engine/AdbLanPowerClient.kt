@@ -201,6 +201,7 @@ object AdbLanPowerClient {
         "VOLUME_UP", "VOL_UP" -> KeyEvent.KEYCODE_VOLUME_UP
         "VOLUME_DOWN", "VOL_DOWN" -> KeyEvent.KEYCODE_VOLUME_DOWN
         "MUTE" -> KeyEvent.KEYCODE_VOLUME_MUTE
+        "PLAY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
         else -> null
     }
 
