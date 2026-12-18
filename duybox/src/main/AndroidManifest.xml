@@ -8,6 +8,11 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
@@ -98,9 +103,28 @@
             </intent-filter>
         </service>
 
-        <!-- Tự khởi động thẳng vào DuyBox Ultra khi cấp nguồn ngoài (BOOT_COMPLETED) -->
+        <!-- Ô Cài Đặt Nhanh (Quick Settings Tile) mở thẳng bàn điều khiển D-Pad Google TV từ mọi ứng dụng -->
+        <service
+            android:name=".DuyBoxRemoteQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_duybox_banner"
+            android:label="Remote DuyTV"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Mini-Remote Màn hình khóa & Cover Screen 3.4" Z Flip5 + Đồng bộ phím cứng Âm lượng chạy nền -->
+        <service
+            android:name=".DuyBoxCastSessionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Tự khởi động thẳng vào DuyBox Ultra khi cấp nguồn ngoài (BOOT_COMPLETED & Direct-Boot an toàn) -->
         <receiver
             android:name=".DuyBoxBootReceiver"
+            android:directBootAware="true"
             android:enabled="true"
             android:exported="true">
             <intent-filter>

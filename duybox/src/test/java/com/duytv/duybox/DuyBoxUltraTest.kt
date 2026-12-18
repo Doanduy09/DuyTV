@@ -555,5 +555,55 @@ class DuyBoxUltraTest {
         assertEquals(24 + 25, openPkt.size)
         assertEquals(android.view.KeyEvent.KEYCODE_SLEEP, com.duytv.duybox.engine.AdbLanPowerClient.mapDpadNameToKeyCode("SLEEP"))
         assertEquals(android.view.KeyEvent.KEYCODE_WAKEUP, com.duytv.duybox.engine.AdbLanPowerClient.mapDpadNameToKeyCode("WAKEUP"))
+        assertEquals(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, com.duytv.duybox.engine.AdbLanPowerClient.mapDpadNameToKeyCode("PLAY_PAUSE"))
+
+        // 6. v4.1.0: Google Android TV Remote v2 (X.509 v3 DER + SHA-256 PIN Secret + Protobuf) & Live Hub Sync
+        val certDer = com.duytv.duybox.engine.AtvRemoteV2Client.generateSelfSignedCertDer(kp, "atvremote")
+        val parsedCert = java.security.cert.CertificateFactory.getInstance("X.509")
+            .generateCertificate(java.io.ByteArrayInputStream(certDer)) as java.security.cert.X509Certificate
+        parsedCert.verify(kp.public)
+        assertTrue(parsedCert.subjectX500Principal.name.contains("atvremote"))
+
+        // Tạo PIN hợp lệ theo chuẩn Google TV Remote v2 (2 ký tự đầu = byte[0] của SHA-256, 4 ký tự sau = nonce)
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update(com.duytv.duybox.engine.AtvRemoteV2Client.positiveBigIntToUnsignedBytes(pub.modulus))
+        md.update(com.duytv.duybox.engine.AtvRemoteV2Client.positiveBigIntToUnsignedBytes(pub.publicExponent))
+        md.update(com.duytv.duybox.engine.AtvRemoteV2Client.positiveBigIntToUnsignedBytes(pub.modulus))
+        md.update(com.duytv.duybox.engine.AtvRemoteV2Client.positiveBigIntToUnsignedBytes(pub.publicExponent))
+        md.update(byteArrayOf(0x3A.toByte(), 0xF1.toByte()))
+        val expectedDigest = md.digest()
+        val firstHex = String.format(java.util.Locale.US, "%02X", expectedDigest[0].toInt() and 0xFF)
+        val validPin = "${firstHex}3AF1"
+        val computedSecret = com.duytv.duybox.engine.AtvRemoteV2Client.computePairingSecretHash(
+            pub.modulus, pub.publicExponent, pub.modulus, pub.publicExponent, validPin
+        )
+        assertNotNull(computedSecret)
+        assertTrue(expectedDigest.contentEquals(computedSecret!!))
+        assertNull(
+            com.duytv.duybox.engine.AtvRemoteV2Client.computePairingSecretHash(
+                pub.modulus, pub.publicExponent, pub.modulus, pub.publicExponent, "000000".takeIf { it != validPin } ?: "FFFFFF"
+            )
+        )
+
+        val protoChunk = com.duytv.duybox.engine.AtvRemoteV2Client.encodeFieldString(1, "atvremote") +
+            com.duytv.duybox.engine.AtvRemoteV2Client.encodeFieldVarint(2, 200L)
+        val fields = com.duytv.duybox.engine.AtvRemoteV2Client.parseProtoFields(protoChunk)
+        assertEquals(2, fields.size)
+        assertEquals("atvremote", String(fields[0].bytesValue, Charsets.UTF_8))
+        assertEquals(200L, fields[1].varintValue)
+
+        val hubJson = """
+            {
+              "status":"ok",
+              "continue_watching":[{"slug":"mai-2024","title":"Mai 4K","episode":"Full HD","stream_url":"https://cdn.example.com/mai.m3u8","position_ms":750000,"duration_ms":1500000}],
+              "live_matches":[{"id":"m1","home":"Việt Nam","away":"Thái Lan","kickoff":"20:00","tournament":"ASEAN Cup","status_label":"🔴 LIVE H1","is_live":true,"commentator":"BLV Giàng A Phò","stream_url":"https://live.example.com/match.m3u8"}]
+            }
+        """.trimIndent()
+        val parsedHub = com.duytv.duybox.engine.DuyTvLiveSyncEngine.parseDuyTvLiveHubJson(hubJson)
+        assertEquals(1, parsedHub.continueWatching.size)
+        assertEquals("12:30", parsedHub.continueWatching[0].resumeTimeBadge)
+        assertEquals(0.5f, parsedHub.continueWatching[0].progressFraction, 0.01f)
+        assertEquals(1, parsedHub.liveMatches.size)
+        assertEquals("Việt Nam", parsedHub.liveMatches[0].homeTeam)
     }
 }

@@ -264,6 +264,77 @@ object LanMediaServer {
                     sendHttpResponse(output, 200, "application/json; charset=utf-8", resp.toByteArray(Charsets.UTF_8))
                 }
 
+                // API đồng bộ trực tiếp mục "Xem Tiếp (Continue Watching)" & "Lịch Bóng Đá Live" sang DuyBox trên điện thoại
+                method == "GET" && rawPath.startsWith("/api/live_hub") -> {
+                    val histArr = org.json.JSONArray()
+                    for (h in com.duytv.app.data.WatchHistoryManager.getHistory(context).take(12)) {
+                        histArr.put(
+                            JSONObject()
+                                .put("slug", h.slug)
+                                .put("title", h.movieTitle)
+                                .put("episode", h.episodeName)
+                                .put("stream_url", h.streamUrl)
+                                .put("poster_url", h.posterUrl.orEmpty())
+                                .put("position_ms", h.positionMs)
+                                .put("duration_ms", h.durationMs)
+                        )
+                    }
+                    val matchArr = org.json.JSONArray()
+                    val nowMs = System.currentTimeMillis()
+                    val cachedMatches = com.duytv.app.data.AppCacheManager.cachedTvSports?.matches.orEmpty()
+                    for (m in cachedMatches.take(18)) {
+                        val st = com.duytv.app.data.MatchStateHelper.calculateMatchState(m.kickoffTime, nowMs)
+                        if (st.status == com.duytv.app.data.MatchStatus.FINISHED) continue
+                        val firstStream = m.streams.firstOrNull { it.streamUrl.isNotBlank() } ?: continue
+                        matchArr.put(
+                            JSONObject()
+                                .put("id", m.id)
+                                .put("home", m.homeTeam)
+                                .put("away", m.awayTeam)
+                                .put("kickoff", m.kickoffTime)
+                                .put("tournament", m.tournament)
+                                .put("status_label", st.label)
+                                .put("is_live", st.status == com.duytv.app.data.MatchStatus.LIVE)
+                                .put("commentator", firstStream.commentator)
+                                .put("stream_url", firstStream.streamUrl)
+                        )
+                    }
+                    val hubResp = JSONObject()
+                        .put("status", "ok")
+                        .put("continue_watching", histArr)
+                        .put("live_matches", matchArr)
+                        .toString()
+                    sendHttpResponse(output, 200, "application/json; charset=utf-8", hubResp.toByteArray(Charsets.UTF_8))
+                }
+
+                // Tiếp tục phát phim đang xem dở tại đúng mili-giây (initialPositionMs) trên Tivi từ DuyBox
+                method == "POST" && rawPath.startsWith("/api/handoff_resume") -> {
+                    if (!isAllowedLanOrigin(originHeader)) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    } else if (!contentType.contains("application/json", ignoreCase = true)) {
+                        sendJsonResponse(output, 415, JSONObject().put("error", "Content-Type must be application/json"))
+                    } else {
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            val json = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
+                            val url = json.optString("stream_url").ifBlank { json.optString("url") }.trim()
+                            val slug = json.optString("slug")
+                            val title = json.optString("title", "Phim xem tiếp")
+                            val episode = json.optString("episode", "TIẾP TỤC XEM")
+                            val poster = json.optString("poster_url").takeIf { it.isNotBlank() }
+                            val posMs = json.optLong("position_ms", 0L).coerceAtLeast(0L)
+                            if (isSafeCastMediaUrl(url)) {
+                                MainActivity.openHandoffPlayer(context, slug, title, episode, url, poster, posMs)
+                                sendJsonResponse(output, 200, JSONObject().put("status", "ok"))
+                            } else {
+                                sendJsonResponse(output, 400, JSONObject().put("error", "Invalid stream URL"))
+                            }
+                        }
+                    }
+                }
+
                 method == "GET" && rawPath == "/api/backup" -> {
                     val data = com.duytv.app.data.AppCacheManager.exportSyncBackupJson(context)
                     sendHttpResponse(output, 200, "application/json; charset=utf-8", data.toByteArray(Charsets.UTF_8))

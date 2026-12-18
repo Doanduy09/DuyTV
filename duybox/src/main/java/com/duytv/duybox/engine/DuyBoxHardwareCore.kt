@@ -579,4 +579,97 @@ object DuyBoxHardwareCore {
         }
     }
     // [/VERIFIED-GOLDEN]
+
+    private const val KEY_AUTO_OLED_ON_HDMI = "auto_oled_on_hdmi"
+    private const val KEY_AUTO_PROTECT_BATTERY = "auto_protect_battery_80"
+
+    /**
+     * Tự động tắt đen màn hình thân máy Z Flip5 (`#000000` OLED VFD Trackpad) sau 3.5 giây khi cắm cáp USB-C to HDMI,
+     * trong khi màn hình TV ngoài vẫn phát 16:9 4K/60fps độc lập (chống nóng máy & lưu ảnh burn-in tuyệt đối).
+     */
+    fun isAutoOledOnHdmiEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_OLED_ON_HDMI, true)
+
+    fun setAutoOledOnHdmiEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_OLED_ON_HDMI, enabled).apply()
+    }
+
+    fun isAutoProtectBatteryEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_PROTECT_BATTERY, true)
+
+    fun setAutoProtectBatteryEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_PROTECT_BATTERY, enabled).apply()
+    }
+
+    /**
+     * Kiểm tra chế độ Bảo vệ pin Samsung One UI 6/7 (`protect_battery` = 1 hoặc 80%/85% giới hạn sạc 24/7).
+     */
+    fun isSamsungBatteryProtectionActive(context: Context): Boolean {
+        return try {
+            Settings.Global.getInt(context.contentResolver, "protect_battery", 0) > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Kích hoạt Bảo vệ pin Samsung (ngắt sạc ở 80%/85% khi cắm nguồn làm TV Box 24/7 chống phồng pin):
+     * 1) Thử trực tiếp qua `Settings.Global` (khi app đã được cấp `WRITE_SECURE_SETTINGS`).
+     * 2) Thử qua `su -c settings put global protect_battery 1`.
+     * 3) Dự phòng mở trang Bảo vệ pin chính chủ của Samsung One UI.
+     */
+    suspend fun setSamsungBatteryProtection80Pct(
+        context: Context,
+        enable: Boolean,
+        openSettingsOnFallback: Boolean = false
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val targetVal = if (enable) 1 else 0
+        try {
+            if (Settings.Global.putInt(context.contentResolver, "protect_battery", targetVal)) {
+                val label = if (enable) "🔋 Đã BẬT Bảo vệ pin 80% (chống chai phồng khi cắm nguồn 24/7)" else "🔋 Đã TẮT giới hạn sạc 80%"
+                return@withContext true to label
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val proc = ProcessBuilder("su", "-c", "settings put global protect_battery $targetVal").start()
+            if (waitForProcessBounded(proc, 2000L) && proc.exitValue() == 0) {
+                val label = if (enable) "🔋 Đã BẬT Bảo vệ pin 80% qua Root!" else "🔋 Đã TẮT giới hạn sạc 80%!"
+                return@withContext true to label
+            }
+        } catch (_: Exception) {}
+
+        if (openSettingsOnFallback) {
+            val intents = listOf(
+                Intent("com.samsung.android.sm.ACTION_BATTERY").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                Intent(Intent.ACTION_POWER_USAGE_SUMMARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            for (i in intents) {
+                try {
+                    context.startActivity(i)
+                    return@withContext false to "⚙️ Đã mở Cài đặt Pin Samsung — hãy bật 'Bảo vệ pin' để cắm nguồn 24/7 an toàn."
+                } catch (_: Exception) {}
+            }
+        }
+        false to "⚠️ Chưa bật tự động Bảo vệ pin — có thể cấp WRITE_SECURE_SETTINGS hoặc bật trong Cài đặt Pin."
+    }
+
+    fun canDrawOverlaysForBoot(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+
+    fun openOverlayPermissionSettings(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val i = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:${context.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(i)
+            } catch (_: Exception) {}
+        }
+    }
 }
