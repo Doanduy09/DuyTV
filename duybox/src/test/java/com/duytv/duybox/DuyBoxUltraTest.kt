@@ -10,6 +10,7 @@ import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
+import com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine
 import com.duytv.duybox.engine.ZeroAppTvCasterEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -410,5 +411,61 @@ class DuyBoxUltraTest {
 
         val hlsSoap = WirelessTvCastEngine.buildDlnaSetAvTransportEnvelope("http://192.168.1.114:8899/proxy?url=test.m3u8", "VTV3 HD")
         assertTrue(hlsSoap.contains("application/vnd.apple.mpegurl"))
+    }
+
+    @Test
+    fun v350_wakeWordClippedOnset_fastPartialCommit_andYouTubeLiveCatalogWork() {
+        // 1. Bắt trọn cả trường hợp mất 40ms phụ âm đầu ("Âm ơi" / "Năm ơi" -> "Lâm ơi"), nhưng KHÔNG kích hoạt nhầm chữ đơn "năm"/"âm"
+        assertTrue(DuyAiBrainEngine.containsWakeWord("Âm ơi mở VTV3", "Lâm"))
+        assertTrue(DuyAiBrainEngine.containsWakeWord("Năm ơi", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.containsWakeWord("hôm nay năm giờ chiều", "Lâm"))
+        assertEquals("mở VTV3", DuyAiBrainEngine.stripWakeWord("Âm ơi mở VTV3", "Lâm"))
+
+        // 2. Chốt sớm Partial (<1 giây) thay vì treo 14 giây chờ im lặng
+        assertEquals(920L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Lâm ơi", "Lâm", inFollowUpWindow = false))
+        assertEquals(780L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Lâm ơi mở VTV3", "Lâm", inFollowUpWindow = false))
+        assertEquals(800L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("mở SCTV14", "Lâm", inFollowUpWindow = true))
+        assertEquals(-1L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("trời mưa to quá", "Lâm", inFollowUpWindow = false))
+
+        // 3. Phân loại mở DuyTV / mở YouTube TV / tìm video YouTube thực tế bằng giọng nói
+        val openDuyTv = DuyAiBrainEngine.classifyIntent("Lâm ơi mở DuyTV", emptyList(), "Lâm")
+        assertTrue(openDuyTv is DuyAiBrainEngine.AiDispatchResult.OpenTvApp && openDuyTv.target == "duytv")
+
+        val openYtApp = DuyAiBrainEngine.classifyIntent("Lâm ơi mở YouTube", emptyList(), "Lâm")
+        assertTrue(openYtApp is DuyAiBrainEngine.AiDispatchResult.OpenTvApp && openYtApp.target == "youtube")
+
+        val searchYt = DuyAiBrainEngine.classifyIntent("Lâm ơi mở nhạc Bolero trữ tình trên YouTube", emptyList(), "Lâm")
+        assertTrue(searchYt is DuyAiBrainEngine.AiDispatchResult.SearchAndPlayYouTube && searchYt.query.contains("Bolero"))
+
+        // 4. Parse ytInitialData từ trang kết quả YouTube thật (kể cả khi tiêu đề chứa ký tự đặc biệt ";</script>")
+        val fakeYtHtml = """
+            <html><body><script>var ytInitialData = {"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"itemSectionRenderer":{"contents":[
+              {"videoRenderer":{"videoId":"AbCdEfGh123","title":{"runs":[{"text":"Thời sự 19h hôm nay ;</script> VTV1"}]},"ownerText":{"runs":[{"text":"VTV24"}]},"lengthText":{"simpleText":"45:12"},"shortViewCountText":{"simpleText":"120 N lượt xem"}}},
+              {"videoRenderer":{"videoId":"ZyXwVuTs987","title":{"simpleText":"Liên Khúc Bolero 4K"},"longBylineText":{"runs":[{"text":"Nhạc Vàng"}]},"lengthText":{"simpleText":"1:15:00"}}}
+            ]}}}}};</script></body></html>
+        """.trimIndent()
+        val parsedVideos = YouTubeAndLiveTvCatalogEngine.parseYtInitialDataVideos(fakeYtHtml)
+        assertEquals(2, parsedVideos.size)
+        assertEquals("AbCdEfGh123", parsedVideos[0].videoId)
+        assertTrue(parsedVideos[0].title.contains("Thời sự 19h hôm nay"))
+        assertEquals("VTV24", parsedVideos[0].channelTitle)
+        assertEquals("45:12", parsedVideos[0].durationBadge)
+        assertEquals("https://www.youtube.com/watch?v=ZyXwVuTs987", parsedVideos[1].watchUrl)
+
+        // 5. Parse danh mục kênh truyền hình đầy đủ (loại bỏ dòng Dự Phòng trùng lặp, gom nhóm chuẩn Android TV)
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="vtv1" group-title="VTV Quốc Gia",VTV1 HD
+            https://example.com/vtv1.m3u8
+            #EXTINF:-1 tvg-id="vtv1_bk" group-title="VTV Quốc Gia",VTV1 HD (Dự Phòng)
+            https://example.com/vtv1_bk.m3u8
+            #EXTINF:-1 tvg-id="sctv14" group-title="Truyền Hình SCTV",SCTV14 HD
+            https://example.com/sctv14.m3u8
+        """.trimIndent()
+        val catalog = YouTubeAndLiveTvCatalogEngine.parseFullM3uCatalog(m3u)
+        assertEquals(2, catalog.size)
+        assertEquals("VTV1 HD", catalog[0].title)
+        assertEquals("SCTV14 HD", catalog[1].title)
+        assertEquals("mở kênh SCTV14", catalog[1].command)
     }
 }

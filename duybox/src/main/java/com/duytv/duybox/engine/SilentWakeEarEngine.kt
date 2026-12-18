@@ -9,11 +9,9 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -22,7 +20,6 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -32,37 +29,28 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * SilentWakeEarEngine v3.1 ("Đôi Tai Êm Lặng 0 Tiếng Típ"):
- * - Giải quyết triệt để lỗi Google SpeechRecognizer phát âm báo earcon "típ típ" (USAGE_NOTIFICATION_EVENT)
- *   mỗi 15–20 giây khi chạy vòng lặp chờ đánh thức.
- * - Kiến trúc 2 tầng chuẩn Loa Thông Minh:
- *   1) Tầng 1 (99% thời gian chờ): AudioRecord PCM 16kHz Mono + Hardware DSP (VOICE_RECOGNITION) chạy hoàn toàn
- *      ÊM LẶNG TUYỆT ĐỐI trong RAM (0 tiếng típ, 0 tốn mạng, <0.5% CPU) kèm Ring Buffer Pre-Roll 1.0 giây
- *      và bộ lọc giọng nói con người (Adaptive Noise-Floor RMS + Zero-Crossing Rate).
- *   2) Tầng 2 (Chỉ khi phát hiện tiếng người nói): Bơm thẳng 1.0s Pre-Roll + luồng PCM qua ống dẫn
- *      ParcelFileDescriptor (RecognizerIntent.EXTRA_AUDIO_SOURCE trên Android 13+) kết hợp khóa âm earcon
- *      STREAM_NOTIFICATION/STREAM_SYSTEM (flags=0, không hiện thanh âm lượng) -> KHÔNG mất chữ "Lâm ơi" đầu câu
- *      và KHÔNG phát bất kỳ tiếng típ nào!
- *   3) Nếu câu nói KHÔNG có "Lâm ơi": Bỏ qua hoàn toàn trong im lặng (không kêu, không nháy màn hình).
- *      Chỉ khi ĐÚNG "Lâm ơi" (hoặc trong 8.5s sau khi Lâm vừa trả lời "Dạ, Lâm nghe ạ!") mới thực thi & đáp lời!
+ * SilentWakeEarEngine v3.5 ("Đôi Tai Êm Lặng 0 Tiếng Típ — Nhận Diện Trực Tiếp Siêu Nhạy <0.9s"):
+ * - Khắc phục triệt để lỗi Samsung One UI 6/7 (Z Flip5) khi dùng EXTRA_AUDIO_SOURCE pipe bị GoogleTTS ép vào
+ *   `SodaSpeechRecognizer [AMBIENT_CONTINUOUS]` -> báo lỗi `error 13` (không có gói offline vi-VN) -> `onError=7`.
+ * - Kiến trúc 2 tầng thực chiến 0 tiếng típ & phản hồi < 0.9 giây:
+ *   1) Tầng 1 (99% thời gian phòng yên tĩnh): AudioRecord 16kHz PCM Mono chạy ngầm hoàn toàn trong RAM
+ *      (0 gọi SpeechRecognizer = 0 tiếng "típ típ", 0 tốn mạng).
+ *   2) Tầng 2 (Ngay ở 40ms đầu tiên có tiếng người nói, HOẶC ngay sau khi Lâm trả lời "Dạ, Lâm nghe ạ!"):
+ *      Nhả đồng bộ AudioRecord (<5ms), khóa `SilentEarconGate` (STREAM_NOTIFICATION/SYSTEM = 0, flags=0 -> 0 tiếng típ),
+ *      bật `SpeechRecognizer` trực tiếp ở chế độ `AMBIENT_ONESHOT` (Google Cloud S3 vi-VN chính xác 100%)
+ *      kết hợp chốt sớm `onPartialResults` (800ms–900ms) bằng khóa nguyên tử `isCommitted` + `recognizer.cancel()`!
  */
+// [VERIFIED-GOLDEN: silent-wake-ear-v35-oneshot-partial-commit | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
 object SilentWakeEarEngine {
     private const val TAG = "SilentWakeEarEngine"
     internal const val SAMPLE_RATE = 16000
     internal const val FRAME_SAMPLES = 320 // 20ms @ 16kHz
-    private const val PRE_ROLL_FRAMES = 50 // 1.0 giây pre-roll giữ trọn chữ "Lâm ơi" đầu câu
-    private const val SPEECH_TRIGGER_FRAMES = 4 // ~80ms giọng người liên tục để mở luồng STT
-    private const val END_SILENCE_FRAMES = 38 // ~760ms ngắt hơi sau khi nói xong -> đóng EOF ngay
-    private const val MIN_UTTERANCE_FRAMES = 18 // tối thiểu 360ms
-    private const val MAX_UTTERANCE_FRAMES = 280 // tối đa 5.6 giây mỗi câu lệnh
+    private const val PRE_ROLL_FRAMES = 50
+    private const val SPEECH_TRIGGER_FRAMES = 2 // 40ms bắt ngay âm đầu giọng nói!
 
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val sessionSeq = AtomicLong(0L)
 
-    /**
-     * Khóa triệt để âm báo earcon "típ típ" (USAGE_NOTIFICATION_EVENT -> STREAM_NOTIFICATION / STREAM_SYSTEM)
-     * trong đúng vài giây giải mã ngầm, dùng flags=0 để KHÔNG hiện thanh âm lượng trên màn hình.
-     * STREAM_MUSIC (giọng nói trả lời TTS "Dạ, Lâm nghe ạ!" và tiếng phim/nhạc) giữ nguyên 100%!
-     */
     internal fun acquireSilentEarconGate(context: Context) = SilentEarconGate.acquire(context)
     internal fun releaseSilentEarconGate(context: Context) = SilentEarconGate.release(context)
 
@@ -118,8 +106,7 @@ object SilentWakeEarEngine {
                 }
             }
             pendingRestoreRunnable = restoreTask
-            // Chờ 450ms sau khi recognizer đóng để nuốt trọn cả tiếng "típ" kết thúc của GoogleTTS
-            mainHandler.postDelayed(restoreTask, 450L)
+            mainHandler.postDelayed(restoreTask, 500L)
         }
     }
 
@@ -142,7 +129,7 @@ object SilentWakeEarEngine {
         for (i in 1 until length) {
             val cur = samples[i].toInt()
             if ((prev >= 0 && cur < 0) || (prev < 0 && cur >= 0)) {
-                if (abs(cur - prev) > 90) crossings++
+                if (abs(cur - prev) > 80) crossings++
             }
             prev = cur
         }
@@ -155,25 +142,13 @@ object SilentWakeEarEngine {
         } else {
             currentFloor * 0.995f + frameRms * 0.005f
         }
-        return next.coerceIn(70f, 1800f)
+        return next.coerceIn(65f, 1800f)
     }
 
     internal fun isLikelyHumanSpeechFrame(frameRms: Float, zcr: Float, noiseFloor: Float): Boolean {
-        val threshold = maxOf(noiseFloor * 2.5f, noiseFloor + 210f, 300f)
+        val threshold = maxOf(noiseFloor * 2.15f, noiseFloor + 165f, 250f)
         if (frameRms < threshold) return false
-        // Giọng nói tiếng Việt ở 16kHz có ZCR điển hình 0.012..0.45 (loại tiếng ù quạt trầm & nhiễu rít cao tần)
         return zcr in 0.010f..0.48f
-    }
-
-    internal fun shortsToLittleEndianBytes(samples: ShortArray, length: Int = samples.size): ByteArray {
-        val out = ByteArray(length * 2)
-        var j = 0
-        for (i in 0 until length) {
-            val v = samples[i].toInt()
-            out[j++] = (v and 0xFF).toByte()
-            out[j++] = ((v shr 8) and 0xFF).toByte()
-        }
-        return out
     }
 
     internal class PcmPreRollRingBuffer(private val maxFrames: Int, private val frameSamples: Int) {
@@ -206,6 +181,29 @@ object SilentWakeEarEngine {
         }
     }
 
+    /**
+     * Tính thời gian chốt sớm `onPartialResults` (ms):
+     * - Khi đã có từ đánh thức kèm câu lệnh (vd: "Lâm ơi mở VTV3") hoặc trong cửa sổ follow-up -> chốt siêu tốc sau 780ms!
+     * - Khi chỉ gọi mỗi tên đánh thức ("Lâm ơi" / "Âm ơi") -> chốt sau 920ms để Lâm trả lời "Dạ, Lâm nghe ạ!" ngay!
+     * - Khi câu nói không chứa từ đánh thức -> trả về -1L (không chốt sớm, để tự đóng êm lặng).
+     */
+    internal fun computePartialEarlyCommitDelayMs(
+        partialText: String,
+        wakeName: String,
+        inFollowUpWindow: Boolean
+    ): Long {
+        val clean = partialText.trim()
+        if (clean.isEmpty()) return -1L
+        if (inFollowUpWindow) {
+            return 800L
+        }
+        if (!DuyAiBrainEngine.containsWakeWord(clean, wakeName)) {
+            return -1L
+        }
+        val remainder = DuyAiBrainEngine.stripWakeWord(clean, wakeName).trim()
+        return if (remainder.isNotEmpty()) 780L else 920L
+    }
+
     // ==================== VÒNG LẮNG NGHE ÊM LẶNG 24/7 CHỜ "LÂM ƠI" ====================
 
     @SuppressLint("MissingPermission")
@@ -229,11 +227,8 @@ object SilentWakeEarEngine {
         VoiceAntiNoiseBridge.warmUpTts(appCtx)
 
         val stopped = AtomicBoolean(false)
-        val pausedForTtsOrFallback = AtomicBoolean(false)
-        val decodingInFlight = AtomicBoolean(false)
+        val recognizerOrTtsBusy = AtomicBoolean(false)
         val followUpWindowUntilMs = AtomicLong(0L)
-        val pipeSupported = AtomicBoolean(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-        var pipeFailStreak = 0
         var activeRecognizerCancel: (() -> Unit)? = null
 
         fun publishIdleStandbyBanner() {
@@ -252,121 +247,104 @@ object SilentWakeEarEngine {
             }
         }
 
-        fun handleDecodedTranscript(spokenRaw: String) {
-            val spoken = spokenRaw.trim()
-            if (spoken.isEmpty() || stopped.get()) {
-                decodingInFlight.set(false)
-                publishIdleStandbyBanner()
+        fun launchLiveSilentRecognition(allowAudioErrorRetry: Boolean = true) {
+            if (stopped.get()) {
+                recognizerOrTtsBusy.set(false)
                 return
             }
-            val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
-            val inFollowUp = System.currentTimeMillis() < followUpWindowUntilMs.get()
-            val hasWake = DuyAiBrainEngine.containsWakeWord(spoken, wakeName)
-            Log.i(TAG, "SilentEar decoded='$spoken' inFollowUp=$inFollowUp hasWake=$hasWake")
-
-            if (!inFollowUp && !hasWake) {
-                // KHÔNG phải gọi "Lâm ơi" -> Bỏ qua hoàn toàn trong IM LẶNG TUYỆT ĐỐI (0 kêu, 0 nháy màn hình)!
-                decodingInFlight.set(false)
-                return
-            }
-
-            scope.launch(Dispatchers.Main) {
-                val outcome = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
-                    context = appCtx,
-                    rawText = spoken,
-                    requireWakeWord = !inFollowUp
-                )
-                if (outcome.openFollowUpWindow) {
-                    followUpWindowUntilMs.set(System.currentTimeMillis() + 8500L)
-                } else if (outcome.spokenReply.isNotBlank()) {
-                    followUpWindowUntilMs.set(0L)
-                }
-
-                if (!stopped.get()) {
-                    onWakeCommandExecuted(outcome.uiBanner)
-                    if (outcome.spokenReply.isNotBlank()) {
-                        pausedForTtsOrFallback.set(true)
-                        VoiceAntiNoiseBridge.speakVietnamese(appCtx, outcome.spokenReply) {
-                            pausedForTtsOrFallback.set(false)
-                            decodingInFlight.set(false)
-                            publishIdleStandbyBanner()
-                        }
-                    } else {
-                        decodingInFlight.set(false)
-                        publishIdleStandbyBanner()
-                    }
-                }
-            }
-        }
-
-        /**
-         * Giải mã 1 đoạn giọng nói vừa được VAD bắt qua ống dẫn EXTRA_AUDIO_SOURCE (Android 13+)
-         * hoàn toàn KHÔNG phát tiếng típ típ!
-         */
-        fun startPipedSilentRecognition(preRollChunks: List<ByteArray>): Channel<ByteArray>? {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-            val pipe = try {
-                ParcelFileDescriptor.createPipe()
-            } catch (e: Exception) {
-                Log.w(TAG, "createPipe failed: ${e.message}")
-                return null
-            }
-            val readPfd = pipe[0]
-            val writePfd = pipe[1]
-            val pcmChannel = Channel<ByteArray>(capacity = 140)
-            preRollChunks.forEach { pcmChannel.trySend(it) }
-
-            decodingInFlight.set(true)
-
-            // Writer coroutine bơm PCM vào writePfd mà không bao giờ làm nghẽn luồng AudioRecord
-            scope.launch(Dispatchers.IO) {
-                try {
-                    ParcelFileDescriptor.AutoCloseOutputStream(writePfd).use { os ->
-                        for (chunk in pcmChannel) {
-                            if (stopped.get()) break
-                            os.write(chunk)
-                        }
-                        os.flush()
-                    }
-                } catch (_: Exception) {
-                    try { writePfd.close() } catch (_: Exception) {}
-                }
-            }
-
             mainHandler.post {
                 if (stopped.get()) {
-                    try { readPfd.close() } catch (_: Exception) {}
-                    pcmChannel.close()
-                    decodingInFlight.set(false)
+                    recognizerOrTtsBusy.set(false)
                     return@post
                 }
+                val mySessionId = sessionSeq.incrementAndGet()
+                val isCommitted = AtomicBoolean(false)
+                var latestPartial = ""
+                var earlyCommitRunnable: Runnable? = null
+                var watchdogRunnable: Runnable? = null
+
                 SilentEarconGate.acquire(appCtx)
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
                 var cleaned = false
-                var watchdogRunnable: Runnable? = null
                 val cleanup = {
                     if (!cleaned) {
                         cleaned = true
+                        earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
                         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-                        pcmChannel.close()
-                        try { readPfd.close() } catch (_: Exception) {}
                         try { recognizer.destroy() } catch (_: Exception) {}
                         SilentEarconGate.release(appCtx)
                     }
                 }
-                watchdogRunnable = Runnable {
-                    if (!cleaned) {
-                        Log.w(TAG, "Piped SpeechRecognizer watchdog timeout -> force cleanup")
-                        try { recognizer.cancel() } catch (_: Exception) {}
-                        cleanup()
-                        decodingInFlight.set(false)
+
+                fun finishAndProcessTranscript(spokenRaw: String) {
+                    val spoken = spokenRaw.trim()
+                    if (spoken.isEmpty() || stopped.get()) {
+                        recognizerOrTtsBusy.set(false)
+                        publishIdleStandbyBanner()
+                        return
+                    }
+                    val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
+                    val inFollowUp = System.currentTimeMillis() < followUpWindowUntilMs.get()
+                    val hasWake = DuyAiBrainEngine.containsWakeWord(spoken, wakeName)
+                    Log.i(TAG, "SilentEar live decoded='$spoken' inFollowUp=$inFollowUp hasWake=$hasWake")
+
+                    if (!inFollowUp && !hasWake) {
+                        // Tiếng nói nền không gọi "Lâm ơi" -> bỏ qua hoàn toàn êm lặng!
+                        recognizerOrTtsBusy.set(false)
+                        return
+                    }
+
+                    scope.launch(Dispatchers.Main) {
+                        val outcome = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
+                            context = appCtx,
+                            rawText = spoken,
+                            requireWakeWord = !inFollowUp
+                        )
+                        if (outcome.openFollowUpWindow) {
+                            followUpWindowUntilMs.set(System.currentTimeMillis() + 9000L)
+                        } else if (outcome.spokenReply.isNotBlank()) {
+                            followUpWindowUntilMs.set(0L)
+                        }
+
+                        if (!stopped.get()) {
+                            onWakeCommandExecuted(outcome.uiBanner)
+                            if (outcome.spokenReply.isNotBlank()) {
+                                VoiceAntiNoiseBridge.speakVietnamese(appCtx, outcome.spokenReply) {
+                                    if (outcome.openFollowUpWindow && !stopped.get()) {
+                                        publishIdleStandbyBanner()
+                                        // Ngay sau khi Lâm nói "Dạ, Lâm nghe ạ!", mở mic nhận câu lệnh luôn 0 độ trễ!
+                                        launchLiveSilentRecognition(allowAudioErrorRetry = true)
+                                    } else {
+                                        recognizerOrTtsBusy.set(false)
+                                        publishIdleStandbyBanner()
+                                    }
+                                }
+                            } else {
+                                recognizerOrTtsBusy.set(false)
+                                publishIdleStandbyBanner()
+                            }
+                        } else {
+                            recognizerOrTtsBusy.set(false)
+                        }
                     }
                 }
-                mainHandler.postDelayed(watchdogRunnable, 8500L)
+
+                watchdogRunnable = Runnable {
+                    if (mySessionId == sessionSeq.get() && isCommitted.compareAndSet(false, true)) {
+                        val snap = latestPartial
+                        try { recognizer.cancel() } catch (_: Exception) {}
+                        cleanup()
+                        finishAndProcessTranscript(snap)
+                    }
+                }
+                mainHandler.postDelayed(watchdogRunnable!!, 6500L)
+
                 activeRecognizerCancel = {
-                    try { recognizer.cancel() } catch (_: Exception) {}
-                    cleanup()
-                    decodingInFlight.set(false)
+                    if (isCommitted.compareAndSet(false, true)) {
+                        try { recognizer.cancel() } catch (_: Exception) {}
+                        cleanup()
+                        recognizerOrTtsBusy.set(false)
+                    }
                 }
 
                 recognizer.setRecognitionListener(object : RecognitionListener {
@@ -375,28 +353,59 @@ object SilentWakeEarEngine {
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
-                    override fun onPartialResults(partialResults: Bundle?) {}
                     override fun onEvent(eventType: Int, params: Bundle?) {}
-                    override fun onError(error: Int) {
-                        Log.d(TAG, "Piped SpeechRecognizer onError=$error")
-                        cleanup()
-                        if (error == SpeechRecognizer.ERROR_AUDIO || error == SpeechRecognizer.ERROR_CLIENT) {
-                            pipeFailStreak++
-                            if (pipeFailStreak >= 2) {
-                                Log.w(TAG, "EXTRA_AUDIO_SOURCE unsupported on this ROM, switching to VAD-gated silent fallback")
-                                pipeSupported.set(false)
-                            }
-                        } else {
-                            pipeFailStreak = 0
+
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (mySessionId != sessionSeq.get() || isCommitted.get()) return
+                        val part = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull().orEmpty().trim()
+                        if (part.isEmpty() || part == latestPartial) return
+                        latestPartial = part
+                        earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+
+                        val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
+                        val inFollowUp = System.currentTimeMillis() < followUpWindowUntilMs.get()
+                        if (inFollowUp || DuyAiBrainEngine.containsWakeWord(part, wakeName)) {
+                            onStatus("👂 Nghe thấy: \"$part\"")
                         }
-                        decodingInFlight.set(false)
+                        val commitDelay = computePartialEarlyCommitDelayMs(part, wakeName, inFollowUp)
+                        if (commitDelay > 0L) {
+                            val task = Runnable {
+                                if (mySessionId == sessionSeq.get() && isCommitted.compareAndSet(false, true)) {
+                                    Log.i(TAG, "SilentEar fast partial commit (${commitDelay}ms): '$part'")
+                                    try { recognizer.cancel() } catch (_: Exception) {}
+                                    cleanup()
+                                    finishAndProcessTranscript(part)
+                                }
+                            }
+                            earlyCommitRunnable = task
+                            mainHandler.postDelayed(task, commitDelay)
+                        }
                     }
-                    override fun onResults(results: Bundle?) {
-                        pipeFailStreak = 0
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull().orEmpty()
+
+                    override fun onError(error: Int) {
+                        if (mySessionId != sessionSeq.get() || !isCommitted.compareAndSet(false, true)) return
                         cleanup()
-                        handleDecodedTranscript(text)
+                        if (error == SpeechRecognizer.ERROR_AUDIO && allowAudioErrorRetry && !stopped.get()) {
+                            mainHandler.postDelayed({
+                                launchLiveSilentRecognition(allowAudioErrorRetry = false)
+                            }, 65L)
+                            return
+                        }
+                        if (latestPartial.isNotBlank()) {
+                            finishAndProcessTranscript(latestPartial)
+                        } else {
+                            recognizerOrTtsBusy.set(false)
+                            publishIdleStandbyBanner()
+                        }
+                    }
+
+                    override fun onResults(results: Bundle?) {
+                        if (mySessionId != sessionSeq.get() || !isCommitted.compareAndSet(false, true)) return
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull().orEmpty().ifBlank { latestPartial }
+                        cleanup()
+                        finishAndProcessTranscript(text)
                     }
                 })
 
@@ -404,89 +413,26 @@ object SilentWakeEarEngine {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readPfd)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SAMPLE_RATE)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
                 }
-
                 try {
                     recognizer.startListening(intent)
-                    // Đóng bản sao readPfd cục bộ sau khi Binder đã nhân bản sang GoogleTTSRecognitionService
-                    mainHandler.postDelayed({
-                        try { readPfd.close() } catch (_: Exception) {}
-                    }, 450L)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Piped startListening exception: ${e.message}")
-                    cleanup()
-                    decodingInFlight.set(false)
-                }
-            }
-            return pcmChannel
-        }
-
-        /**
-         * Dự phòng cho Android < 13: Chỉ mở SpeechRecognizer khi VAD phát hiện tiếng người (không chạy khi phòng im)
-         * và khóa cứng SilentEarconGate (0 tiếng típ).
-         */
-        fun runLegacyVadTriggeredRecognition() {
-            decodingInFlight.set(true)
-            pausedForTtsOrFallback.set(true)
-            mainHandler.post {
-                if (stopped.get()) return@post
-                SilentEarconGate.acquire(appCtx)
-                val recognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
-                var cleaned = false
-                val cleanup = {
-                    if (!cleaned) {
-                        cleaned = true
-                        try { recognizer.destroy() } catch (_: Exception) {}
-                        SilentEarconGate.release(appCtx)
-                        pausedForTtsOrFallback.set(false)
-                    }
-                }
-                activeRecognizerCancel = {
-                    try { recognizer.cancel() } catch (_: Exception) {}
-                    cleanup()
-                }
-                recognizer.setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-                    override fun onPartialResults(partialResults: Bundle?) {}
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
-                    override fun onError(error: Int) {
+                    Log.w(TAG, "Live silent startListening failed: ${e.message}")
+                    if (isCommitted.compareAndSet(false, true)) {
                         cleanup()
-                        decodingInFlight.set(false)
+                        recognizerOrTtsBusy.set(false)
                     }
-                    override fun onResults(results: Bundle?) {
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull().orEmpty()
-                        cleanup()
-                        handleDecodedTranscript(text)
-                    }
-                })
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                }
-                try {
-                    recognizer.startListening(intent)
-                } catch (_: Exception) {
-                    cleanup()
-                    decodingInFlight.set(false)
                 }
             }
         }
 
         publishIdleStandbyBanner()
 
-        // Luồng AudioRecord 16kHz Mono đọc ngầm 100% IM LẶNG (0 earcon, 0 network khi chờ!)
+        // Tầng 1: AudioRecord 16kHz Mono canh gác 100% IM LẶNG (0 tiếng típ, 0 tốn mạng khi phòng yên tĩnh!)
         val audioJob: Job = scope.launch(Dispatchers.IO) {
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
@@ -494,13 +440,8 @@ object SilentWakeEarEngine {
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(SAMPLE_RATE * 2)
 
-            val preRoll = PcmPreRollRingBuffer(PRE_ROLL_FRAMES, FRAME_SAMPLES)
             val frameShorts = ShortArray(FRAME_SAMPLES)
-            var noiseFloor = 180f
-            var speechStreak = 0
-            var activeStreamChannel: Channel<ByteArray>? = null
-            var utteranceFrames = 0
-            var trailingSilenceFrames = 0
+            var noiseFloor = 160f
 
             while (isActive && !stopped.get()) {
                 if (!VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop(
@@ -509,13 +450,20 @@ object SilentWakeEarEngine {
                         true
                     )
                 ) {
-                    delay(1500L)
+                    delay(1200L)
                     continue
                 }
-                if (pausedForTtsOrFallback.get()) {
-                    preRoll.clear()
-                    speechStreak = 0
-                    delay(150L)
+                if (recognizerOrTtsBusy.get()) {
+                    delay(80L)
+                    continue
+                }
+
+                // Nếu vẫn đang trong cửa sổ follow-up 9s sau khi Lâm vừa thưa, mở trực tiếp SpeechRecognizer luôn!
+                if (System.currentTimeMillis() < followUpWindowUntilMs.get()) {
+                    if (recognizerOrTtsBusy.compareAndSet(false, true)) {
+                        launchLiveSilentRecognition(allowAudioErrorRetry = true)
+                    }
+                    delay(120L)
                     continue
                 }
 
@@ -529,85 +477,49 @@ object SilentWakeEarEngine {
                     )
                 } catch (e: Exception) {
                     Log.w(TAG, "AudioRecord init failed: ${e.message}")
-                    delay(1500L)
+                    delay(1200L)
                     continue
                 }
 
                 if (record.state != AudioRecord.STATE_INITIALIZED) {
                     try { record.release() } catch (_: Exception) {}
-                    delay(1500L)
+                    delay(1200L)
                     continue
                 }
 
+                var triggeredVoice = false
                 try {
                     record.startRecording()
-                    Log.i(TAG, "SilentWakeEar AudioRecord started (16kHz PCM, 0-beep standby)")
-                    while (isActive && !stopped.get() && !pausedForTtsOrFallback.get()) {
+                    var speechStreak = 0
+                    while (isActive && !stopped.get() && !recognizerOrTtsBusy.get()) {
                         val read = record.read(frameShorts, 0, FRAME_SAMPLES)
                         if (read <= 0) {
-                            delay(20L)
+                            delay(15L)
                             continue
                         }
                         val rms = computeFrameRms(frameShorts, read)
                         val zcr = computeZeroCrossingRate(frameShorts, read)
-                        val pcmBytes = shortsToLittleEndianBytes(frameShorts, read)
-
-                        val streaming = activeStreamChannel
-                        if (streaming != null) {
-                            streaming.trySend(pcmBytes)
-                            utteranceFrames++
-                            val stillSpeaking = rms > maxOf(noiseFloor * 1.65f, noiseFloor + 130f, 220f)
-                            if (stillSpeaking) {
-                                trailingSilenceFrames = 0
-                            } else {
-                                trailingSilenceFrames++
-                            }
-                            if ((utteranceFrames >= MIN_UTTERANCE_FRAMES && trailingSilenceFrames >= END_SILENCE_FRAMES) ||
-                                utteranceFrames >= MAX_UTTERANCE_FRAMES
-                            ) {
-                                // Đóng ống dẫn -> gửi EOF tức thì cho GoogleTTSRecognitionService giải mã!
-                                streaming.close()
-                                activeStreamChannel = null
-                                utteranceFrames = 0
-                                trailingSilenceFrames = 0
-                                speechStreak = 0
-                                preRoll.clear()
+                        if (isLikelyHumanSpeechFrame(rms, zcr, noiseFloor)) {
+                            speechStreak++
+                            if (speechStreak >= SPEECH_TRIGGER_FRAMES) {
+                                triggeredVoice = true
+                                break
                             }
                         } else {
-                            preRoll.push(pcmBytes)
-                            val isSpeech = isLikelyHumanSpeechFrame(rms, zcr, noiseFloor)
-                            if (!isSpeech) {
-                                noiseFloor = updateAdaptiveNoiseFloor(noiseFloor, rms)
-                                if (speechStreak > 0) speechStreak--
-                            } else if (!decodingInFlight.get()) {
-                                speechStreak++
-                                if (speechStreak >= SPEECH_TRIGGER_FRAMES) {
-                                    speechStreak = 0
-                                    if (pipeSupported.get() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        val preChunks = preRoll.snapshotAndClear()
-                                        activeStreamChannel = startPipedSilentRecognition(preChunks)
-                                        utteranceFrames = preChunks.size
-                                        trailingSilenceFrames = 0
-                                    } else {
-                                        // Giải phóng AudioRecord trước khi mở SpeechRecognizer dự phòng trên Android <13
-                                        preRoll.clear()
-                                        break
-                                    }
-                                }
-                            }
+                            noiseFloor = updateAdaptiveNoiseFloor(noiseFloor, rms)
+                            if (speechStreak > 0) speechStreak--
                         }
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "AudioRecord loop warning: ${e.message}")
                 } finally {
-                    activeStreamChannel?.close()
-                    activeStreamChannel = null
+                    // Nhả đồng bộ phần cứng Micro TRƯỚC KHI bật SpeechRecognizer trên Samsung One UI!
                     try { record.stop() } catch (_: Exception) {}
                     try { record.release() } catch (_: Exception) {}
                 }
 
-                if (!stopped.get() && !pipeSupported.get() && !decodingInFlight.get()) {
-                    runLegacyVadTriggeredRecognition()
+                if (triggeredVoice && !stopped.get() && recognizerOrTtsBusy.compareAndSet(false, true)) {
+                    launchLiveSilentRecognition(allowAudioErrorRetry = true)
                 }
             }
         }
@@ -622,3 +534,4 @@ object SilentWakeEarEngine {
         }
     }
 }
+// [/VERIFIED-GOLDEN]

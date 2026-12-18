@@ -395,10 +395,14 @@ object VoiceAntiNoiseBridge {
         }
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        val isCommitted = java.util.concurrent.atomic.AtomicBoolean(false)
+        var latestPartial = ""
+        var earlyCommitRunnable: Runnable? = null
         var finished = false
         val cleanup = {
             if (!finished) {
                 finished = true
+                earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
                 guard?.release(scope)
                 try { recognizer.destroy() } catch (_: Exception) {}
                 SilentWakeEarEngine.releaseSilentEarconGate(context)
@@ -411,19 +415,25 @@ object VoiceAntiNoiseBridge {
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
-                if (acquireAudioGuard) onStatus("🧠 Đang phân tích lệnh...")
+                if (acquireAudioGuard && !isCommitted.get()) onStatus("🧠 Đang phân tích lệnh...")
             }
             override fun onError(error: Int) {
+                if (!isCommitted.compareAndSet(false, true)) return
                 Log.d(TAG, "SpeechRecognizer onError=$error")
                 cleanup()
+                if (latestPartial.isNotBlank()) {
+                    onTranscript(latestPartial)
+                    return
+                }
                 if (acquireAudioGuard) {
                     onStatus("⚠️ Không nghe rõ lệnh (mã $error) — thử nói lại gần mic hơn.")
                 }
                 onErrorCode(error)
             }
             override fun onResults(results: Bundle?) {
+                if (!isCommitted.compareAndSet(false, true)) return
                 val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull().orEmpty().trim()
+                    ?.firstOrNull().orEmpty().trim().ifBlank { latestPartial }
                 cleanup()
                 if (spoken.isNotEmpty()) {
                     onTranscript(spoken)
@@ -432,9 +442,23 @@ object VoiceAntiNoiseBridge {
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
+                if (isCommitted.get()) return
                 val part = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty().trim()
-                if (part.isNotEmpty()) onPartial(part)
+                if (part.isNotEmpty() && part != latestPartial) {
+                    latestPartial = part
+                    onPartial(part)
+                    earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val task = Runnable {
+                        if (isCommitted.compareAndSet(false, true)) {
+                            try { recognizer.cancel() } catch (_: Exception) {}
+                            cleanup()
+                            onTranscript(part)
+                        }
+                    }
+                    earlyCommitRunnable = task
+                    mainHandler.postDelayed(task, 850L)
+                }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
@@ -496,6 +520,34 @@ object VoiceAntiNoiseBridge {
                     uiBanner = "✅ Đã đổi tên trợ lý thành \"$saved ơi\"!",
                     spokenReply = reply
                 )
+            }
+            is DuyAiBrainEngine.AiDispatchResult.OpenTvApp -> {
+                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, res.target, res.label)
+                CommandExecutionOutcome(
+                    uiBanner = msg,
+                    spokenReply = "Dạ, đang mở ${res.label} trên $targetName ạ."
+                )
+            }
+            is DuyAiBrainEngine.AiDispatchResult.SearchAndPlayYouTube -> {
+                val topVideo = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(res.query).firstOrNull()
+                if (topVideo != null) {
+                    val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = topVideo.watchUrl,
+                        title = topVideo.title,
+                        usePhoneProxy = false
+                    )
+                    CommandExecutionOutcome(
+                        uiBanner = "▶️ YouTube: ${topVideo.title} → $msg",
+                        spokenReply = "Dạ, đang phát ${topVideo.title} trên $targetName ạ."
+                    )
+                } else {
+                    val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, "tìm trên youtube ${res.query}")
+                    CommandExecutionOutcome(
+                        uiBanner = msg,
+                        spokenReply = "Dạ, đang tìm ${res.query} trên YouTube của $targetName ạ."
+                    )
+                }
             }
             is DuyAiBrainEngine.AiDispatchResult.CastYouTube -> {
                 val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(

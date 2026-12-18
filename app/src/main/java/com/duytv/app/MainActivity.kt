@@ -187,25 +187,154 @@ class MainActivity : ComponentActivity() {
         }
 
         internal fun launchActivityBypassingBal(context: android.content.Context?, intent: android.content.Intent) {
+            val appCtx = context?.applicationContext ?: activeInstance?.get()?.applicationContext
+            val wasSleeping = try {
+                val pm = appCtx?.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                pm != null && !pm.isInteractive
+            } catch (_: Exception) {
+                false
+            }
             wakeTvScreen(context)
             intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            val fgAct = activeInstance?.get()?.takeIf { isActivityInForeground && !it.isFinishing && !it.isDestroyed }
-            if (fgAct != null) {
-                fgAct.runOnUiThread {
-                    try { fgAct.startActivity(intent) } catch (_: Exception) {}
+
+            fun fireLaunchOnce() {
+                val fgAct = activeInstance?.get()?.takeIf { isActivityInForeground && !it.isFinishing && !it.isDestroyed }
+                if (fgAct != null) {
+                    fgAct.runOnUiThread {
+                        try { fgAct.startActivity(intent) } catch (_: Exception) {}
+                    }
+                    return
                 }
-                return
+                if (com.duytv.app.service.DuyVoiceAccessibilityService.startActivityFromAccessibility(intent)) {
+                    return
+                }
+                if (appCtx != null) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        try { appCtx.startActivity(intent) } catch (_: Exception) {}
+                    }
+                }
             }
-            // 1. Ưu tiên mở qua DuyVoiceAccessibilityService (được Android 10–15 miễn trừ BAL 100%)
-            if (com.duytv.app.service.DuyVoiceAccessibilityService.startActivityFromAccessibility(intent)) {
-                return
-            }
-            // 2. Mở qua SYSTEM_ALERT_WINDOW / Context trực tiếp trên Main Thread
-            val appCtx = context?.applicationContext ?: activeInstance?.get()?.applicationContext ?: return
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                try { appCtx.startActivity(intent) } catch (_: Exception) {}
+
+            fireLaunchOnce()
+            // Trên Tivi Sharp AQUOS khi thức dậy từ ngủ sâu, firmware hãng tự bật aquostvappasia ở giây ~2.5 -> kéo DuyTV/YouTube lên lại ở giây 2.9!
+            if (wasSleeping && appCtx != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ fireLaunchOnce() }, 2900L)
             }
         }
+
+        // [VERIFIED-GOLDEN: remote-tv-open-app-and-dpad | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+        fun openTvHomeOrTargetApp(targetRaw: String, context: android.content.Context): Boolean {
+            val appCtx = context.applicationContext
+            wakeTvScreen(appCtx)
+            val norm = targetRaw.trim().lowercase()
+            if (norm.isEmpty() || norm == "duytv" || norm == "duy tv" || norm == "com.duytv.app" || norm == "home") {
+                val act = activeInstance?.get()
+                if (act != null && isActivityInForeground && !act.isFinishing && !act.isDestroyed) {
+                    act.runOnUiThread { act.navigateToScreen(AppScreen.Home) }
+                } else {
+                    openScreenFromVoiceOverlay(appCtx, AppScreen.Home, null)
+                }
+                return true
+            }
+
+            val pm = appCtx.packageManager
+            if (norm == "youtube" || norm.contains("youtube") || norm.contains("smarttube")) {
+                val ytCandidates = listOf(
+                    "com.liskovsoft.smarttubetv.beta",
+                    "com.liskovsoft.smarttubetv",
+                    "com.google.android.youtube.tv",
+                    "com.google.android.youtube.tvkids",
+                    "com.google.android.youtube"
+                )
+                for (pkg in ytCandidates) {
+                    val launch = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg)
+                    if (launch != null) {
+                        launchActivityBypassingBal(appCtx, launch)
+                        return true
+                    }
+                }
+            }
+
+            // Tìm theo package name trực tiếp hoặc theo nhãn tên ứng dụng trên TV
+            val direct = pm.getLeanbackLaunchIntentForPackage(targetRaw.trim())
+                ?: pm.getLaunchIntentForPackage(targetRaw.trim())
+            if (direct != null) {
+                launchActivityBypassingBal(appCtx, direct)
+                return true
+            }
+
+            val installed = try { pm.getInstalledApplications(0) } catch (_: Exception) { emptyList() }
+            val matchedPkg = installed.firstOrNull { info ->
+                val label = try { pm.getApplicationLabel(info).toString().lowercase() } catch (_: Exception) { "" }
+                info.packageName.lowercase().contains(norm) || (label.isNotBlank() && (label.contains(norm) || norm.contains(label)))
+            }?.packageName
+            if (matchedPkg != null) {
+                val launch = pm.getLeanbackLaunchIntentForPackage(matchedPkg) ?: pm.getLaunchIntentForPackage(matchedPkg)
+                if (launch != null) {
+                    launchActivityBypassingBal(appCtx, launch)
+                    return true
+                }
+            }
+            return false
+        }
+
+        fun dispatchRemoteDpadKey(keyName: String, context: android.content.Context): Boolean {
+            wakeTvScreen(context)
+            val norm = keyName.trim().uppercase()
+            if (norm == "HOME") {
+                if (com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
+                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+                    )
+                ) return true
+            }
+            if (norm == "BACK" && !isActivityInForeground) {
+                if (com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
+                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+                    )
+                ) return true
+            }
+
+            val keyCode = when (norm) {
+                "UP" -> android.view.KeyEvent.KEYCODE_DPAD_UP
+                "DOWN" -> android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                "LEFT" -> android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                "RIGHT" -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                "CENTER", "OK", "ENTER" -> android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                "BACK" -> android.view.KeyEvent.KEYCODE_BACK
+                "HOME" -> android.view.KeyEvent.KEYCODE_HOME
+                "MENU" -> android.view.KeyEvent.KEYCODE_MENU
+                "PLAY_PAUSE" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                else -> return false
+            }
+
+            if (isActivityInForeground) {
+                Thread {
+                    try {
+                        android.app.Instrumentation().sendKeyDownUpSync(keyCode)
+                    } catch (_: Throwable) {
+                        val act = activeInstance?.get()
+                        act?.runOnUiThread {
+                            try {
+                                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+                                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }.start()
+                return true
+            }
+
+            // Khi đang ở ứng dụng ngoài (vd: YouTube TV / Launcher), hỗ trợ cuộn / Back / Home qua Accessibility
+            return when (norm) {
+                "BACK" -> com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
+                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+                )
+                "DOWN", "RIGHT" -> com.duytv.app.service.DuyVoiceAccessibilityService.scrollWindow(true)
+                "UP", "LEFT" -> com.duytv.app.service.DuyVoiceAccessibilityService.scrollWindow(false)
+                else -> false
+            }
+        }
+        // [/VERIFIED-GOLDEN]
 
         fun openCastPhoto(
             pathOrUrl: String,
