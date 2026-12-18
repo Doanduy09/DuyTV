@@ -168,7 +168,8 @@ object CecAndTvControlBridge {
         val playing: Boolean = false,
         val title: String = "",
         val episode: String = "",
-        val screen: String = ""
+        val screen: String = "",
+        val availableServers: List<String> = emptyList()
     )
 
     suspend fun pollLocalDuyTvStatus(): DuyTvLiveStatus = withContext(Dispatchers.IO) {
@@ -190,17 +191,9 @@ object CecAndTvControlBridge {
         }
     }
 
-    suspend fun sendCommandToLocalDuyTv(context: Context, command: String): Boolean = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("command", command).toString()
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-        try {
-            val req = Request.Builder().url("http://127.0.0.1:8888/api/command").post(body).build()
-            val ok = httpClient.newCall(req).execute().use { it.isSuccessful }
-            if (ok) return@withContext true
-        } catch (_: Exception) {}
-
-        // Nếu DuyTV chưa chạy trên port 8888 -> khởi chạy DuyTV ngay trên màn hình HDMI ngoài (hoặc Display 0)
-        launchDuyTvApp(context)
+    suspend fun sendCommandToLocalDuyTv(context: Context, command: String): Boolean {
+        val (ok, _) = WirelessTvCastEngine.sendCommandToActiveTv(context, command)
+        return ok
     }
 
     fun launchDuyTvApp(context: Context): Boolean {

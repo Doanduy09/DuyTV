@@ -37,6 +37,7 @@ import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
+import com.duytv.duybox.engine.WirelessTvCastEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -115,6 +116,7 @@ private fun CoverVfdScreen(
     var powerGuard by remember { mutableStateOf(UniversalThermalPowerGuard.readUniversalPowerGuard(context)) }
     var micRoute by remember { mutableStateOf(VoiceAntiNoiseBridge.detectActiveMicRoute(context)) }
     var externalTv by remember { mutableStateOf(UniversalDisplayEngine.inspectExternalDisplays(context).firstOrNull()) }
+    var activeTargetName by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetName(context)) }
     var liveStatus by remember { mutableStateOf(CecAndTvControlBridge.DuyTvLiveStatus()) }
     var gestureToast by remember { mutableStateOf("") }
     var pixelShiftX by remember { mutableIntStateOf(0) }
@@ -157,7 +159,8 @@ private fun CoverVfdScreen(
                 powerGuard = UniversalThermalPowerGuard.readUniversalPowerGuard(context)
                 micRoute = VoiceAntiNoiseBridge.detectActiveMicRoute(context)
                 externalTv = UniversalDisplayEngine.inspectExternalDisplays(context).firstOrNull()
-                liveStatus = CecAndTvControlBridge.pollLocalDuyTvStatus()
+                activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
+                liveStatus = WirelessTvCastEngine.pollActiveTvStatus(context)
                 if (tick % 15 == 0) {
                     CecAndTvControlBridge.syncFanPwmToEsp32(context, telemetry.recommendedFanDutyPct)
                 }
@@ -236,7 +239,7 @@ private fun CoverVfdScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val tvBadge = externalTv?.let { " · TV ${it.resolutionLabel()}" } ?: ""
+            val tvBadge = externalTv?.let { " · TV ${it.resolutionLabel()}" } ?: " · $activeTargetName"
             Text(
                 text = "DUYBOX OLED TRACKPAD$tvBadge",
                 color = Color(0x9938BDF8),
