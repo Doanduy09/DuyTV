@@ -182,27 +182,18 @@ object SilentWakeEarEngine {
     }
 
     /**
-     * Tính thời gian chốt sớm `onPartialResults` (ms):
-     * - Khi đã có từ đánh thức kèm câu lệnh (vd: "Lâm ơi mở VTV3") hoặc trong cửa sổ follow-up -> chốt siêu tốc sau 780ms!
-     * - Khi chỉ gọi mỗi tên đánh thức ("Lâm ơi" / "Âm ơi") -> chốt sau 920ms để Lâm trả lời "Dạ, Lâm nghe ạ!" ngay!
-     * - Khi câu nói không chứa từ đánh thức -> trả về -1L (không chốt sớm, để tự đóng êm lặng).
+     * Tính thời gian chốt sớm `onPartialResults` (ms) theo bộ điều phối 3 tầng chuẩn DuyTV (<0.4s–0.72s):
+     * Ủy quyền duy nhất cho `DuyAiBrainEngine.evaluateVoicePartialCommitMs` để 0 trùng lặp logic.
      */
     internal fun computePartialEarlyCommitDelayMs(
         partialText: String,
         wakeName: String,
         inFollowUpWindow: Boolean
-    ): Long {
-        val clean = partialText.trim()
-        if (clean.isEmpty()) return -1L
-        if (inFollowUpWindow) {
-            return 800L
-        }
-        if (!DuyAiBrainEngine.containsWakeWord(clean, wakeName)) {
-            return -1L
-        }
-        val remainder = DuyAiBrainEngine.stripWakeWord(clean, wakeName).trim()
-        return if (remainder.isNotEmpty()) 780L else 920L
-    }
+    ): Long = DuyAiBrainEngine.evaluateVoicePartialCommitMs(
+        partialText = partialText,
+        customWakeName = wakeName,
+        inFollowUpWindow = inFollowUpWindow
+    )
 
     // ==================== VÒNG LẮNG NGHE ÊM LẶNG 24/7 CHỜ "LÂM ƠI" ====================
 
@@ -259,9 +250,14 @@ object SilentWakeEarEngine {
                 }
                 val mySessionId = sessionSeq.incrementAndGet()
                 val isCommitted = AtomicBoolean(false)
+                var sessionInFollowUp = System.currentTimeMillis() < followUpWindowUntilMs.get()
                 var latestPartial = ""
                 var earlyCommitRunnable: Runnable? = null
                 var watchdogRunnable: Runnable? = null
+
+                if (sessionInFollowUp) {
+                    VoiceAntiNoiseBridge.publishOverlayListening(appCtx, "", isFollowUp = true)
+                }
 
                 SilentEarconGate.acquire(appCtx)
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
@@ -279,20 +275,27 @@ object SilentWakeEarEngine {
                 fun finishAndProcessTranscript(spokenRaw: String) {
                     val spoken = spokenRaw.trim()
                     if (spoken.isEmpty() || stopped.get()) {
+                        if (System.currentTimeMillis() >= followUpWindowUntilMs.get()) {
+                            VoiceAntiNoiseBridge.dismissLiveOverlay()
+                        }
                         recognizerOrTtsBusy.set(false)
                         publishIdleStandbyBanner()
                         return
                     }
                     val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
-                    val inFollowUp = System.currentTimeMillis() < followUpWindowUntilMs.get()
+                    val inFollowUp = sessionInFollowUp || System.currentTimeMillis() < followUpWindowUntilMs.get()
                     val hasWake = DuyAiBrainEngine.containsWakeWord(spoken, wakeName)
-                    Log.i(TAG, "SilentEar live decoded='$spoken' inFollowUp=$inFollowUp hasWake=$hasWake")
+                    val isDirectTv = DuyAiBrainEngine.isDirectTvVoiceIntent(spoken, wakeName)
+                    Log.i(TAG, "SilentEar live decoded='$spoken' inFollowUp=$inFollowUp hasWake=$hasWake isDirectTv=$isDirectTv")
 
-                    if (!inFollowUp && !hasWake) {
-                        // Tiếng nói nền không gọi "Lâm ơi" -> bỏ qua hoàn toàn êm lặng!
+                    if (!inFollowUp && !hasWake && !isDirectTv) {
+                        // Tiếng nói chuyện nền không phải lệnh TV -> bỏ qua hoàn toàn êm lặng!
                         recognizerOrTtsBusy.set(false)
                         return
                     }
+
+                    VoiceAntiNoiseBridge.triggerVoiceHapticTick(appCtx)
+                    VoiceAntiNoiseBridge.publishOverlayProcessing(appCtx, spoken)
 
                     scope.launch(Dispatchers.Main) {
                         val outcome = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
@@ -301,13 +304,18 @@ object SilentWakeEarEngine {
                             requireWakeWord = !inFollowUp
                         )
                         if (outcome.openFollowUpWindow) {
-                            followUpWindowUntilMs.set(System.currentTimeMillis() + 9000L)
+                            followUpWindowUntilMs.set(System.currentTimeMillis() + 18_000L)
                         } else if (outcome.spokenReply.isNotBlank()) {
                             followUpWindowUntilMs.set(0L)
                         }
 
                         if (!stopped.get()) {
                             onWakeCommandExecuted(outcome.uiBanner)
+                            VoiceAntiNoiseBridge.publishOverlayResult(
+                                heardText = spoken,
+                                replyBanner = outcome.uiBanner,
+                                isFollowUpGreeting = outcome.openFollowUpWindow
+                            )
                             if (outcome.spokenReply.isNotBlank()) {
                                 VoiceAntiNoiseBridge.speakVietnamese(appCtx, outcome.spokenReply) {
                                     if (outcome.requestExitApp) {
@@ -315,9 +323,16 @@ object SilentWakeEarEngine {
                                         return@speakVietnamese
                                     }
                                     if (outcome.openFollowUpWindow && !stopped.get()) {
+                                        // Neo đúng 15 giây tính từ thời điểm TTS đọc XONG câu chào + nghỉ 160ms Half-Duplex chống vọng âm!
+                                        followUpWindowUntilMs.set(System.currentTimeMillis() + 15_000L)
                                         publishIdleStandbyBanner()
-                                        // Ngay sau khi Lâm nói "Dạ, Lâm nghe ạ!", mở mic nhận câu lệnh luôn 0 độ trễ!
-                                        launchLiveSilentRecognition(allowAudioErrorRetry = true)
+                                        mainHandler.postDelayed({
+                                            if (!stopped.get()) {
+                                                launchLiveSilentRecognition(allowAudioErrorRetry = true)
+                                            } else {
+                                                recognizerOrTtsBusy.set(false)
+                                            }
+                                        }, 160L)
                                     } else {
                                         recognizerOrTtsBusy.set(false)
                                         publishIdleStandbyBanner()
@@ -353,7 +368,12 @@ object SilentWakeEarEngine {
 
                 recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
+                    override fun onBeginningOfSpeech() {
+                        if (System.currentTimeMillis() < followUpWindowUntilMs.get()) {
+                            sessionInFollowUp = true
+                            followUpWindowUntilMs.set(System.currentTimeMillis() + 10_000L)
+                        }
+                    }
                     override fun onRmsChanged(rmsdB: Float) {}
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
@@ -368,9 +388,14 @@ object SilentWakeEarEngine {
                         earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
 
                         val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
-                        val inFollowUp = System.currentTimeMillis() < followUpWindowUntilMs.get()
-                        if (inFollowUp || DuyAiBrainEngine.containsWakeWord(part, wakeName)) {
+                        if (System.currentTimeMillis() < followUpWindowUntilMs.get()) {
+                            sessionInFollowUp = true
+                            followUpWindowUntilMs.set(System.currentTimeMillis() + 10_000L)
+                        }
+                        val inFollowUp = sessionInFollowUp
+                        if (inFollowUp || DuyAiBrainEngine.isDirectTvVoiceIntent(part, wakeName)) {
                             onStatus("👂 Nghe thấy: \"$part\"")
+                            VoiceAntiNoiseBridge.publishOverlayListening(appCtx, part, isFollowUp = inFollowUp)
                         }
                         val commitDelay = computePartialEarlyCommitDelayMs(part, wakeName, inFollowUp)
                         if (commitDelay > 0L) {
@@ -399,6 +424,9 @@ object SilentWakeEarEngine {
                         if (latestPartial.isNotBlank()) {
                             finishAndProcessTranscript(latestPartial)
                         } else {
+                            if (System.currentTimeMillis() >= followUpWindowUntilMs.get()) {
+                                VoiceAntiNoiseBridge.dismissLiveOverlay()
+                            }
                             recognizerOrTtsBusy.set(false)
                             publishIdleStandbyBanner()
                         }
@@ -417,10 +445,12 @@ object SilentWakeEarEngine {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200L)
                 }
                 try {
                     recognizer.startListening(intent)

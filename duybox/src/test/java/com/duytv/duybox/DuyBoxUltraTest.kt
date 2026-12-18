@@ -421,10 +421,10 @@ class DuyBoxUltraTest {
         assertTrue(!DuyAiBrainEngine.containsWakeWord("hôm nay năm giờ chiều", "Lâm"))
         assertEquals("mở VTV3", DuyAiBrainEngine.stripWakeWord("Âm ơi mở VTV3", "Lâm"))
 
-        // 2. Chốt sớm Partial (<1 giây) thay vì treo 14 giây chờ im lặng
-        assertEquals(920L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Lâm ơi", "Lâm", inFollowUpWindow = false))
-        assertEquals(780L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Lâm ơi mở VTV3", "Lâm", inFollowUpWindow = false))
-        assertEquals(800L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("mở SCTV14", "Lâm", inFollowUpWindow = true))
+        // 2. Chốt sớm Partial chuẩn DuyTV (<0.4s cho câu lệnh hoàn chỉnh, 650ms cho lời gọi đánh thức) thay vì treo chờ im lặng
+        assertEquals(650L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Lâm ơi", "Lâm", inFollowUpWindow = false))
+        assertEquals(380L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Lâm ơi mở VTV3", "Lâm", inFollowUpWindow = false))
+        assertEquals(380L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("mở SCTV14", "Lâm", inFollowUpWindow = true))
         assertEquals(-1L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("trời mưa to quá", "Lâm", inFollowUpWindow = false))
 
         // 3. Phân loại mở DuyTV / mở YouTube TV / tìm video YouTube thực tế bằng giọng nói
@@ -605,5 +605,77 @@ class DuyBoxUltraTest {
         assertEquals(0.5f, parsedHub.continueWatching[0].progressFraction, 0.01f)
         assertEquals(1, parsedHub.liveMatches.size)
         assertEquals("Việt Nam", parsedHub.liveMatches[0].homeTeam)
+
+        // 7. v4.1.1: Chuẩn hóa giọng nói tự nhiên chuẩn DuyTV ("Em hãy mở đài Vĩnh Long cho anh", "Em hãy mở phim lẻ cho anh"),
+        // chặn 100% tiếng nói chuyện phòng khách & định tuyến TTS ra loa thật khi scrcpy chiếm remote_submix!
+        assertEquals(
+            "mở đài vĩnh long",
+            DuyAiBrainEngine.normalizePoliteTvCommand("Em hãy mở đài Vĩnh Long cho anh", "Lâm")
+        )
+        assertEquals(
+            "mở đài vĩnh long",
+            DuyAiBrainEngine.normalizePoliteTvCommand("ở đài Vĩnh Long cho anh", "Lâm")
+        )
+        assertEquals(
+            "mở phim lẻ",
+            DuyAiBrainEngine.normalizePoliteTvCommand("Em hãy mở phim lẻ cho anh nhé", "Lâm")
+        )
+        assertEquals(
+            "tăng âm lượng lên 50",
+            DuyAiBrainEngine.normalizePoliteTvCommand("Lâm ơi em hãy tăng âm lượng lên 50 giúp anh", "Lâm")
+        )
+
+        // Nhận diện khẩu lệnh TV trực tiếp không cần lặp lại "Lâm ơi" (<0.4s)
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Em hãy mở đài Vĩnh Long cho anh", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Em hãy mở phim lẻ cho anh", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Mở VTV3", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Tăng âm lượng lên 50", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Tắt tivi", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Em ơi", "Lâm"))
+        assertEquals(380L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Em hãy mở đài Vĩnh Long cho anh", "Lâm", inFollowUpWindow = false))
+        assertEquals(380L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Em hãy mở phim lẻ cho anh", "Lâm", inFollowUpWindow = false))
+
+        // Chặn 100% hội thoại đời thường trong phòng (từ logcat thực tế Z Flip5) -> 0 kích hoạt nhầm!
+        assertTrue(!DuyAiBrainEngine.isDirectTvVoiceIntent("ở đứa nào ăn cái này không dẹp vậy", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.isDirectTvVoiceIntent("mở cửa phòng khách ra cho thoáng", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.isDirectTvVoiceIntent("tắt đèn bàn ăn đi con", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.isDirectTvVoiceIntent("Em", "Lâm"))
+        assertEquals(-1L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("ở đứa nào ăn cái này không dẹp vậy", "Lâm", inFollowUpWindow = false))
+
+        // Định tuyến classifyIntent chuẩn xác
+        val vlIntent = DuyAiBrainEngine.classifyIntent("Em hãy mở đài Vĩnh Long cho anh", emptyList(), "Lâm")
+        assertTrue(vlIntent is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv && vlIntent.command == "mở đài vĩnh long")
+        val emOiGreet = DuyAiBrainEngine.classifyIntent("Em ơi", emptyList(), "Lâm")
+        assertTrue(emOiGreet is DuyAiBrainEngine.AiDispatchResult.WakeGreeting && emOiGreet.wakeName == "Lâm")
+        assertEquals(
+            "Dạ, đang mở đài vĩnh long trên SHIELD TV ạ.",
+            VoiceAntiNoiseBridge.buildNaturalSpokenConfirmation("mở đài vĩnh long", "SHIELD TV", ok = true)
+        )
+
+        // Vượt rào scrcpy (TYPE_REMOTE_SUBMIX) phát ra loa thật khi máy ở chế độ Chuông bình thường, tôn trọng chế độ Im lặng/Rung
+        assertTrue(
+            VoiceAntiNoiseBridge.shouldBypassRemoteSubmixForTts(
+                outputDeviceTypes = listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_REMOTE_SUBMIX),
+                ringerMode = android.media.AudioManager.RINGER_MODE_NORMAL,
+                musicVolume = 7,
+                alarmVolume = 11
+            )
+        )
+        assertTrue(
+            !VoiceAntiNoiseBridge.shouldBypassRemoteSubmixForTts(
+                outputDeviceTypes = listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_REMOTE_SUBMIX),
+                ringerMode = android.media.AudioManager.RINGER_MODE_SILENT,
+                musicVolume = 7,
+                alarmVolume = 11
+            )
+        )
+        assertTrue(
+            !VoiceAntiNoiseBridge.shouldBypassRemoteSubmixForTts(
+                outputDeviceTypes = listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
+                ringerMode = android.media.AudioManager.RINGER_MODE_NORMAL,
+                musicVolume = 10,
+                alarmVolume = 11
+            )
+        )
     }
 }

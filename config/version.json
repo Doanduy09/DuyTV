@@ -1,7 +1,7 @@
 {
-  "versionCode": 151,
-  "versionName": "2.16.9",
+  "versionCode": 152,
+  "versionName": "2.16.10",
   "sha256": "8B4B7E5EC29B8248195E603779B856F7ED1AFB83A87AE2E5225D757FE0D47F9C",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.9-build-151/DuyTV-Full-Latest.apk",
-  "releaseNotes": "Bản cập nhật mới nhất"
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.10-build-152/DuyTV-Full-Latest.apk",
+  "releaseNotes": "Đồng bộ Trợ lý Giọng nói DuyBox v4.1.1 đạt chuẩn tức thì <0.4s của DuyTV + Popup Sóng Âm Live + Vượt rào scrcpy remote_submix phát thẳng loa Z Flip5"
 }

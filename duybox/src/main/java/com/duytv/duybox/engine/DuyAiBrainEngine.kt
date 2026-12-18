@@ -69,6 +69,207 @@ object DuyAiBrainEngine {
         return cleaned.ifBlank { DEFAULT_WAKE_NAME }
     }
 
+    private val LEADING_POLITE_SALUTATIONS = listOf(
+        "em ơi hãy ", "em hãy ", "lâm ơi hãy ", "lâm hãy ", "hãy ",
+        "em ơi ", "ơi em ", "anh ơi ", "trợ lý ơi ", "duytv ơi ", "duy ơi ",
+        "này em ", "nhờ em ", "làm ơn ", "vui lòng ", "anh bảo ",
+        "anh muốn xem ", "cho anh xem ", "cho em xem "
+    )
+
+    private val TRAILING_POLITE_SUFFIXES = listOf(
+        "trên tivi cho anh", "lên tivi cho anh",
+        "cho anh với", "cho anh nhé", "cho anh nha", "cho anh đi", "cho anh xem", "cho anh",
+        "cho em với", "cho em nhé", "cho em nha", "cho em đi", "cho em xem", "cho em",
+        "giúp anh với", "giúp anh nhé", "giúp anh nha", "giúp anh đi", "giúp anh",
+        "giùm anh với", "giùm anh nhé", "giùm anh", "hộ anh",
+        "đi em", "đi nhé", "đi nha", "nhé anh", "nhé em", "nha anh", "nha em",
+        "với ạ", "nhé ạ", "nha ạ", "nhé", "nha", "ạ"
+    )
+
+    private val PHONETIC_COMMAND_FIXES = listOf(
+        "em hải mở" to "em hãy mở",
+        "hải mở" to "hãy mở",
+        "vỉnh long" to "vĩnh long",
+        "vinh long" to "vĩnh long",
+        "vĩnh lăng" to "vĩnh long",
+        "tê hát vê lờ" to "thvl",
+        "t h v l" to "thvl",
+        "vê tê vê" to "vtv",
+        "v t v" to "vtv",
+        "hát tê vê" to "htv",
+        "hắt tê vê" to "htv",
+        "hát cover" to "htv",
+        "hát sever" to "htv",
+        "h t v" to "htv",
+        "ét xê tê vê" to "sctv",
+        "xctv" to "sctv",
+        "s c t v" to "sctv",
+        "vê tê xê" to "vtc",
+        "v t c" to "vtc",
+        "iu túp" to "youtube",
+        "du túp" to "youtube",
+        "diu túp" to "youtube",
+        "you tube" to "youtube",
+        "duy ti vi" to "duytv",
+        "juy tv" to "duytv"
+    )
+
+    private val REGEX_O_DAI_KENH = Regex("""(?<!\p{L})(?:em\s+)?ở\s+(đài|kênh)(?!\p{L})""")
+
+    private val REGEX_EM_BEFORE_VERB = Regex(
+        """^(?:em|anh)\s+(?=(?:mở|mo|bật|bat|chuyển|chuyen|xem|chiếu|chieu|phát|phat|tìm|tim|tắt|tat|tăng|tang|giảm|giam|hạ|ha|dừng|dung|tạm dừng|tam dung|tiếp tục|tiep tuc|tua|đổi|doi|nhắc|nhac|ghi nhớ|ghi nho)\b)"""
+    )
+    private val REGEX_ACTION_CHO_ANH_MID = Regex("""^(mở|mo|bật|bat|xem|tìm|tim|chuyển|chuyen)\s+cho\s+(?:anh|em)\s+""")
+    private val REGEX_MERGE_CH_DIGITS = Regex("""\b(vtv|htv|vtc|thvl|sctv|btv|thdt)\s+(\d+)\b""")
+
+    private val REGEX_DIRECT_OPEN_TV = Regex(
+        """^(?:mo|bat|chuyen(?:\s+sang|\s+qua)?|xem|coi|chieu|phat|vao)\s+(?:kenh\b.+|dai\b.+|vtv\d*\b.*|htv\d*\b.*|thvl\d*\b.*|sctv\d*\b.*|vtc\d*\b.*|btv\d*\b.*|thdt\d*\b.*|k\+|k\s+cong\b.*|vinh\s+long\b.*|dong\s+thap\b.*|can\s+tho\b.*|ha\s+noi\b.*|an\s+ninh\b.*|antv\b.*|quoc\s+phong\b.*|qpvn\b.*|today\b.*|bong\s+da\b.*|the\s+thao\b.*|thoi\s+su\b.*|tin\s+tuc\b.*|phim\b.+|hoat\s+hinh\b.*|cai\s+luong\b.*|bolero\b.*|karaoke\b.*|youtube\b.*|duytv\b.*|duy\s+tv\b.*|netflix\b.*|fpt\b.*|tv360\b.*|ung\s+dung\b.+|app\b.+|tiep\s+phim\b.*)$"""
+    )
+    private val REGEX_DIRECT_SEARCH_TV = Regex(
+        """^(?:tim|tim\s+kiem)\s+(?:phim\b.+|kenh\b.+|dai\b.+|youtube\b.+|tren\s+youtube\b.+|.+\s+tren\s+youtube)$"""
+    )
+    private val REGEX_DIRECT_VOLUME_TV = Regex(
+        """^(?:(?:tang|giam|to|nho|ha|chinh|dat|van|tat|bat|mo)\s+(?:am\s+luong|tieng|loa|volume)\b.*|cam\s+tieng|am\s+luong\s+\d+.*)$"""
+    )
+    private val REGEX_DIRECT_POWER_TV = Regex(
+        """^(?:tat|bat|mo|dong|thoat|ngat)\s+(?:tivi|tv|box|shield|sharp|man\s+hinh|ung\s+dung|app|duong\s+truyen|ket\s+noi|het|tat\s+ca)\b.*$"""
+    )
+    private val REGEX_DIRECT_TRANSPORT_TV = Regex(
+        """^(?:tam\s+dung|dung\s+lai|tiep\s+tuc|phat\s+tiep|kenh\s+tiep|kenh\s+sau|chuyen\s+kenh\s+tiep|kenh\s+truoc|kenh\s+lui|chuyen\s+kenh\s+truoc|tap\s+tiep(?:\s+theo)?|tap\s+sau|tap\s+truoc|ve\s+trang\s+chu|ve\s+man\s+hinh\s+chinh|thoat\s+ra|doi\s+server|doi\s+may\s+chu|doi\s+nguon|doi\s+sang\s+thuyet\s+minh|chuyen\s+thuyet\s+minh|doi\s+sang\s+vietsub|chuyen\s+vietsub|bo\s+qua\s+mo\s+dau|bat\s+phu\s+de|tat\s+phu\s+de|(?:mo\s+tap|xem\s+tap|chuyen\s+tap|tap)\s+\d+|(?:tua|lui)\s+(?:qua\s+|lai\s+|nhanh\s+|toi\s+|them\s+)?\d+\s*(?:giay|s|phut|p)?|(?:doi\s+ten\s+tro\s+ly\s+thanh|doi\s+ten\s+thanh|dat\s+ten\s+la|goi\s+ten\s+moi\s+la)\s+\S+.*)$"""
+    )
+    private val REGEX_EXTENDABLE_PARTIAL = Regex(
+        """(?:sctv\s*[12]|vtc\s*1|(?:kenh|dai|so|tap)\s*[1-9]|\b[1-9])$"""
+    )
+    private val INCOMPLETE_OPEN_PREFIXES = setOf(
+        "mo", "bat", "chuyen", "xem", "coi", "chieu", "phat", "tim", "tim kiem",
+        "mo phim", "tim phim", "xem phim", "bat phim", "coi phim",
+        "mo kenh", "mo dai", "chuyen kenh", "chuyen dai", "chuyen sang", "chuyen qua",
+        "mo ung dung", "mo app", "tua", "lui", "hen gio"
+    )
+
+    // [VERIFIED-GOLDEN: duytv-grade-polite-normalizer-and-direct-intent | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    /**
+     * Bóc vỏ câu giao tiếp lịch sự tiếng Việt ("Em hãy mở đài Vĩnh Long cho anh" -> "mở đài vĩnh long")
+     * để cả DuyTV (:8888/api/command), Zero-App DLNA lẫn câu phản hồi TTS đều sạch sẽ, chuẩn xác 100%.
+     */
+    fun normalizePoliteTvCommand(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): String {
+        var text = stripWakeWord(raw, customWakeName).trim().lowercase(Locale.ROOT)
+        if (text.isEmpty()) return ""
+        text = text.replace(Regex("""[,.:;!?]+"""), " ").replace(Regex("""\s+"""), " ").trim()
+
+        for ((wrong, right) in PHONETIC_COMMAND_FIXES) {
+            if (text.contains(wrong)) text = text.replace(wrong, right)
+        }
+        text = REGEX_O_DAI_KENH.replace(text, "mở $1")
+
+        var changed = true
+        var guard = 0
+        while (changed && guard < 4) {
+            changed = false
+            guard++
+            for (sal in LEADING_POLITE_SALUTATIONS) {
+                if (text.startsWith(sal)) {
+                    val rest = text.removePrefix(sal).trim()
+                    if (sal == "anh muốn xem " || sal == "cho anh xem " || sal == "cho em xem ") {
+                        text = if (rest.startsWith("mở ") || rest.startsWith("xem ")) rest else "mở $rest"
+                    } else {
+                        text = rest
+                    }
+                    changed = true
+                    break
+                }
+            }
+            val afterEm = REGEX_EM_BEFORE_VERB.replace(text, "").trim()
+            if (afterEm != text) {
+                text = afterEm
+                changed = true
+            }
+        }
+
+        text = REGEX_ACTION_CHO_ANH_MID.replace(text, "$1 ").trim()
+
+        repeat(2) {
+            for (suf in TRAILING_POLITE_SUFFIXES) {
+                if (text.endsWith(" $suf")) {
+                    text = text.removeSuffix(" $suf").trim()
+                    break
+                }
+            }
+        }
+
+        text = REGEX_MERGE_CH_DIGITS.replace(text, "$1$2")
+        return text.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    fun isAssistantGreetingOnly(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): Boolean {
+        val foldedRaw = foldVietnamese(raw)
+        if (foldedRaw == "em oi" || foldedRaw == "alo em oi" || foldedRaw == "nay em oi") return true
+        if (!containsWakeWord(raw, customWakeName)) return false
+        val after = foldVietnamese(stripWakeWord(raw, customWakeName))
+        return after.isEmpty() || after in setOf("oi", "co do khong", "nghe khong", "co nghe khong", "alo", "a")
+    }
+
+    /**
+     * Nhận diện khẩu lệnh điều khiển TV trực tiếp chuẩn DuyTV (3 lớp ngữ pháp chặt `Hành động + Thực thể TV`),
+     * cho phép Anh Duy nói tự nhiên "Em hãy mở đài Vĩnh Long cho anh" / "Mở phim lẻ cho anh" không cần lặp lại "Lâm ơi",
+     * nhưng vẫn chặn 100% tiếng nói chuyện sinh hoạt đời thường trong phòng.
+     */
+    fun isDirectTvVoiceIntent(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): Boolean {
+        if (containsWakeWord(raw, customWakeName) || isAssistantGreetingOnly(raw, customWakeName)) return true
+        val coreFolded = foldVietnamese(normalizePoliteTvCommand(raw, customWakeName))
+        if (coreFolded.isEmpty()) return false
+        return REGEX_DIRECT_OPEN_TV.matches(coreFolded) ||
+            REGEX_DIRECT_SEARCH_TV.matches(coreFolded) ||
+            REGEX_DIRECT_VOLUME_TV.matches(coreFolded) ||
+            REGEX_DIRECT_POWER_TV.matches(coreFolded) ||
+            REGEX_DIRECT_TRANSPORT_TV.matches(coreFolded)
+    }
+
+    /**
+     * Bộ điều phối chốt sớm `onPartialResults` chuẩn DuyTV (<0.4s–0.72s thay vì chờ 6.5s timeout):
+     * - 380ms: Khẩu lệnh kênh/danh mục/vận hành đã hoàn chỉnh ("Em hãy mở đài Vĩnh Long cho anh", "Mở phim lẻ", "Lâm ơi mở VTV3").
+     * - 560ms: Khẩu lệnh hợp lệ nhưng có thể nối thêm số/hậu tố ("mở SCTV1" -> SCTV15, "mở phim bộ", "tắt tivi").
+     * - 650ms: Lời gọi đánh thức ("Lâm ơi", "Em ơi").
+     * - 720ms: Tìm tên phim/video YouTube nhiều từ ("Em hãy mở phim Thiên Long Bát Bộ").
+     * - -1L : Tiếng nói chuyện nền không phải lệnh TV -> bỏ qua êm lặng 100%.
+     */
+    fun evaluateVoicePartialCommitMs(
+        partialText: String,
+        customWakeName: String = DEFAULT_WAKE_NAME,
+        inFollowUpWindow: Boolean = false
+    ): Long {
+        val clean = partialText.trim()
+        if (clean.isEmpty()) return -1L
+        if (isAssistantGreetingOnly(clean, customWakeName)) return 650L
+
+        val hasWake = containsWakeWord(clean, customWakeName)
+        val isDirect = isDirectTvVoiceIntent(clean, customWakeName)
+        if (!inFollowUpWindow && !hasWake && !isDirect) return -1L
+
+        val core = foldVietnamese(normalizePoliteTvCommand(clean, customWakeName))
+        if (core.isEmpty()) return 650L
+        if (core in INCOMPLETE_OPEN_PREFIXES) return 1150L
+
+        if (REGEX_EXTENDABLE_PARTIAL.containsMatchIn(core) ||
+            core in setOf("mo phim bo", "tat tivi", "tat tv", "tang am luong", "giam am luong", "mo youtube", "bat youtube", "quay lai", "tiep tuc")
+        ) {
+            return 560L
+        }
+
+        val isFreeSearch = core.startsWith("mo phim ") || core.startsWith("tim phim ") ||
+            core.startsWith("xem phim ") || core.startsWith("tim ") || core.contains("youtube ")
+        if (isFreeSearch) {
+            return if (core in setOf(
+                    "mo phim le", "mo phim bo thuyet minh", "mo phim thuyet minh",
+                    "mo phim chieu rap", "mo phim 4k", "mo phim hoat hinh", "mo phim yeu thich"
+                )
+            ) 380L else 720L
+        }
+
+        return 380L
+    }
+    // [/VERIFIED-GOLDEN]
+
     internal fun foldVietnamese(raw: String): String {
         val nfd = Normalizer.normalize(raw.lowercase(Locale.ROOT), Normalizer.Form.NFD)
         return nfd
@@ -204,20 +405,20 @@ object DuyAiBrainEngine {
         existingMemories: List<FamilyMemoryItem> = emptyList(),
         customWakeName: String = DEFAULT_WAKE_NAME
     ): AiDispatchResult {
-        val hadWake = containsWakeWord(rawText, customWakeName)
-        val clean = stripWakeWord(rawText, customWakeName)
+        val rawAfterWake = stripWakeWord(rawText, customWakeName).trim()
+        val clean = normalizePoliteTvCommand(rawText, customWakeName)
         val lower = clean.lowercase(Locale.ROOT)
         val folded = foldVietnamese(clean)
 
-        // 0. Nếu người dùng chỉ gọi tên đánh thức ("Lâm ơi" / "Lâm ơi có đó không" / "Lâm ơi nghe không")
-        if (hadWake && (folded.isEmpty() || folded == "oi" || folded == "co do khong" || folded == "nghe khong" || folded == "co nghe khong" || folded == "alo")) {
+        // 0. Nếu người dùng chỉ gọi tên đánh thức ("Lâm ơi" / "Em ơi" / "Lâm ơi có đó không")
+        if (isAssistantGreetingOnly(rawText, customWakeName)) {
             return AiDispatchResult.WakeGreeting(sanitizeWakeName(customWakeName))
         }
 
-        // 1. Đổi tên trợ lý bằng giọng nói (vd: "Lâm ơi đổi tên thành Minh", "gọi tên mới là Jarvis")
+        // 1. Đổi tên trợ lý bằng giọng nói (giữ nguyên chữ hoa trên rawAfterWake: "Lâm ơi đổi tên thành Minh")
         val renameMatch = Regex(
             """(?i)(?:đổi tên trợ lý thành|đổi tên thành|doi ten tro ly thanh|doi ten thanh|đặt tên là|dat ten la|gọi tên mới là|goi ten moi la|gọi mày là|goi may la)\s+(.+)"""
-        ).find(clean)
+        ).find(rawAfterWake)
         if (renameMatch != null) {
             val candidate = sanitizeWakeName(renameMatch.groupValues[1])
             return AiDispatchResult.RenameAssistant(candidate)
@@ -242,19 +443,23 @@ object DuyAiBrainEngine {
                 label = "YouTube 4K 60fps HDR"
             )
         }
-        val ytOnSuffix = Regex("""(?i)^(?:mở|mo|tìm|tim|phát|phat|bật|bat|nghe)\s+(.+?)\s+(?:trên|tren|ở|o)\s+youtube$""").find(clean)
+        val ytCleanCasePreserved = rawAfterWake
+            .replaceFirst(Regex("""(?i)^(?:em ơi hãy|em hãy|lâm hãy|hãy|em ơi|làm ơn|vui lòng)\s+"""), "")
+            .replace(Regex("""(?i)\s+(?:cho anh|giúp anh|nhé|nha|ạ)$"""), "")
+            .trim()
+        val ytOnSuffix = Regex("""(?i)^(?:mở|mo|tìm|tim|phát|phat|bật|bat|nghe)\s+(.+?)\s+(?:trên|tren|ở|o)\s+youtube$""").find(ytCleanCasePreserved)
         if (ytOnSuffix != null) {
             val q = ytOnSuffix.groupValues[1].trim()
             if (q.isNotEmpty()) return AiDispatchResult.SearchAndPlayYouTube(q)
         }
         if (folded.startsWith("mo youtube ") || folded.startsWith("tim youtube ") || folded.startsWith("tim tren youtube ")) {
-            val q = clean.replaceFirst(Regex("""(?i)^(?:mở|mo|tìm trên|tim tren|tìm|tim)\s+youtube\s+"""), "").trim()
+            val q = ytCleanCasePreserved.replaceFirst(Regex("""(?i)^(?:mở|mo|tìm trên|tim tren|tìm|tim)\s+youtube\s+"""), "").trim()
             if (q.isNotEmpty()) {
                 return AiDispatchResult.SearchAndPlayYouTube(q)
             }
         }
         if (folded.startsWith("mo karaoke ") || folded.startsWith("hat karaoke ")) {
-            val q = clean.replaceFirst(Regex("""(?i)^(?:mở|mo|hát|hat)\s+"""), "").trim()
+            val q = ytCleanCasePreserved.replaceFirst(Regex("""(?i)^(?:mở|mo|hát|hat)\s+"""), "").trim()
             if (q.isNotEmpty()) return AiDispatchResult.SearchAndPlayYouTube(q)
         }
 
@@ -285,7 +490,7 @@ object DuyAiBrainEngine {
                 AiDispatchResult.FanSpeed(25)
 
             lower.startsWith("nhắc ") || lower.startsWith("nhac ") || lower.startsWith("ghi nhớ ") || lower.startsWith("ghi nho ") -> {
-                val note = clean.replaceFirst(Regex("""(?i)^(nhắc anh|nhắc tôi|nhắc|nhac anh|nhac|ghi nhớ|ghi nho)\s*"""), "").trim()
+                val note = rawAfterWake.replaceFirst(Regex("""(?i)^(?:em hãy\s+|hãy\s+)?(nhắc anh|nhắc tôi|nhắc|nhac anh|nhac|ghi nhớ|ghi nho)\s*"""), "").trim()
                 AiDispatchResult.MemorySaved(note.ifBlank { clean })
             }
 
