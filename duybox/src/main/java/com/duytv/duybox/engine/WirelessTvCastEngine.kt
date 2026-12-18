@@ -143,18 +143,26 @@ object WirelessTvCastEngine {
      * Thăm dò nhanh (<450ms song song) trạng thái kết nối thực tế của các Tivi trong nhà để hiển thị đèn 🟢/⚪ trực tiếp trên thanh chọn TV.
      */
     suspend fun pollKnownTvsQuickStatus(context: Context): List<LinkedTvQuickStatus> = withContext(Dispatchers.IO) {
-        val ips = linkedSetOf("192.168.1.218", "192.168.1.170")
-        ips.addAll(getRememberedIps(context).filter { it != LOCAL_HOST_IP })
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)?.trim().orEmpty()
+        val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context).trim()
+        val ips = linkedSetOf("192.168.1.218")
+        if (configuredSharp.isNotEmpty()) ips.add(configuredSharp) else ips.add("192.168.1.170")
+        ips.addAll(getRememberedIps(context).filter { it != LOCAL_HOST_IP && it != phoneIp })
         val activeIp = getActiveTargetIp(context)
-        if (activeIp != LOCAL_HOST_IP) ips.add(activeIp)
+        if (activeIp != LOCAL_HOST_IP && activeIp != phoneIp) ips.add(activeIp)
+        ips.remove(phoneIp)
 
-        coroutineScope {
+        val rawStatuses = coroutineScope {
             ips.map { ip ->
                 async {
                     val probed = probeSingleHost(ip)
+                    val friendly = friendlyTvName(ip, probed?.name.orEmpty())
+                    if (probed != null && friendly == "Tivi SHARP") {
+                        CecAndTvControlBridge.setSharpTvIp(context, ip)
+                    }
                     LinkedTvQuickStatus(
                         ip = ip,
-                        friendlyName = friendlyTvName(ip, probed?.name.orEmpty()),
+                        friendlyName = friendly,
                         reachable = probed != null,
                         duyTvOnline = probed?.duyTvOnline == true,
                         playing = probed?.isPlaying == true,
@@ -163,6 +171,17 @@ object WirelessTvCastEngine {
                 }
             }.awaitAll()
         }
+
+        // Gộp trùng tên thân thiện (vd: Tivi SHARP đổi IP DHCP từ .170 sang .169 -> giữ bản đang online!)
+        rawStatuses
+            .sortedWith(
+                compareByDescending<LinkedTvQuickStatus> { it.ip == activeIp && it.reachable }
+                    .thenByDescending { it.reachable }
+                    .thenByDescending { it.ip == activeIp }
+            )
+            .distinctBy { status ->
+                if (status.friendlyName.startsWith("Tivi (")) status.ip else status.friendlyName
+            }
     }
 
     fun getActiveTargetDlnaUrl(context: Context): String? =
@@ -307,7 +326,7 @@ object WirelessTvCastEngine {
         }
 
         if (anySuccess) {
-            true to "⏻ Đã TẮT $friendly ($cleanIp)!"
+            true to "🔴 Đã TẮT $friendly ($cleanIp)!"
         } else {
             false to "⚠️ Không nhận phản hồi nguồn từ $friendly ($cleanIp) — thiết bị có thể đã tắt sẵn."
         }
@@ -329,7 +348,7 @@ object WirelessTvCastEngine {
         if (shouldPowerOff && ip != LOCAL_HOST_IP) {
             val (ok, _) = powerOffTargetTvOrBox(context, ip, name)
             return@withContext ok to if (ok) {
-                "🔌⏻ Đã ngắt đường truyền & TẮT $name ($ip)!"
+                "🔌 Đã ngắt đường truyền & TẮT $name ($ip)!"
             } else {
                 "🔌 Đã ngắt đường truyền khỏi $name ($ip đã nghỉ sẵn)"
             }
@@ -610,9 +629,10 @@ object WirelessTvCastEngine {
      * Kết hợp mDNS `_googlecast._tcp.` + kiểm tra song song các IP đã lưu & dải LAN hiện tại.
      */
     suspend fun discoverWirelessTvs(context: Context): List<WirelessTvDevice> = withContext(Dispatchers.IO) {
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)?.trim().orEmpty()
         val discoveredIps = ConcurrentHashMap.newKeySet<String>()
         discoveredIps.add(LOCAL_HOST_IP)
-        discoveredIps.addAll(getRememberedIps(context))
+        discoveredIps.addAll(getRememberedIps(context).filter { it != phoneIp })
 
         // 1. Chạy song song mDNS Google Cast + SSDP UPnP/DLNA (tìm cả TV Samsung/LG/Sony chưa cài app!)
         val dlnaByIp = ConcurrentHashMap<String, ZeroAppTvCasterEngine.DlnaRendererDevice>()

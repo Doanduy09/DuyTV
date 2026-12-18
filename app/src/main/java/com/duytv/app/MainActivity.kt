@@ -300,7 +300,38 @@ class MainActivity : ComponentActivity() {
          * - Giải phóng ngay trình phát video/âm thanh đang chạy (cả DuyTV và YouTube TV ngoài) để 0 rò tiếng.
          * - Gọi GLOBAL_ACTION_LOCK_SCREEN (Android 9+) đưa TV/Box về mWakefulness=Asleep & kích hoạt HDMI-CEC Standby.
          */
+        internal fun ensureAccessibilitySelfHealed(context: android.content.Context?) {
+            val appCtx = context?.applicationContext ?: activeInstance?.get()?.applicationContext ?: return
+            if (com.duytv.app.service.DuyVoiceAccessibilityService.isServiceConnected()) return
+            try {
+                val cr = appCtx.contentResolver
+                val svcName = "${appCtx.packageName}/com.duytv.app.service.DuyVoiceAccessibilityService"
+                val cur = android.provider.Settings.Secure.getString(
+                    cr,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ).orEmpty()
+                val merged = if (cur.isBlank()) {
+                    svcName
+                } else if (!cur.contains(svcName)) {
+                    "$cur:$svcName"
+                } else {
+                    cur
+                }
+                android.provider.Settings.Secure.putString(
+                    cr,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    merged
+                )
+                android.provider.Settings.Secure.putInt(
+                    cr,
+                    android.provider.Settings.Secure.ACCESSIBILITY_ENABLED,
+                    1
+                )
+            } catch (_: Exception) {}
+        }
+
         fun putTvOrBoxToSleepNow(context: android.content.Context?): Boolean {
+            ensureAccessibilitySelfHealed(context)
             isVideoActivelyPlaying = false
             val act = activeInstance?.get()
             if (act != null && !act.isFinishing && !act.isDestroyed) {
@@ -723,6 +754,7 @@ class MainActivity : ComponentActivity() {
             com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(applicationContext, true)
             applyTvBoxLandscapeIfAppropriate()
         }
+        ensureAccessibilitySelfHealed(applicationContext)
         handleLauncherIntent(intent)
         if (intent.getBooleanExtra("use_pending_command", false)) {
             intent.removeExtra("use_pending_command")
@@ -916,6 +948,7 @@ class MainActivity : ComponentActivity() {
             com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(applicationContext, true)
             applyTvBoxLandscapeIfAppropriate()
         }
+        ensureAccessibilitySelfHealed(applicationContext)
         handleLauncherIntent(intent)
         if (!com.duytv.app.util.HardwareOptimizer.isPhysicalTvHardware(applicationContext)) {
             com.duytv.app.util.SuperTvBoxEngine.registerHotPlugListener(applicationContext)
