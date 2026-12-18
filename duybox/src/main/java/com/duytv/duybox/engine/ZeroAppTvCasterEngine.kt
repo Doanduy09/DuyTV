@@ -88,7 +88,7 @@ object ZeroAppTvCasterEngine {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val connGate = Semaphore(6)
+    private val connGate = Semaphore(24)
     private val localMediaMap = ConcurrentHashMap<String, LocalMediaEntry>()
 
     @Volatile private var serverJob: Job? = null
@@ -758,6 +758,7 @@ object ZeroAppTvCasterEngine {
         val reqBuilder = Request.Builder()
             .url(upstreamUrl)
             .header("User-Agent", ua)
+            .header("Accept-Encoding", "identity")
         if (ref.isNotBlank()) reqBuilder.header("Referer", ref)
         if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
         if (headOnly) reqBuilder.head() else reqBuilder.get()

@@ -222,7 +222,7 @@ object GoogleCastV2Client {
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, launchReq)
 
                 var transportId: String? = null
-                for (step in 0 until 14) {
+                for (step in 0 until 20) {
                     val env = readNextEnvelope(dis, out) ?: break
                     if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
                         transportId = extractTransportIdForApp(env.payloadUtf8, APP_DEFAULT_MEDIA_RECEIVER)
@@ -281,7 +281,7 @@ object GoogleCastV2Client {
                 val dis = DataInputStream(sock.inputStream)
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":10}""")
-                for (step in 0 until 14) {
+                for (step in 0 until 20) {
                     val env = readNextEnvelope(dis, out) ?: break
                     if (env.namespace == NS_RECEIVER && extractTransportIdForApp(env.payloadUtf8, APP_YOUTUBE) != null) {
                         return@withContext true
@@ -313,7 +313,7 @@ object GoogleCastV2Client {
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":11}""")
 
                 var ytTid: String? = null
-                for (step in 0 until 14) {
+                for (step in 0 until 20) {
                     val env = readNextEnvelope(dis, out) ?: break
                     if (env.namespace == NS_RECEIVER) {
                         ytTid = extractTransportIdForApp(env.payloadUtf8, APP_YOUTUBE)
@@ -322,16 +322,23 @@ object GoogleCastV2Client {
                 }
                 val tid = ytTid ?: return@use null
                 writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
-                writeCast(out, tid, NS_YOUTUBE_MDX, """{"type":"getMdxSessionStatus"}""")
 
+                // Cobalt YouTube TV khi cold-start từ Standby cần 2–8s để khởi tạo listener MDX:
+                // Poll getMdxSessionStatus mỗi 1.2s (tối đa 9 lần ~10.8s) đến khi nhận được screenId!
+                sock.soTimeout = 1200
                 var resolvedScreen: String? = null
-                for (step in 0 until 10) {
-                    val env = readNextEnvelope(dis, out) ?: break
-                    if (env.namespace == NS_YOUTUBE_MDX && env.payloadUtf8.contains("mdxSessionStatus")) {
-                        val j = JSONObject(env.payloadUtf8)
-                        resolvedScreen = j.optJSONObject("data")?.optString("screenId")?.takeIf { it.isNotBlank() }
-                        if (resolvedScreen != null) break
+                for (attempt in 0 until 9) {
+                    writeCast(out, tid, NS_YOUTUBE_MDX, """{"type":"getMdxSessionStatus"}""")
+                    val deadline = System.currentTimeMillis() + 1200L
+                    while (System.currentTimeMillis() < deadline) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_YOUTUBE_MDX && env.payloadUtf8.contains("mdxSessionStatus")) {
+                            val j = JSONObject(env.payloadUtf8)
+                            resolvedScreen = j.optJSONObject("data")?.optString("screenId")?.takeIf { it.isNotBlank() }
+                            if (resolvedScreen != null) break
+                        }
                     }
+                    if (resolvedScreen != null) break
                 }
                 resolvedScreen
             }

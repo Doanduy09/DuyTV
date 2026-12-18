@@ -234,7 +234,7 @@ jobs:
 
       - name: Đồng bộ SHA-256 thực tế của APK CI vào config/version.json & config/launcher_version.json (Sau khi Release đã sẵn sàng)
         run: |
-          node -e "
+          node <<'EOF'
             const fs = require('fs');
             const p = './config/version.json';
             const v = JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -258,7 +258,7 @@ jobs:
               lv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/v' + v.versionName + '-build-' + v.versionCode + '/DuyLauncher-Latest.apk';
               fs.writeFileSync(lp, JSON.stringify(lv, null, 2) + '\n', 'utf8');
             }
-          "
+          EOF
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add config/version.json config/launcher_version.json
