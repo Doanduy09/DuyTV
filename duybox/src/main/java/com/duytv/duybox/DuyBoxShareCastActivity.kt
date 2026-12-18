@@ -30,11 +30,21 @@ class DuyBoxShareCastActivity : Activity() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(Intent.EXTRA_STREAM)
         }
+        val preRegisteredEntry = if (streamUri != null) {
+            com.duytv.duybox.engine.ZeroAppTvCasterEngine.registerLocalMediaUri(
+                context = this,
+                uri = streamUri,
+                title = sharedSubject?.trim()?.takeIf { it.isNotBlank() } ?: "Ảnh/Video từ Điện Thoại",
+                explicitMimeHint = intent.type,
+                snapshotBeforeActivityFinish = true
+            )
+        } else null
         WirelessTvCastEngine.beamSharedContentInBackground(
             context = applicationContext,
             sharedText = sharedText,
             sharedSubject = sharedSubject,
-            mediaUri = streamUri
+            mediaUri = streamUri,
+            preRegisteredMedia = preRegisteredEntry
         )
     }
 }

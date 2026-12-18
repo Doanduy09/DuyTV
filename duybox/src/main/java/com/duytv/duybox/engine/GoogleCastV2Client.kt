@@ -210,6 +210,8 @@ object GoogleCastV2Client {
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1" || mediaUrl.isBlank()) return@withContext false
         return@withContext try {
             openCastSocket(cleanIp, port).use { sock ->
+                // Tivi SHARP / Google TV thức dậy từ Standby cần tới 9–11s để bật panel & nạp Default Media Receiver
+                sock.soTimeout = 12_000
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
 
@@ -239,28 +241,34 @@ object GoogleCastV2Client {
                     .put("streamType", streamType)
                     .put("contentType", ctype)
                     .put("metadata", JSONObject().put("metadataType", 0).put("title", title))
-                val loadReq = JSONObject()
-                    .put("type", "LOAD")
-                    .put("requestId", 2)
-                    .put("autoplay", true)
-                    .put("currentTime", startPositionSec)
-                    .put("media", mediaObj)
-                    .toString()
-                writeCast(out, tid, NS_MEDIA, loadReq)
 
-                sock.soTimeout = 2200
-                for (step in 0 until 5) {
-                    val env = readNextEnvelope(dis, out) ?: break
-                    if (env.namespace == NS_MEDIA) {
-                        if (env.payloadUtf8.contains("LOAD_FAILED") || env.payloadUtf8.contains("INVALID_REQUEST")) {
-                            return@withContext false
-                        }
-                        if (env.payloadUtf8.contains("MEDIA_STATUS")) {
-                            return@withContext true
+                // Cold-start CC1AD845 (player.html) mất ~1.5–4s sau khi có transportId mới đăng ký listener NS_MEDIA:
+                // Poll/retry LOAD mỗi 1.5s (tối đa 6 lần ~9s) đến khi nhận được MEDIA_STATUS xác nhận nạp luồng!
+                sock.soTimeout = 1500
+                for (attempt in 0 until 6) {
+                    val loadReq = JSONObject()
+                        .put("type", "LOAD")
+                        .put("requestId", 2 + attempt)
+                        .put("autoplay", true)
+                        .put("currentTime", startPositionSec)
+                        .put("media", mediaObj)
+                        .toString()
+                    writeCast(out, tid, NS_MEDIA, loadReq)
+
+                    val deadline = System.currentTimeMillis() + 1500L
+                    while (System.currentTimeMillis() < deadline) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_MEDIA) {
+                            if (env.payloadUtf8.contains("LOAD_FAILED") || env.payloadUtf8.contains("INVALID_REQUEST")) {
+                                return@withContext false
+                            }
+                            if (env.payloadUtf8.contains("MEDIA_STATUS") && env.payloadUtf8.contains("mediaSessionId")) {
+                                return@withContext true
+                            }
                         }
                     }
                 }
-                true
+                false
             }
         } catch (_: Exception) {
             false

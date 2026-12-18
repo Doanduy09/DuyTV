@@ -1123,7 +1123,8 @@ object WirelessTvCastEngine {
         context: Context,
         sharedText: String?,
         sharedSubject: String?,
-        mediaUri: Uri?
+        mediaUri: Uri?,
+        preRegisteredMedia: ZeroAppTvCasterEngine.LocalMediaEntry? = null
     ) {
         val appCtx = context.applicationContext
         val extractedUrl = extractFirstHttpUrl(sharedText)
@@ -1177,7 +1178,7 @@ object WirelessTvCastEngine {
                     usePhoneProxy = !isYouTubeUrl(extractedUrl)
                 )
             } else {
-                castLocalFileUriToActiveTv(appCtx, mediaUri!!, title)
+                castLocalFileUriToActiveTv(appCtx, mediaUri!!, title, preRegisteredMedia)
             }
             mainHandler.post {
                 Toast.makeText(appCtx, resultMsg, Toast.LENGTH_SHORT).show()
@@ -1480,11 +1481,12 @@ object WirelessTvCastEngine {
     suspend fun castLocalFileUriToActiveTv(
         context: Context,
         uri: Uri,
-        title: String = "Ảnh/Video từ Điện Thoại"
+        title: String = "Ảnh/Video từ Điện Thoại",
+        preRegisteredEntry: ZeroAppTvCasterEngine.LocalMediaEntry? = null
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
             ?: return@withContext false to "⚠️ Điện thoại chưa kết nối Wi-Fi cùng mạng với TV."
-        val entry = ZeroAppTvCasterEngine.registerLocalMediaUri(context, uri, title)
+        val entry = preRegisteredEntry ?: ZeroAppTvCasterEngine.registerLocalMediaUri(context, uri, title)
         val isPhoto = entry.mimeType.startsWith("image/", ignoreCase = true)
         val localUrl = "http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/local/${entry.token}"
         ZeroAppTvCasterEngine.updateWebReceiverMedia(localUrl, isPhoto = isPhoto, title = title)
