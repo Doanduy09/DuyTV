@@ -90,6 +90,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         ZeroAppTvCasterEngine.ensureServerRunning(this)
         VoiceAntiNoiseBridge.warmUpTts(this)
         hideSystemBars()
@@ -698,7 +699,9 @@ internal fun DuyBoxUltraHome(
     }
 
     // Dòng trạng thái giọng nói / thông báo mảnh, gọn (chỉ cảnh báo đỏ khi thật sự quá nhiệt >=45°C hoặc lỗi nguồn)
-            val criticalAlert = if (powerGuard.isThermalCritical || powerGuard.alertMessage?.contains("NGUỒN") == true) {
+            val criticalAlert = if ((powerGuard.isThermalCritical && telemetry.tempC >= 44.5f) ||
+                powerGuard.alertMessage?.contains("NGUỒN") == true
+            ) {
                 powerGuard.alertMessage
             } else {
                 null
