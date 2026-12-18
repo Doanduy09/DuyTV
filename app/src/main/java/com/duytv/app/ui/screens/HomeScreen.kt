@@ -1281,6 +1281,55 @@ fun HomeScreen(
                                 )
                             }
 
+                            // 📦 Chế độ Siêu TV Box (DuyBox Ultra) dành cho Điện thoại / Tablet cắm HDMI (Z Flip5 / Z Fold / Pad)
+                            val isPhysicalTv = remember(context) { com.duytv.app.util.HardwareOptimizer.isPhysicalTvHardware(context) }
+                            if (!isPhysicalTv) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                var superBoxOn by remember(context) {
+                                    mutableStateOf(com.duytv.app.util.SuperTvBoxEngine.isManualSuperTvBoxEnabled(context))
+                                }
+                                val boxInter = remember { MutableInteractionSource() }
+                                val boxFoc by boxInter.collectIsFocusedAsState()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            when {
+                                                boxFoc -> AccentRed
+                                                superBoxOn -> Color(0xFF065F46)
+                                                else -> Color(0xFF0F172A)
+                                            }
+                                        )
+                                        .border(1.dp, if (boxFoc) Color.White else if (superBoxOn) Color(0xFF00E676) else Color(0xFFF59E0B), RoundedCornerShape(6.dp))
+                                        .clickable(interactionSource = boxInter, indication = null) {
+                                            val next = !superBoxOn
+                                            superBoxOn = next
+                                            com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(context, next)
+                                            if (next) {
+                                                val pushed = com.duytv.app.util.SuperTvBoxEngine.launchFullscreenOnExternalDisplay(context)
+                                                val health = com.duytv.app.util.SuperTvBoxEngine.readHardwareHealth(context)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (pushed) "📦 Siêu TV Box HDMI 16:9 BẬT • ${health.formatSummary()}"
+                                                    else "📦 Siêu TV Box BẬT (LAN :8888 sẵn sàng) • ${health.formatSummary()}",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            } else {
+                                                Toast.makeText(context, "📱 Đã chuyển về chế độ Di Động bình thường", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = if (superBoxOn) "📦 TV BOX: BẬT" else "📦 TV BOX",
+                                        color = if (boxFoc || superBoxOn) Color.White else Color(0xFFFBBF24),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
                             Spacer(modifier = Modifier.width(6.dp))
 
                             // 🚀 In-App OTA Self-Update Button (Cập nhật trực tiếp ngay trên App)

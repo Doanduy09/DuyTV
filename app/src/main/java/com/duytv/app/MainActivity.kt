@@ -465,6 +465,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra("enable_super_tvbox", false)) {
+            intent.removeExtra("enable_super_tvbox")
+            com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(applicationContext, true)
+        }
         handleLauncherIntent(intent)
         if (intent.getBooleanExtra("use_pending_command", false)) {
             intent.removeExtra("use_pending_command")
@@ -633,7 +637,17 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 101)
         }
 
+        if (intent.getBooleanExtra("enable_super_tvbox", false)) {
+            intent.removeExtra("enable_super_tvbox")
+            com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(applicationContext, true)
+        }
         handleLauncherIntent(intent)
+        if (!com.duytv.app.util.HardwareOptimizer.isPhysicalTvHardware(applicationContext)) {
+            com.duytv.app.util.SuperTvBoxEngine.registerHotPlugListener(applicationContext)
+            if (com.duytv.app.util.SuperTvBoxEngine.isSuperTvBoxActive(applicationContext)) {
+                com.duytv.app.util.SuperTvBoxEngine.ensureTvBoxServersRunning(applicationContext)
+            }
+        }
 
         setContent {
             val appContext = applicationContext
