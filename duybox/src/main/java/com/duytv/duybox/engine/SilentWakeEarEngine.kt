@@ -310,6 +310,10 @@ object SilentWakeEarEngine {
                             onWakeCommandExecuted(outcome.uiBanner)
                             if (outcome.spokenReply.isNotBlank()) {
                                 VoiceAntiNoiseBridge.speakVietnamese(appCtx, outcome.spokenReply) {
+                                    if (outcome.requestExitApp) {
+                                        VoiceAntiNoiseBridge.onRequestExitApp?.invoke()
+                                        return@speakVietnamese
+                                    }
                                     if (outcome.openFollowUpWindow && !stopped.get()) {
                                         publishIdleStandbyBanner()
                                         // Ngay sau khi Lâm nói "Dạ, Lâm nghe ạ!", mở mic nhận câu lệnh luôn 0 độ trễ!

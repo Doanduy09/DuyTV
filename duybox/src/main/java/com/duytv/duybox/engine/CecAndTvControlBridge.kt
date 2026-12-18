@@ -144,22 +144,50 @@ object CecAndTvControlBridge {
     }
 
     /**
-     * Lệnh thông minh 1 chạm: Ưu tiên phát HDMI-CEC qua ESP32 -> dự phòng Sharp IP Control / Wake-on-LAN.
+     * Lệnh thông minh 1 chạm:
+     * - Khi TẮT (turnOn = false): Ưu tiên tắt đúng Tivi / SHIELD TV Box đang kết nối Wi-Fi (qua :8888 SLEEP + DLNA Stop + Sharp POWR0 + ESP32-CEC Standby).
+     * - Khi BẬT (turnOn = true): Đánh thức đúng Tivi / SHIELD TV Box đang chọn (qua :8888 open_app + Sharp POWR1 + ESP32-CEC + Wake-on-LAN).
      */
     suspend fun powerTv(context: Context, turnOn: Boolean): String {
-        val cecOk = sendEsp32CecAction(context, if (turnOn) "/api/cec/power_on" else "/api/cec/standby")
-        if (cecOk) return if (turnOn) "✅ Đã gửi lệnh HDMI-CEC BẬT Tivi + chuyển cổng!" else "✅ Đã gửi lệnh HDMI-CEC TẮT Tivi!"
+        val activeIp = WirelessTvCastEngine.getActiveTargetIp(context)
+        val activeName = WirelessTvCastEngine.getActiveTargetName(context)
 
-        val sharpIp = getSharpTvIp(context)
-        if (sharpIp.isNotBlank()) {
-            val ok = sendSharpIpCommand(sharpIp, "POWR", if (turnOn) "1" else "0")
-            if (ok) return if (turnOn) "✅ Đã BẬT Tivi Sharp qua IP Control!" else "✅ Đã TẮT Tivi Sharp qua IP Control!"
+        if (!turnOn) {
+            if (activeIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                val (ok, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(context, activeIp, activeName)
+                if (ok) return msg
+            }
+            val cecOk = sendEsp32CecAction(context, "/api/cec/standby")
+            if (cecOk) return "✅ Đã gửi lệnh HDMI-CEC TẮT Tivi!"
+            val sharpIp = getSharpTvIp(context)
+            if (sharpIp.isNotBlank() && sendSharpIpCommand(sharpIp, "POWR", "0")) {
+                return "✅ Đã TẮT Tivi Sharp qua IP Control!"
+            }
+            return "⚠️ Không phản hồi nguồn từ $activeName — Tivi/Box có thể đã tắt sẵn."
         }
-        if (turnOn) {
-            val mac = getWolMac(context)
-            if (mac.isNotBlank() && sendWakeOnLan(mac)) return "✅ Đã gửi gói Wake-on-LAN đánh thức Tivi!"
+
+        // turnOn == true
+        var wokeAny = false
+        if (sendEsp32CecAction(context, "/api/cec/power_on")) {
+            wokeAny = true
         }
-        return "⚠️ Chưa kết nối ESP32-CEC hoặc IP Tivi (cấu hình trong Cài đặt CEC)."
+        if (activeIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            val (opened, openMsg) = WirelessTvCastEngine.openAppOnActiveTv(context, "duytv", "DuyTV 4K")
+            if (opened) return openMsg
+            val sharpIp = getSharpTvIp(context)
+            if ((activeIp == "192.168.1.170" || activeIp == sharpIp) && sendSharpIpCommand(activeIp, "POWR", "1")) {
+                return "✅ Đã đánh thức $activeName qua IP Control!"
+            }
+        } else {
+            val sharpIp = getSharpTvIp(context)
+            if (sharpIp.isNotBlank() && sendSharpIpCommand(sharpIp, "POWR", "1")) {
+                return "✅ Đã BẬT Tivi Sharp qua IP Control!"
+            }
+        }
+        val mac = getWolMac(context)
+        if (mac.isNotBlank() && sendWakeOnLan(mac)) return "✅ Đã gửi gói Wake-on-LAN đánh thức Tivi!"
+        if (wokeAny) return "✅ Đã gửi lệnh HDMI-CEC BẬT Tivi + chuyển cổng!"
+        return "⚠️ Chưa đánh thức được $activeName — hãy kiểm tra nguồn điện Tivi/Box."
     }
 
     // --- 4. Cầu nối 0ms tới DuyTV (:app) đang chạy trên cùng máy Z Flip5 ---
@@ -196,16 +224,28 @@ object CecAndTvControlBridge {
         return ok
     }
 
-    fun launchDuyTvApp(context: Context): Boolean {
+    fun launchDuyTvApp(
+        context: Context,
+        streamUrl: String? = null,
+        channelName: String? = null
+    ): Boolean {
         val pm = context.packageManager
-        val intent = pm.getLaunchIntentForPackage("com.duytv.app") ?: return false
+        val intent = pm.getLeanbackLaunchIntentForPackage("com.duytv.app")
+            ?: pm.getLaunchIntentForPackage("com.duytv.app")
+            ?: return false
         intent.putExtra("enable_super_tvbox", true)
+        if (!streamUrl.isNullOrBlank() && !channelName.isNullOrBlank()) {
+            intent.putExtra("stream_url", streamUrl.trim())
+            intent.putExtra("channel_name", channelName.trim())
+        } else {
+            intent.putExtra("open_home", true)
+        }
         val extId = DuyBoxHardwareCore.findExternalDisplayId(context)
         return if (extId != null) {
             DuyBoxHardwareCore.launchActivityOnDisplay(context, intent, extId)
         } else {
             try {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 context.startActivity(intent)
                 true
             } catch (_: Exception) {

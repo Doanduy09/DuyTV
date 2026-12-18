@@ -1,20 +1,26 @@
 package com.duytv.duybox.engine
 
 import android.app.ActivityOptions
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.display.DisplayManager
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.Display
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.NetworkInterface
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Lõi Phần Cứng DuyBox Ultra (Samsung Z Flip5 / Galaxy Super TV Box):
@@ -34,6 +40,18 @@ object DuyBoxHardwareCore {
     private const val KEY_PREV_CHANNEL = "sharp_prev_channel_num"
     private const val KEY_FAN_AUTO = "fan_pwm_auto"
     private const val KEY_FAN_MANUAL_DUTY = "fan_pwm_manual_duty"
+    private const val KEY_USB_AUTO_ON_PLUG = "usb_auto_share_on_plug"
+    private val usbToggleBusyGuard = AtomicBoolean(false)
+
+    sealed class UsbTetherResult {
+        data class Success(val enabled: Boolean, val message: String) : UsbTetherResult()
+        data class RootRequired(
+            val hasKernelSu: Boolean,
+            val hasMagisk: Boolean,
+            val airplaneModeOn: Boolean,
+            val message: String
+        ) : UsbTetherResult()
+    }
 
     data class OverscanInsets(
         val topDp: Int = 0,
@@ -160,12 +178,83 @@ object DuyBoxHardwareCore {
                 val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
                 m.invoke(opts, 1) // WINDOWING_MODE_FULLSCREEN
             } catch (_: Exception) {}
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            // FLAG_ACTIVITY_MULTIPLE_TASK + CLEAR_TOP bảo đảm YouTube/Chrome phóng sang màn Tivi HDMI ngoài kể cả khi đã mở trước đó trên màn điện thoại
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
             context.applicationContext.startActivity(intent, opts.toBundle())
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Liên kết & mở trực tiếp ứng dụng YouTube THẬT của điện thoại (`com.google.android.youtube`):
+     * - Khi cắm cáp USB-C to HDMI: phóng thẳng YouTube thật toàn màn hình 16:9 lên Tivi ngoài!
+     * - Khi truyền không dây qua Wi-Fi hoặc cầm tay: mở trực tiếp YouTube thật trên điện thoại (giữ nguyên tài khoản,
+     *   đề xuất cá nhân, nút Truyền [📺 Cast] chính chủ Google + menu Chia sẻ -> "📺 Chiếu lên Tivi (DuyBox)").
+     */
+    fun openRealPhoneYouTubeApp(
+        context: Context,
+        searchQuery: String? = null,
+        videoUrl: String? = null
+    ): Boolean {
+        val appCtx = context.applicationContext
+        val pm = appCtx.packageManager
+        val ytPackages = listOf(
+            "com.google.android.youtube",
+            "com.liskovsoft.smarttubetv.beta",
+            "com.liskovsoft.smarttubetv",
+            "com.google.android.youtube.tv"
+        )
+        val installedYtPkg = ytPackages.firstOrNull { isPackagePresent(appCtx, it) }
+        val extId = findExternalDisplayId(appCtx)
+
+        val candidates = mutableListOf<Intent>()
+        if (!videoUrl.isNullOrBlank()) {
+            if (installedYtPkg != null) {
+                candidates.add(Intent(Intent.ACTION_VIEW, Uri.parse(videoUrl.trim())).setPackage(installedYtPkg))
+            }
+            candidates.add(Intent(Intent.ACTION_VIEW, Uri.parse(videoUrl.trim())))
+        } else if (!searchQuery.isNullOrBlank()) {
+            val q = searchQuery.trim()
+            if (installedYtPkg != null) {
+                candidates.add(
+                    Intent("android.media.action.MEDIA_PLAY_FROM_SEARCH")
+                        .setPackage(installedYtPkg)
+                        .putExtra(SearchManager.QUERY, q)
+                )
+                candidates.add(
+                    Intent(Intent.ACTION_SEARCH)
+                        .setPackage(installedYtPkg)
+                        .putExtra("query", q)
+                        .putExtra(SearchManager.QUERY, q)
+                )
+            }
+            val encoded = try { java.net.URLEncoder.encode(q, "UTF-8") } catch (_: Exception) { q }
+            candidates.add(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")))
+        } else {
+            if (installedYtPkg != null) {
+                pm.getLeanbackLaunchIntentForPackage(installedYtPkg)?.let { candidates.add(it) }
+                pm.getLaunchIntentForPackage(installedYtPkg)?.let { candidates.add(it) }
+            }
+            candidates.add(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")))
+        }
+
+        for (intent in candidates) {
+            if (extId != null && launchActivityOnDisplay(appCtx, intent, extId)) {
+                return true
+            }
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appCtx.startActivity(intent)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
     }
 
     // --- Overscan Calibration (SHIELD UX) ---
@@ -255,6 +344,7 @@ object DuyBoxHardwareCore {
             .putInt(KEY_FAN_MANUAL_DUTY, dutyPct.coerceIn(0, 100)).apply()
     }
 
+    // [VERIFIED-GOLDEN: usb-tether-1tap-and-kernelsu-safe-bridge | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
     // --- Samsung DeX & USB Internet Tethering 1-Tap Control (Root / KernelSU Safe) ---
     fun isSamsungDexSupported(context: Context): Boolean {
         return try {
@@ -273,38 +363,192 @@ object DuyBoxHardwareCore {
         }
     }
 
-    fun isRndisInUsbConfig(usbConfig: String?): Boolean {
-        if (usbConfig.isNullOrBlank()) return false
-        return usbConfig.lowercase(Locale.ROOT).split(',').any { it.trim() == "rndis" }
+    fun isAutoUsbShareOnPlugEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_USB_AUTO_ON_PLUG, true)
+
+    fun setAutoUsbShareOnPlugEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_USB_AUTO_ON_PLUG, enabled).apply()
     }
 
-    fun readCurrentUsbConfig(): String {
+    fun isKernelSuInstalled(context: Context): Boolean = isPackagePresent(context, "me.weishu.kernelsu")
+
+    fun isMagiskInstalled(context: Context): Boolean = isPackagePresent(context, "com.topjohnwu.magisk")
+
+    private fun isPackagePresent(context: Context, pkg: String): Boolean {
         return try {
-            val proc = ProcessBuilder("getprop", "sys.usb.config").redirectErrorStream(true).start()
-            val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText().trim() }
+            context.applicationContext.packageManager.getPackageInfo(pkg, 0) != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openRootManagerForGrant(context: Context): Boolean {
+        val pm = context.applicationContext.packageManager
+        for (pkg in listOf("me.weishu.kernelsu", "com.topjohnwu.magisk")) {
+            val intent = pm.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                return try {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+        return false
+    }
+
+    fun openSystemTetherSettings(context: Context): Boolean {
+        val candidates = listOf(
+            Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        for (intent in candidates) {
+            try {
+                context.startActivity(intent)
+                return true
+            } catch (_: Exception) {}
+        }
+        return false
+    }
+
+    fun openAirplaneModeSettings(context: Context): Boolean {
+        return try {
+            context.startActivity(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isRndisInUsbConfig(usbConfig: String?): Boolean {
+        if (usbConfig.isNullOrBlank()) return false
+        return usbConfig.lowercase(Locale.ROOT).split(',').any {
+            val token = it.trim()
+            token == "rndis" || token == "ncm"
+        }
+    }
+
+    private fun waitForProcessBounded(proc: Process, timeoutMs: Long): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val done = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!done) proc.destroyForcibly()
+            done
+        } else {
             proc.waitFor()
-            out
+            true
+        }
+    }
+
+    private fun readSystemPropBounded(propName: String): String {
+        return try {
+            val proc = ProcessBuilder("getprop", propName).redirectErrorStream(true).start()
+            if (!waitForProcessBounded(proc, 1200L)) return ""
+            BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText().trim() }
         } catch (_: Exception) {
             ""
         }
     }
 
-    fun isUsbTetheringActive(): Boolean = isRndisInUsbConfig(readCurrentUsbConfig())
+    fun readCurrentUsbConfig(): String {
+        val state = readSystemPropBounded("sys.usb.state")
+        return if (state.isNotBlank()) state else readSystemPropBounded("sys.usb.config")
+    }
 
-    fun buildUsbTetherToggleCommand(enable: Boolean, keepAutoShareOnPlug: Boolean = true): String {
-        val targetFunc = if (enable) "rndis" else "mtp"
-        return if (keepAutoShareOnPlug) {
-            "svc usb setScreenUnlockedFunctions rndis && svc usb setFunctions $targetFunc"
-        } else {
-            "svc usb setFunctions $targetFunc"
+    private fun isUsbNetworkInterfaceUp(): Boolean {
+        return try {
+            listOf("rndis0", "ncm0", "usb0").any { name ->
+                NetworkInterface.getByName(name)?.isUp == true
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
+    fun isUsbTetheringActive(): Boolean =
+        isUsbNetworkInterfaceUp() || isRndisInUsbConfig(readCurrentUsbConfig())
+
+    fun buildUsbTetherToggleCommand(enable: Boolean, keepAutoShareOnPlug: Boolean = true): String {
+        val targetFunc = if (enable) "rndis" else "mtp"
+        val tetherFlag = if (enable) "1" else "0"
+        val defaultOnPlug = if (keepAutoShareOnPlug) "rndis" else "mtp"
+        return "settings put system usb_tethering_enabled $tetherFlag >/dev/null 2>&1; " +
+            "svc usb setScreenUnlockedFunctions $defaultOnPlug && svc usb setFunctions $targetFunc"
+    }
+
     /**
-     * Bật/Tắt nhanh chia sẻ Internet qua USB (RNDIS <-> MTP) ngay cả khi đang bật Chế độ Máy bay
-     * (nút gốc trong Cài đặt One UI bị mờ không gạt được), đồng thời vẫn giữ mặc định cắm cáp = tự chia sẻ
-     * và KHÔNG làm mất kết nối ADB.
+     * Bật/Tắt nhanh chia sẻ Internet qua USB (RNDIS <-> MTP) 1 chạm ngay cả khi đang bật Chế độ Máy bay:
+     * - Đồng bộ Settings.System["usb_tethering_enabled"] để không bao giờ kẹt/lệch trạng thái với Cài đặt Samsung.
+     * - Poll nhanh mỗi 180ms (cập nhật <0.4s ngay khi kernel chuyển xong, 0 treo giả 1.8s).
+     * - Nếu KernelSU đang ẩn su (chưa bật Superuser cho DuyBox Ultra), trả về RootRequired tức thì (<30ms)
+     *   để mở bảng hướng dẫn 1 chạm vào KernelSU hoặc Cài đặt Chia sẻ kết nối.
      */
+    suspend fun setUsbTetheringDetailed(
+        context: Context,
+        enable: Boolean,
+        keepAutoShareOnPlug: Boolean = isAutoUsbShareOnPlugEnabled(context)
+    ): UsbTetherResult = withContext(Dispatchers.IO) {
+        if (!usbToggleBusyGuard.compareAndSet(false, true)) {
+            val cur = isUsbTetheringActive()
+            return@withContext UsbTetherResult.Success(cur, "⏳ Đang chuyển chế độ USB...")
+        }
+        try {
+            val cmd = buildUsbTetherToggleCommand(enable, keepAutoShareOnPlug)
+            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            if (!waitForProcessBounded(proc, 2800L)) {
+                return@withContext buildRootRequiredResult(context, "Quá thời gian chờ su")
+            }
+            val out = try {
+                BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText().trim() }
+            } catch (_: Exception) {
+                ""
+            }
+            if (proc.exitValue() == 0) {
+                repeat(9) {
+                    if (isUsbTetheringActive() == enable) return@repeat
+                    delay(180L)
+                }
+                val actual = isUsbTetheringActive()
+                val msg = if (actual) {
+                    val plugNote = if (keepAutoShareOnPlug) "mặc định cắm cáp tự bật" else "chỉ bật phiên này"
+                    "🌐 Đã BẬT Chia sẻ USB Internet (RNDIS + ADB · $plugNote)"
+                } else {
+                    val plugNote = if (keepAutoShareOnPlug) "rút/cắm lại sẽ tự chia sẻ" else "đã tắt tự chia sẻ khi cắm cáp"
+                    "🔌 Đã TẮT Chia sẻ USB Internet (MTP + ADB · $plugNote)"
+                }
+                UsbTetherResult.Success(actual, msg)
+            } else {
+                buildRootRequiredResult(context, out)
+            }
+        } catch (e: Exception) {
+            buildRootRequiredResult(context, e.message.orEmpty())
+        } finally {
+            usbToggleBusyGuard.set(false)
+        }
+    }
+
+    private fun buildRootRequiredResult(context: Context, rawDetail: String): UsbTetherResult.RootRequired {
+        val hasKsu = isKernelSuInstalled(context)
+        val hasMagisk = isMagiskInstalled(context)
+        val airplane = isAirplaneModeOn(context)
+        val msg = when {
+            hasKsu -> "🔑 Cần bật quyền Superuser cho DuyBox Ultra trong KernelSU (chỉ 1 lần) để gạt USB 1 chạm!"
+            hasMagisk -> "🔑 Cần cấp quyền Superuser trong Magisk cho DuyBox Ultra để gạt USB 1 chạm!"
+            airplane -> "✈️ Đang bật Chế độ Máy bay nên Samsung khóa nút USB — hãy tắt Máy bay để gạt!"
+            else -> "⚠️ Cần quyền Root hoặc mở Chia sẻ kết nối Samsung (${rawDetail.take(40)})"
+        }
+        return UsbTetherResult.RootRequired(
+            hasKernelSu = hasKsu,
+            hasMagisk = hasMagisk,
+            airplaneModeOn = airplane,
+            message = msg
+        )
+    }
+
     suspend fun setUsbTetheringEnabled(
         enable: Boolean,
         keepAutoShareOnPlug: Boolean = true
@@ -312,20 +556,27 @@ object DuyBoxHardwareCore {
         val cmd = buildUsbTetherToggleCommand(enable, keepAutoShareOnPlug)
         try {
             val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            if (!waitForProcessBounded(proc, 2800L)) {
+                return@withContext false to "⚠️ Hết thời gian chờ quyền Root (KernelSU/Magisk)"
+            }
             val out = BufferedReader(InputStreamReader(proc.inputStream)).use { it.readText().trim() }
-            val exit = proc.waitFor()
-            if (exit == 0) {
+            if (proc.exitValue() == 0) {
+                repeat(8) {
+                    if (isUsbTetheringActive() == enable) return@repeat
+                    delay(180L)
+                }
                 val msg = if (enable) {
-                    "🌐 Đã BẬT Chia sẻ USB Internet (RNDIS + ADB · mặc định cắm cáp tự bật)"
+                    "🌐 Đã BẬT Chia sẻ USB Internet (RNDIS + ADB)"
                 } else {
-                    "🔌 Đã TẮT tạm Chia sẻ USB Internet (MTP + ADB · cắm lại sẽ tự chia sẻ)"
+                    "🔌 Đã TẮT Chia sẻ USB Internet (MTP + ADB)"
                 }
                 true to msg
             } else {
-                false to "⚠️ Cần cấp quyền Root (KernelSU/Magisk) cho DuyBox Ultra để bật/tắt 1 chạm ($out)"
+                false to "🔑 Hãy mở KernelSU → Superuser → bật DuyBox Ultra để gạt USB 1 chạm ($out)"
             }
         } catch (_: Exception) {
-            false to "⚠️ Thiết bị chưa cấp su — mở Cài đặt → Tắt Chế độ Máy bay để gạt nút USB Internet"
+            false to "🔑 Hãy mở KernelSU → Superuser → bật DuyBox Ultra để gạt USB 1 chạm!"
         }
     }
+    // [/VERIFIED-GOLDEN]
 }

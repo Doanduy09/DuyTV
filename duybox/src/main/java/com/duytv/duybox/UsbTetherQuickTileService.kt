@@ -34,14 +34,24 @@ class UsbTetherQuickTileService : TileService() {
         updateTileUi(active = targetEnable, busy = true)
 
         scope.launch {
-            val (ok, msg) = DuyBoxHardwareCore.setUsbTetheringEnabled(
+            val res = DuyBoxHardwareCore.setUsbTetheringDetailed(
+                context = applicationContext,
                 enable = targetEnable,
-                keepAutoShareOnPlug = true
+                keepAutoShareOnPlug = DuyBoxHardwareCore.isAutoUsbShareOnPlugEnabled(applicationContext)
             )
-            delay(1500L)
             refreshTileState()
             withContext(Dispatchers.Main) {
-                Toast.makeText(applicationContext, msg, if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
+                when (res) {
+                    is DuyBoxHardwareCore.UsbTetherResult.Success -> {
+                        Toast.makeText(applicationContext, res.message, Toast.LENGTH_SHORT).show()
+                    }
+                    is DuyBoxHardwareCore.UsbTetherResult.RootRequired -> {
+                        Toast.makeText(applicationContext, res.message, Toast.LENGTH_LONG).show()
+                        if (!DuyBoxHardwareCore.openRootManagerForGrant(applicationContext)) {
+                            DuyBoxHardwareCore.openSystemTetherSettings(applicationContext)
+                        }
+                    }
+                }
             }
         }
     }
