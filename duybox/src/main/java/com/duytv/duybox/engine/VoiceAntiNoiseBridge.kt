@@ -54,8 +54,12 @@ object VoiceAntiNoiseBridge {
     data class CommandExecutionOutcome(
         val uiBanner: String,
         val spokenReply: String,
-        val openFollowUpWindow: Boolean = false
+        val openFollowUpWindow: Boolean = false,
+        val requestExitApp: Boolean = false
     )
+
+    @Volatile
+    var onRequestExitApp: (() -> Unit)? = null
 
     // --- Vietnamese Text-To-Speech Speaker (trả lời bằng giọng nói thật ra loa điện thoại) ---
     @Volatile private var ttsInstance: TextToSpeech? = null
@@ -522,31 +526,48 @@ object VoiceAntiNoiseBridge {
                 )
             }
             is DuyAiBrainEngine.AiDispatchResult.OpenTvApp -> {
-                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, res.target, res.label)
-                CommandExecutionOutcome(
-                    uiBanner = msg,
-                    spokenReply = "Dạ, đang mở ${res.label} trên $targetName ạ."
-                )
-            }
-            is DuyAiBrainEngine.AiDispatchResult.SearchAndPlayYouTube -> {
-                val topVideo = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(res.query).firstOrNull()
-                if (topVideo != null) {
-                    val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
-                        context = context,
-                        mediaUrl = topVideo.watchUrl,
-                        title = topVideo.title,
-                        usePhoneProxy = false
-                    )
-                    CommandExecutionOutcome(
-                        uiBanner = "▶️ YouTube: ${topVideo.title} → $msg",
-                        spokenReply = "Dạ, đang phát ${topVideo.title} trên $targetName ạ."
-                    )
-                } else {
-                    val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, "tìm trên youtube ${res.query}")
+                if (res.target.equals("youtube", ignoreCase = true)) {
+                    val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
                     CommandExecutionOutcome(
                         uiBanner = msg,
-                        spokenReply = "Dạ, đang tìm ${res.query} trên YouTube của $targetName ạ."
+                        spokenReply = "Dạ, em đã mở YouTube thật cho anh ạ."
                     )
+                } else {
+                    val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, res.target, res.label)
+                    CommandExecutionOutcome(
+                        uiBanner = msg,
+                        spokenReply = "Dạ, đang mở ${res.label} trên $targetName ạ."
+                    )
+                }
+            }
+            is DuyAiBrainEngine.AiDispatchResult.SearchAndPlayYouTube -> {
+                val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(context) != null
+                if (hasExtHdmi || targetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context, searchQuery = res.query)
+                    CommandExecutionOutcome(
+                        uiBanner = msg,
+                        spokenReply = "Dạ, đang mở ${res.query} trên YouTube thật ạ."
+                    )
+                } else {
+                    val topVideo = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(res.query).firstOrNull()
+                    if (topVideo != null) {
+                        val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                            context = context,
+                            mediaUrl = topVideo.watchUrl,
+                            title = topVideo.title,
+                            usePhoneProxy = false
+                        )
+                        CommandExecutionOutcome(
+                            uiBanner = "▶️ YouTube: ${topVideo.title} → $msg",
+                            spokenReply = "Dạ, đang phát ${topVideo.title} trên $targetName ạ."
+                        )
+                    } else {
+                        val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context, searchQuery = res.query)
+                        CommandExecutionOutcome(
+                            uiBanner = msg,
+                            spokenReply = "Dạ, em đã mở tìm ${res.query} trên YouTube cho anh ạ."
+                        )
+                    }
                 }
             }
             is DuyAiBrainEngine.AiDispatchResult.CastYouTube -> {
@@ -576,7 +597,25 @@ object VoiceAntiNoiseBridge {
                 val msg = CecAndTvControlBridge.powerTv(context, res.turnOn)
                 CommandExecutionOutcome(
                     uiBanner = msg,
-                    spokenReply = if (res.turnOn) "Dạ, em đang bật Tivi ạ." else "Dạ, em đang tắt Tivi ạ."
+                    spokenReply = if (res.turnOn) "Dạ, em đang bật $targetName ạ." else "Dạ, em đã tắt $targetName ạ."
+                )
+            }
+            is DuyAiBrainEngine.AiDispatchResult.DisconnectOrExit -> {
+                val msg = if (res.powerOffTv) {
+                    val (_, offMsg) = WirelessTvCastEngine.disconnectSessionAndHandlePower(context, forcePowerOff = true)
+                    offMsg
+                } else {
+                    "✕ Đang đóng ứng dụng DuyBox Ultra..."
+                }
+                val spoken = when {
+                    res.powerOffTv && res.exitApp -> "Dạ, em đã tắt $targetName và đóng ứng dụng ạ."
+                    res.exitApp -> "Dạ, em đóng ứng dụng DuyBox ngay ạ."
+                    else -> "Dạ, em đã ngắt đường truyền và tắt $targetName ạ."
+                }
+                CommandExecutionOutcome(
+                    uiBanner = msg,
+                    spokenReply = spoken,
+                    requestExitApp = res.exitApp
                 )
             }
             is DuyAiBrainEngine.AiDispatchResult.FanSpeed -> {
@@ -615,7 +654,11 @@ object VoiceAntiNoiseBridge {
     ): String {
         val outcome = executeNaturalCommandDetailed(context, rawText, requireWakeWord)
         if (outcome.spokenReply.isNotBlank()) {
-            speakVietnamese(context, outcome.spokenReply)
+            speakVietnamese(context, outcome.spokenReply) {
+                if (outcome.requestExitApp) onRequestExitApp?.invoke()
+            }
+        } else if (outcome.requestExitApp) {
+            onRequestExitApp?.invoke()
         }
         return outcome.uiBanner
     }

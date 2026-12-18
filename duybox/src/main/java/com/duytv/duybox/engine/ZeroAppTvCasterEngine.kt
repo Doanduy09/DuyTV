@@ -447,6 +447,40 @@ object ZeroAppTvCasterEngine {
     /**
      * Gọi thẳng ứng dụng YouTube gốc có sẵn trên Smart TV chưa cài DuyTV qua chuẩn DIAL (Netflix/YouTube Multiscreen).
      */
+    /**
+     * Đánh thức trang chủ YouTube TV Receiver trên Smart TV / Google TV qua chuẩn DIAL (body rỗng Content-Length: 0,
+     * TUYỆT ĐỐI KHÔNG chèn bất kỳ video ID cố định nào!) để Tivi sẵn sàng kết nối trực tiếp với app YouTube thật trên điện thoại.
+     */
+    suspend fun launchYouTubeHomeViaDial(
+        ip: String,
+        discoveredDialBaseUrl: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val dialClient = soapClient.newBuilder()
+            .connectTimeout(1200, TimeUnit.MILLISECONDS)
+            .readTimeout(1600, TimeUnit.MILLISECONDS)
+            .build()
+        val endpoints = linkedSetOf<String>()
+        if (!discoveredDialBaseUrl.isNullOrBlank()) {
+            endpoints.add("${discoveredDialBaseUrl.trimEnd('/')}/YouTube")
+        }
+        endpoints.add("http://$ip:8008/apps/YouTube")
+        endpoints.add("http://$ip:8080/ws/apps/YouTube")
+
+        val emptyBody = "".toRequestBody("text/plain; charset=utf-8".toMediaType())
+        for (ep in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url(ep)
+                    .header("Connection", "close")
+                    .post(emptyBody)
+                    .build()
+                val ok = dialClient.newCall(req).execute().use { it.code == 200 || it.code == 201 }
+                if (ok) return@withContext true
+            } catch (_: Exception) {}
+        }
+        false
+    }
+
     suspend fun launchYouTubeViaDial(
         ip: String,
         youtubeUrl: String,

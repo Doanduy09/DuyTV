@@ -278,9 +278,56 @@ class MainActivity : ComponentActivity() {
             return false
         }
 
+        internal fun isImmediateSleepCommand(rawText: String): Boolean {
+            val lower = rawText.trim().lowercase()
+            if (lower.isEmpty()) return false
+            val isTimer = lower.contains("hẹn giờ") || lower.contains("hen gio") ||
+                lower.contains("tắt sau") || lower.contains("tat sau") ||
+                lower.contains("tự tắt") || lower.contains("tu tat") ||
+                lower.contains("phút") || lower.contains("phut") ||
+                lower.contains("tiếng") || lower.contains("tieng")
+            if (isTimer) return false
+            return lower.contains("tắt tivi") || lower.contains("tat tivi") ||
+                lower.contains("tắt tv") || lower.contains("tat tv") ||
+                lower.contains("tắt box") || lower.contains("tat box") ||
+                lower.contains("tắt màn hình") || lower.contains("tat man hinh") ||
+                lower == "đi ngủ" || lower == "di ngu" || lower == "sleep"
+        }
+
+        /**
+         * Đưa Tivi / Android TV Box (NVIDIA SHIELD TV, Sharp AQUOS...) vào chế độ nghỉ Standby ngay lập tức:
+         * - TUYỆT ĐỐI KHÔNG gọi wakeTvScreen (tránh giữ WakeLock sáng màn hình 5 giây).
+         * - Giải phóng ngay trình phát video/âm thanh đang chạy (cả DuyTV và YouTube TV ngoài) để 0 rò tiếng.
+         * - Gọi GLOBAL_ACTION_LOCK_SCREEN (Android 9+) đưa TV/Box về mWakefulness=Asleep & kích hoạt HDMI-CEC Standby.
+         */
+        fun putTvOrBoxToSleepNow(context: android.content.Context?): Boolean {
+            isVideoActivelyPlaying = false
+            val act = activeInstance?.get()
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                act.runOnUiThread {
+                    try { act.navigateToScreen(AppScreen.Home) } catch (_: Exception) {}
+                }
+            }
+            if (!isActivityInForeground) {
+                com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
+                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+                )
+            }
+            return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
+                    android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+                )
+            } else {
+                false
+            }
+        }
+
         fun dispatchRemoteDpadKey(keyName: String, context: android.content.Context): Boolean {
-            wakeTvScreen(context)
             val norm = keyName.trim().uppercase()
+            if (norm == "SLEEP" || norm == "POWER_OFF" || norm == "STANDBY") {
+                return putTvOrBoxToSleepNow(context)
+            }
+            wakeTvScreen(context)
             if (norm == "HOME") {
                 if (com.duytv.app.service.DuyVoiceAccessibilityService.performTvGlobalAction(
                         android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
@@ -439,7 +486,12 @@ class MainActivity : ComponentActivity() {
         fun executeRemoteCommand(text: String, context: android.content.Context) {
             val clean = text.trim()
             if (clean.isBlank()) return
-            wakeTvScreen(context)
+            if (isImmediateSleepCommand(clean)) {
+                if (putTvOrBoxToSleepNow(context)) return
+            }
+            if (com.duytv.app.util.LanCommandReceiver.shouldWakeScreenForPayload(null, clean)) {
+                wakeTvScreen(context)
+            }
             // Ưu tiên định tuyến trực tiếp vào PlayerScreen voiceManager khi đang phát ở Foreground (0ms in-place!)
             val mgr = playerVoiceManagerRef?.get() ?: globalVoiceManagerRef?.get()
             val act = activeInstance?.get()
@@ -669,6 +721,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("enable_super_tvbox", false)) {
             intent.removeExtra("enable_super_tvbox")
             com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(applicationContext, true)
+            applyTvBoxLandscapeIfAppropriate()
         }
         handleLauncherIntent(intent)
         if (intent.getBooleanExtra("use_pending_command", false)) {
@@ -682,6 +735,17 @@ class MainActivity : ComponentActivity() {
                     mgr.submitExternalResult(cmd)
                 }
             }, 140L)
+        }
+    }
+
+    private fun applyTvBoxLandscapeIfAppropriate() {
+        // Chỉ khóa ngang 16:9 chuẩn Android TV khi xuất HDMI ngoài hoặc trên màn hình >= 400dp (không ép méo màn phụ vuông 748x720 khi gập Z Flip5)
+        val swDp = resources.configuration.smallestScreenWidthDp
+        val hasExt = com.duytv.app.util.SuperTvBoxEngine.findExternalHdmiDisplayId(this) != null
+        if (hasExt || swDp >= 400) {
+            try {
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } catch (_: Exception) {}
         }
     }
 
@@ -850,6 +914,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("enable_super_tvbox", false)) {
             intent.removeExtra("enable_super_tvbox")
             com.duytv.app.util.SuperTvBoxEngine.setManualSuperTvBoxEnabled(applicationContext, true)
+            applyTvBoxLandscapeIfAppropriate()
         }
         handleLauncherIntent(intent)
         if (!com.duytv.app.util.HardwareOptimizer.isPhysicalTvHardware(applicationContext)) {

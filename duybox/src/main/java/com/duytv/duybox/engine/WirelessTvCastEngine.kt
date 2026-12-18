@@ -6,13 +6,19 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -46,12 +52,15 @@ object WirelessTvCastEngine {
     private const val KEY_REMEMBERED_IPS = "remembered_tv_ips"
     private const val KEY_ASK_TV_BEFORE_CAST = "ask_tv_before_cast"
     private const val KEY_AUTO_CONNECT_TV = "auto_connect_tv_enabled"
+    private const val KEY_POWER_OFF_ON_DISCONNECT = "power_off_tv_on_disconnect"
 
     const val LOCAL_HOST_IP = "127.0.0.1"
 
     // Khóa phiên kết nối trong suốt thời gian mở app: chọn 1 lần -> giữ kết nối xuyên suốt không hỏi lại!
     private val sessionLocked = AtomicBoolean(false)
     private val reconnectMutex = Mutex()
+    private val bgBeamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     private val fastProbeClient = OkHttpClient.Builder()
         .connectTimeout(420, TimeUnit.MILLISECONDS)
@@ -218,6 +227,114 @@ object WirelessTvCastEngine {
     fun setAutoConnectTvEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_AUTO_CONNECT_TV, enabled).apply()
+    }
+
+    /**
+     * Công tắc "Khi ngắt đường truyền = Tự động Tắt Tivi & Tắt TV Box" (Mặc định: BẬT theo đúng yêu cầu Anh Duy).
+     */
+    fun isPowerOffOnDisconnectEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_POWER_OFF_ON_DISCONNECT, true)
+
+    fun setPowerOffOnDisconnectEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_POWER_OFF_ON_DISCONNECT, enabled).apply()
+    }
+
+    /**
+     * Tắt hoàn toàn Tivi / Android TV Box (SHIELD TV, Tivi SHARP, Smart TV DLNA, ESP32 HDMI-CEC):
+     * 1) Ngắt luồng DLNA đang phát (Stop) để 0 rò âm thanh.
+     * 2) Gửi lệnh SLEEP qua DuyTV :8888/api/dpad (đưa SHIELD TV / Android TV về mWakefulness=Asleep + phát HDMI-CEC Standby).
+     * 3) Gửi gói phần cứng POWR0 qua TCP 10002 nếu đích là Tivi SHARP AQUOS, và /api/cec/standby nếu có ESP32-CEC.
+     */
+    suspend fun powerOffTargetTvOrBox(
+        context: Context,
+        targetIp: String = getActiveTargetIp(context),
+        targetName: String = getActiveTargetName(context)
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanIp = targetIp.trim()
+        val friendly = friendlyTvName(cleanIp, targetName)
+        var anySuccess = false
+
+        if (cleanIp != LOCAL_HOST_IP && cleanIp.isNotEmpty()) {
+            val dlnaCtrl = getActiveTargetDlnaUrl(context)
+            if (!dlnaCtrl.isNullOrBlank()) {
+                try {
+                    if (ZeroAppTvCasterEngine.sendDlnaTransportAction(dlnaCtrl, "Stop")) {
+                        anySuccess = true
+                    }
+                } catch (_: Exception) {}
+            }
+
+            // Ưu tiên endpoint /api/dpad SLEEP của DuyTV v2.16.5+ (tắt màn hình tức thì trên cả SHIELD TV & Tivi SHARP, không bị WakeLock đánh thức ngược)
+            var sleepSentViaDuyTv = false
+            try {
+                val sleepBody = JSONObject().put("key", "SLEEP").toString()
+                    .toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder().url("http://$cleanIp:8888/api/dpad").post(sleepBody).build()
+                actionClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val j = try { JSONObject(res.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                        if (j.optBoolean("dispatched", true)) {
+                            sleepSentViaDuyTv = true
+                            anySuccess = true
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            if (!sleepSentViaDuyTv) {
+                try {
+                    val cmdBody = JSONObject().put("command", "tắt tivi").toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder().url("http://$cleanIp:8888/api/command").post(cmdBody).build()
+                    if (actionClient.newCall(req).execute().use { it.isSuccessful }) {
+                        anySuccess = true
+                    }
+                } catch (_: Exception) {}
+            }
+
+            val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context)
+            if (cleanIp == "192.168.1.170" || cleanIp == configuredSharp || friendly.contains("SHARP", ignoreCase = true)) {
+                if (CecAndTvControlBridge.sendSharpIpCommand(cleanIp, "POWR", "0")) {
+                    anySuccess = true
+                }
+            }
+        }
+
+        if (CecAndTvControlBridge.sendEsp32CecAction(context, "/api/cec/standby")) {
+            anySuccess = true
+        }
+
+        if (anySuccess) {
+            true to "⏻ Đã TẮT $friendly ($cleanIp)!"
+        } else {
+            false to "⚠️ Không nhận phản hồi nguồn từ $friendly ($cleanIp) — thiết bị có thể đã tắt sẵn."
+        }
+    }
+
+    /**
+     * Ngắt phiên truyền không dây hiện tại, đồng thời tự động Tắt Tivi & Tắt TV Box nếu công tắc được bật (mặc định: BẬT).
+     */
+    suspend fun disconnectSessionAndHandlePower(
+        context: Context,
+        forcePowerOff: Boolean? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val ip = getActiveTargetIp(context)
+        val name = getActiveTargetName(context)
+        disconnectSession()
+        ZeroAppTvCasterEngine.updateWebReceiverMedia("", isPhoto = false, title = "Đã ngắt đường truyền")
+
+        val shouldPowerOff = forcePowerOff ?: isPowerOffOnDisconnectEnabled(context)
+        if (shouldPowerOff && ip != LOCAL_HOST_IP) {
+            val (ok, _) = powerOffTargetTvOrBox(context, ip, name)
+            return@withContext ok to if (ok) {
+                "🔌⏻ Đã ngắt đường truyền & TẮT $name ($ip)!"
+            } else {
+                "🔌 Đã ngắt đường truyền khỏi $name ($ip đã nghỉ sẵn)"
+            }
+        }
+        true to "🔌 Đã ngắt đường truyền khỏi $name (giữ Tivi vẫn bật)"
     }
 
     /**
@@ -701,14 +818,104 @@ object WirelessTvCastEngine {
             }
         } catch (_: Exception) {}
 
-        // 3. Dự phòng cho Smart TV không cài DuyTV khi mở YouTube (DIAL)
+        // 3. Dự phòng cho Smart TV / Google TV không cài DuyTV khi mở YouTube (DIAL body rỗng mở thẳng Trang Chủ YouTube TV, KHÔNG mở video cũ cố định!)
         if (norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)) {
-            if (ZeroAppTvCasterEngine.launchYouTubeViaDial(ip, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", getActiveTargetDialUrl(context))) {
-                return@withContext true to "📺 Đã mở YouTube (Zero-App DIAL) trên $tvName!"
+            if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
+                return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (DIAL) trên $tvName!"
             }
         }
 
         false to "⚠️ Chưa mở được $appLabel trên $tvName ($ip) — hãy kiểm tra Tivi đã bật chưa."
+    }
+
+    /**
+     * Trích xuất URL http/https đầu tiên từ chuỗi chia sẻ của app YouTube thật (vd: "Tên video https://youtu.be/abc?si=123").
+     */
+    fun extractFirstHttpUrl(rawText: String?): String? {
+        if (rawText.isNullOrBlank()) return null
+        val match = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE).find(rawText.trim()) ?: return null
+        return match.value.trimEnd('.', ',', ';', ')')
+    }
+
+    /**
+     * Liên kết & mở trực tiếp ứng dụng YouTube THẬT của điện thoại (`com.google.android.youtube`):
+     * - Gắn cáp USB-C to HDMI: phóng thẳng app YouTube thật 16:9 Fullscreen lên Tivi HDMI ngoài!
+     * - Truyền không dây Wi-Fi cùng mạng: đánh thức sẵn YouTube TV trên Tivi (ngầm, 0ms chờ) ĐỒNG THỜI mở trực tiếp
+     *   app YouTube thật trên điện thoại để Anh Duy dùng nút Truyền [📺 Cast] chính chủ Google hoặc bấm
+     *   Chia sẻ -> "📺 Chiếu lên Tivi (DuyBox)" (bắn 4K trong 0.2s không rời YouTube!).
+     */
+    fun openRealYouTubeLinkedWithTv(
+        context: Context,
+        searchQuery: String? = null
+    ): String {
+        val appCtx = context.applicationContext
+        val extId = DuyBoxHardwareCore.findExternalDisplayId(appCtx)
+        val targetIp = getActiveTargetIp(appCtx)
+        val targetName = getActiveTargetName(appCtx)
+
+        if (extId == null && targetIp != LOCAL_HOST_IP) {
+            bgBeamScope.launch {
+                try { openAppOnActiveTv(appCtx, "youtube", "YouTube TV") } catch (_: Exception) {}
+            }
+        }
+
+        val opened = DuyBoxHardwareCore.openRealPhoneYouTubeApp(appCtx, searchQuery = searchQuery)
+        return when {
+            !opened -> "⚠️ Không tìm thấy ứng dụng YouTube trên điện thoại"
+            extId != null -> "🖥️ Đã mở YouTube thật 16:9 Fullscreen trực tiếp trên Tivi USB-HDMI!"
+            targetIp != LOCAL_HOST_IP -> {
+                val msg = "▶️ Đã mở YouTube thật & đánh thức $targetName (bấm 📺 Truyền hoặc Chia sẻ → Chiếu lên Tivi DuyBox)"
+                mainHandler.post { Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show() }
+                msg
+            }
+            else -> "▶️ Đã mở ứng dụng YouTube thật trên điện thoại!"
+        }
+    }
+
+    /**
+     * Nhận luồng Chia sẻ 1 chạm (`Intent.ACTION_SEND`) trực tiếp từ app YouTube thật / Chrome / TikTok / Thư viện Ảnh
+     * trên CoroutineScope cấp ứng dụng (không bao giờ bị ngắt khi DuyBoxShareCastActivity đóng ngay tức thì).
+     */
+    fun beamSharedContentInBackground(
+        context: Context,
+        sharedText: String?,
+        sharedSubject: String?,
+        mediaUri: Uri?
+    ) {
+        val appCtx = context.applicationContext
+        val extractedUrl = extractFirstHttpUrl(sharedText)
+        val initialTargetName = getActiveTargetName(appCtx)
+
+        if (extractedUrl == null && mediaUri == null) {
+            mainHandler.post {
+                Toast.makeText(appCtx, "⚠️ Không tìm thấy link video hoặc tệp để chiếu lên Tivi", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        mainHandler.post {
+            Toast.makeText(appCtx, "📡 Đang truyền thẳng lên $initialTargetName...", Toast.LENGTH_SHORT).show()
+        }
+
+        bgBeamScope.launch {
+            if (!isSessionLocked() && isAutoConnectTvEnabled(appCtx)) {
+                try { tryAutoReconnectSavedTv(appCtx) } catch (_: Exception) {}
+            }
+            val title = sharedSubject?.trim()?.takeIf { it.isNotBlank() } ?: "Chia sẻ từ Điện Thoại"
+            val (_, resultMsg) = if (extractedUrl != null) {
+                castVideoUrlToActiveTv(
+                    context = appCtx,
+                    mediaUrl = extractedUrl,
+                    title = title,
+                    usePhoneProxy = !isYouTubeUrl(extractedUrl)
+                )
+            } else {
+                castLocalFileUriToActiveTv(appCtx, mediaUri!!, title)
+            }
+            mainHandler.post {
+                Toast.makeText(appCtx, resultMsg, Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     /**

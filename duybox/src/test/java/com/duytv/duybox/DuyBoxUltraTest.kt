@@ -468,4 +468,55 @@ class DuyBoxUltraTest {
         assertEquals("SCTV14 HD", catalog[1].title)
         assertEquals("mở kênh SCTV14", catalog[1].command)
     }
+
+    @Test
+    fun v360_usbSyncAndPowerOffDisconnectAndExitVoiceIntents_workCleanly() {
+        // 1. Đồng bộ usb_tethering_enabled + tắt tự chia sẻ khi cắm cáp (keepAutoShareOnPlug = false)
+        val offNoAuto = DuyBoxHardwareCore.buildUsbTetherToggleCommand(enable = false, keepAutoShareOnPlug = false)
+        assertTrue(offNoAuto.contains("usb_tethering_enabled 0"))
+        assertTrue(offNoAuto.contains("setScreenUnlockedFunctions mtp"))
+        assertTrue(offNoAuto.contains("setFunctions mtp"))
+
+        val onWithAuto = DuyBoxHardwareCore.buildUsbTetherToggleCommand(enable = true, keepAutoShareOnPlug = true)
+        assertTrue(onWithAuto.contains("usb_tethering_enabled 1"))
+        assertTrue(onWithAuto.contains("setScreenUnlockedFunctions rndis"))
+        assertTrue(onWithAuto.contains("setFunctions rndis"))
+        assertTrue(DuyBoxHardwareCore.isRndisInUsbConfig("ncm,adb"))
+
+        // 2. Giọng nói "Lâm ơi tắt hết" / "tắt tivi và tắt app" / "tắt box" / "ngắt đường truyền" / "thoát ứng dụng"
+        val offBox = DuyAiBrainEngine.classifyIntent("Lâm ơi tắt box", emptyList(), "Lâm")
+        assertTrue(offBox is DuyAiBrainEngine.AiDispatchResult.TvPower && !offBox.turnOn)
+
+        val shutdownAll = DuyAiBrainEngine.classifyIntent("Lâm ơi tắt app và tivi", emptyList(), "Lâm")
+        assertTrue(
+            shutdownAll is DuyAiBrainEngine.AiDispatchResult.DisconnectOrExit &&
+                shutdownAll.powerOffTv &&
+                shutdownAll.exitApp
+        )
+
+        val disconnect = DuyAiBrainEngine.classifyIntent("Lâm ơi ngắt đường truyền", emptyList(), "Lâm")
+        assertTrue(
+            disconnect is DuyAiBrainEngine.AiDispatchResult.DisconnectOrExit &&
+                disconnect.powerOffTv &&
+                !disconnect.exitApp
+        )
+
+        val exitOnly = DuyAiBrainEngine.classifyIntent("Lâm ơi thoát ứng dụng", emptyList(), "Lâm")
+        assertTrue(
+            exitOnly is DuyAiBrainEngine.AiDispatchResult.DisconnectOrExit &&
+                !exitOnly.powerOffTv &&
+                exitOnly.exitApp
+        )
+
+        // 3. v4.0.0: Trích xuất chuẩn URL chia sẻ từ app YouTube thật của điện thoại (Share -> Chiếu lên Tivi DuyBox)
+        assertEquals(
+            "https://youtu.be/LXb3EKWsInQ?si=abc123XYZ",
+            WirelessTvCastEngine.extractFirstHttpUrl("Xem video 4K cực nét https://youtu.be/LXb3EKWsInQ?si=abc123XYZ.")
+        )
+        assertEquals(
+            "https://www.youtube.com/live/ZyXwVuTs987?feature=share",
+            WirelessTvCastEngine.extractFirstHttpUrl("Thời sự VTV1 trực tiếp: https://www.youtube.com/live/ZyXwVuTs987?feature=share")
+        )
+        assertNull(WirelessTvCastEngine.extractFirstHttpUrl("Không có đường dẫn http nào"))
+    }
 }

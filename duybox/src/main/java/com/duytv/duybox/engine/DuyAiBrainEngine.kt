@@ -37,6 +37,7 @@ object DuyAiBrainEngine {
         data class SearchAndPlayYouTube(val query: String) : AiDispatchResult()
         data class CastYouTube(val url: String, val label: String) : AiDispatchResult()
         data class TvPower(val turnOn: Boolean) : AiDispatchResult()
+        data class DisconnectOrExit(val powerOffTv: Boolean, val exitApp: Boolean) : AiDispatchResult()
         data class TvVolume(val delta: Int) : AiDispatchResult()
         data class FanSpeed(val dutyPct: Int) : AiDispatchResult()
         data class ForwardToDuyTv(val command: String) : AiDispatchResult()
@@ -258,10 +259,23 @@ object DuyAiBrainEngine {
         }
 
         return when {
-            folded.contains("tat tivi") || folded.contains("tat tv") ->
+            folded == "tat het" || folded == "tat tat ca" ||
+                folded.contains("tat app va tivi") || folded.contains("tat tivi va app") ||
+                folded.contains("tat tivi va thoat") || folded.contains("tat box va thoat") ->
+                AiDispatchResult.DisconnectOrExit(powerOffTv = true, exitApp = true)
+
+            folded == "thoat ung dung" || folded == "tat ung dung" || folded == "tat app" || folded == "dong app" ->
+                AiDispatchResult.DisconnectOrExit(powerOffTv = false, exitApp = true)
+
+            folded.contains("ngat duong truyen") || folded.contains("ngat truyen") || folded.contains("ngat ket noi") ->
+                AiDispatchResult.DisconnectOrExit(powerOffTv = true, exitApp = false)
+
+            folded.contains("tat tivi") || folded.contains("tat tv") ||
+                folded.contains("tat box") || folded.contains("tat shield") ->
                 AiDispatchResult.TvPower(turnOn = false)
 
-            folded.contains("bat tivi") || folded.contains("mo tivi") || folded.contains("bat tv") ->
+            folded.contains("bat tivi") || folded.contains("mo tivi") ||
+                folded.contains("bat tv") || folded.contains("bat box") || folded.contains("mo box") ->
                 AiDispatchResult.TvPower(turnOn = true)
 
             folded.contains("quat toi da") || folded.contains("lam mat nhanh") ->

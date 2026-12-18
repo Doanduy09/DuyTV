@@ -60,6 +60,31 @@
             android:launchMode="singleTop"
             android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode" />
 
+        <!-- Chia sẻ 1 chạm từ app YouTube thật / Chrome / TikTok / Thư viện Ảnh thẳng lên Tivi không rời ứng dụng -->
+        <activity
+            android:name=".DuyBoxShareCastActivity"
+            android:exported="true"
+            android:label="📺 Chiếu lên Tivi (DuyBox)"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
+
         <!-- Ô Cài Đặt Nhanh (Quick Settings Tile) bật/tắt USB Internet 1 chạm bất chấp Chế độ Máy bay -->
         <service
             android:name=".UsbTetherQuickTileService"
