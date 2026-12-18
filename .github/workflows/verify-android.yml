@@ -6,6 +6,7 @@ on:
     paths:
       - 'app/**'
       - 'launcher/**'
+      - 'duybox/**'
       - 'gradle/**'
       - '*.gradle.kts'
       - 'gradle.properties'
@@ -35,7 +36,7 @@ jobs:
           java-version: '17'
           cache: gradle
       - name: Chạy kiểm thử và biên dịch hai ứng dụng
-        run: bash gradlew :app:lintDebug :app:testDebugUnitTest :launcher:testDebugUnitTest :app:assembleDebug :launcher:assembleDebug --stacktrace
+        run: bash gradlew :app:lintDebug :app:testDebugUnitTest :launcher:testDebugUnitTest :duybox:testDebugUnitTest :app:assembleDebug :launcher:assembleDebug :duybox:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v7
         with:
           name: DuyTV-debug
@@ -44,3 +45,4 @@ jobs:
           path: |
             app/build/outputs/apk/debug/*.apk
             launcher/build/outputs/apk/debug/*.apk
+            duybox/build/outputs/apk/debug/*.apk

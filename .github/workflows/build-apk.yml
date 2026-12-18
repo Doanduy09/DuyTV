@@ -22,6 +22,7 @@ on:
       - '.config'
       - 'config/**'
       - 'app/**'
+      - 'launcher/**'
       - 'duybox/**'
       - 'firmware/**'
       - 'gradle/**'
@@ -248,6 +249,11 @@ jobs:
             const lp = './config/launcher_version.json';
             if (fs.existsSync(lp)) {
               const lv = JSON.parse(fs.readFileSync(lp, 'utf8'));
+              const lg = fs.existsSync('./launcher/build.gradle.kts') ? fs.readFileSync('./launcher/build.gradle.kts', 'utf8') : '';
+              const lvc = lg.match(/^\s*versionCode\s*=\s*(\d+)\s*$/m)?.[1];
+              const lvn = lg.match(/^\s*versionName\s*=\s*"([\d.]+)"\s*$/m)?.[1];
+              if (lvc) lv.versionCode = Number(lvc);
+              if (lvn) lv.versionName = lvn;
               lv.sha256 = process.env.LAUNCHER_SHA256;
               lv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/v' + v.versionName + '-build-' + v.versionCode + '/DuyLauncher-Latest.apk';
               fs.writeFileSync(lp, JSON.stringify(lv, null, 2) + '\n', 'utf8');
