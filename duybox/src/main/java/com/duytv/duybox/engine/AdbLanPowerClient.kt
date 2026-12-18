@@ -205,19 +205,26 @@ object AdbLanPowerClient {
         else -> null
     }
 
+    /**
+     * Tuyệt đối mặc định `allowInteractivePairing = false` để KHÔNG BAO GIỜ tự bật bảng "Allow Network debugging?"
+     * chắn ngang màn hình Tivi khi người dùng bấm Truyền/Điều khiển từ DuyBox!
+     * - Nếu Tivi đã từng cấp quyền ADB trước đó -> ký xác thực ngầm 15ms không hiện bất kỳ bảng hỏi nào.
+     * - Nếu Tivi chưa cấp quyền ADB -> trả `false` ngay trong 15ms để chuyển mượt sang giao thức chuẩn Google Cast v2 (:8009) / DLNA / DIAL!
+     */
     fun sendKeyEvent(
         context: Context,
         hostIp: String,
         keyCode: Int,
         port: Int = 5555,
-        pairingWaitMs: Int = 12_000
+        pairingWaitMs: Int = 0,
+        allowInteractivePairing: Boolean = false
     ): Boolean = executeShellCommand(
         context = context,
         hostIp = hostIp,
         shellCommand = "input keyevent $keyCode",
         port = port,
         pairingWaitMs = pairingWaitMs,
-        allowInteractivePairing = pairingWaitMs > 0
+        allowInteractivePairing = allowInteractivePairing
     )
 
     /**

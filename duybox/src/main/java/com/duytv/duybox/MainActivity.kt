@@ -403,6 +403,12 @@ internal fun DuyBoxUltraHome(
             activeTargetName = WirelessTvCastEngine.friendlyTvName(reconnected.ip, reconnected.name)
             sessionLocked = true
             statusBanner = "🟢 Đã tự tìm & giữ kết nối $activeTargetName (${reconnected.ip})!"
+            // Vẫn quét ngầm toàn mạng LAN để tự nhận diện tất cả Tivi / TV Box mới khác trong nhà mà không chặn luồng chính
+            launch(Dispatchers.IO) {
+                WirelessTvCastEngine.discoverWirelessTvs(context)
+                val refreshed = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                withContext(Dispatchers.Main) { knownTvsStatus = refreshed }
+            }
         } else {
             withContext(Dispatchers.IO) { WirelessTvCastEngine.discoverWirelessTvs(context) }
         }
@@ -756,7 +762,7 @@ internal fun DuyBoxUltraHome(
                 knownTvsStatus.firstOrNull { it.ip == curIp }?.reachable == true ||
                 activeTvLive.online
 
-            if (!lockedNow && autoConnectTv && curIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            if (!lockedNow && autoConnectTv) {
                 val hit = WirelessTvCastEngine.tryAutoReconnectSavedTv(context)
                 if (hit != null) {
                     lockedNow = true
@@ -822,7 +828,21 @@ internal fun DuyBoxUltraHome(
                     )
                     msg
                 } else if (card.command != null) {
-                    val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, card.command)
+                    val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(
+                        context = context,
+                        command = card.command,
+                        directFallbackStreamUrl = card.streamUrl,
+                        directFallbackTitle = card.title
+                    )
+                    msg
+                } else if (card.streamUrl != null) {
+                    val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = card.streamUrl,
+                        title = card.title,
+                        usePhoneProxy = true,
+                        isLiveStreamHint = true
+                    )
                     msg
                 } else {
                     "⚠️ Nội dung trống"
@@ -1401,7 +1421,12 @@ internal fun DuyBoxUltraHome(
                 channels = tvChannelsCatalog,
                 onPickChannel = { ch ->
                     scope.launch {
-                        val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, ch.command)
+                        val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(
+                            context = context,
+                            command = ch.command,
+                            directFallbackStreamUrl = ch.streamUrl,
+                            directFallbackTitle = ch.title
+                        )
                         statusBanner = msg
                     }
                 },

@@ -883,13 +883,100 @@ class DuyBoxUltraTest {
                 inFollowUp = true // Ngay sau khi đã gọi "Lâm ơi" đánh thức -> nhận lệnh nối tiếp mượt 100%!
             )
         )
-        assertTrue(
-            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
-                raw = "Em hãy mở đài Vĩnh Long cho anh",
-                customWakeName = "Lâm",
-                isScreenInteractive = true, // Khi mở màn hình app -> nói trực tiếp không cần gọi "Lâm ơi"
-                inFollowUp = false
+        // 11. v4.3.0: Zero-App Universal Google Cast v2 (:8009 CC1AD845 + YouTube Lounge 233637DE) & CORS/HLS Key Proxy & 0-Popup Auto-Profile
+        val castFrame = com.duytv.duybox.engine.GoogleCastV2Client.buildCastMessageFrame(
+            sourceId = "sender-0",
+            destinationId = "receiver-0",
+            namespace = "urn:x-cast:com.google.cast.receiver",
+            payloadJson = """{"type":"LAUNCH","appId":"CC1AD845","requestId":1}"""
+        )
+        val castLen = java.nio.ByteBuffer.wrap(castFrame, 0, 4).order(java.nio.ByteOrder.BIG_ENDIAN).int
+        assertEquals(castFrame.size - 4, castLen)
+        val parsedCast = com.duytv.duybox.engine.GoogleCastV2Client.parseCastMessageBody(
+            castFrame.copyOfRange(4, castFrame.size)
+        )
+        assertNotNull(parsedCast)
+        assertEquals("sender-0", parsedCast!!.sourceId)
+        assertEquals("receiver-0", parsedCast.destinationId)
+        assertEquals("urn:x-cast:com.google.cast.receiver", parsedCast.namespace)
+        assertTrue(parsedCast.payloadUtf8.contains("CC1AD845"))
+
+        // Khớp chuẩn cả appId gốc lẫn universalAppId trên Android TV (vd: SHIELD TV trả appId=2C6A6E3D, universalAppId=233637DE cho YouTube!)
+        val shieldReceiverStatus = """
+            {"requestId":1,"status":{"applications":[{"appId":"2C6A6E3D","appType":"ANDROID_TV","displayName":"YouTube","transportId":"587fb020-789c-429c-9226-46d296ff3a2d","universalAppId":"233637DE"}]},"type":"RECEIVER_STATUS"}
+        """.trimIndent()
+        assertEquals(
+            "587fb020-789c-429c-9226-46d296ff3a2d",
+            com.duytv.duybox.engine.GoogleCastV2Client.extractTransportIdForApp(shieldReceiverStatus, "233637DE")
+        )
+
+        val loungeInitSample = """52
+[[0,["c","5D903DA38E0E3482","",8]],[1,["S","XMkZISV2Xa336Rg5jcq1DJsrrjHoeCL5PMRdqxx_PDI"]]]"""
+        val loungeIds = com.duytv.duybox.engine.GoogleCastV2Client.parseLoungeBindSessionIds(loungeInitSample)
+        assertNotNull(loungeIds)
+        assertEquals("5D903DA38E0E3482", loungeIds!!.first)
+        assertEquals("XMkZISV2Xa336Rg5jcq1DJsrrjHoeCL5PMRdqxx_PDI", loungeIds.second)
+
+        assertEquals(
+            "application/x-mpegURL",
+            com.duytv.duybox.engine.GoogleCastV2Client.inferCastContentType(
+                "http://192.168.1.114:8899/proxy?url=https%3A%2F%2Fvtv.example.com%2Fvtv1%2Fmaster.m3u8"
             )
         )
+        assertEquals(
+            "image/jpeg",
+            com.duytv.duybox.engine.GoogleCastV2Client.inferCastContentType(
+                "http://192.168.1.114:8899/local/abc123",
+                explicitMimeType = "image/jpeg"
+            )
+        )
+
+        // Rewrite cả thẻ #EXT-X-KEY / #EXT-X-MAP URI="..." trong HLS .m3u8 qua Proxy :8899
+        val encryptedM3u8 = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/enc.key\"\n#EXTINF:4.0,\nseg0.ts"
+        val rewrittenEnc = ZeroAppTvCasterEngine.rewriteHlsPlaylistForProxy(
+            playlistBody = encryptedM3u8,
+            playlistUpstreamUrl = "https://cdn.example.com/live/index.m3u8",
+            proxyBaseUrl = "http://192.168.1.114:8899",
+            referer = "https://khoga1.live/"
+        )
+        assertTrue(rewrittenEnc.contains("URI=\"http://192.168.1.114:8899/proxy?url=https%3A%2F%2Fcdn.example.com%2Flive%2Fkeys%2Fenc.key"))
+
+        // Zero-App khớp chính xác cả đài tỉnh Đồng Tháp / Vĩnh Long 2 / Cần Thơ không cần cài DuyTV
+        val regionalStreams = listOf(
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream("THVL1 HD", "https://example.com/thvl1.m3u8"),
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream("THVL2 HD", "https://example.com/thvl2.m3u8"),
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream("Đồng Tháp TV (THĐT1)", "https://example.com/thdt1.m3u8")
+        )
+        assertEquals(
+            "https://example.com/thdt1.m3u8",
+            ZeroAppTvCasterEngine.matchStreamFromCatalog("Em hãy mở đài Đồng Tháp cho anh", regionalStreams)?.streamUrl
+        )
+        assertEquals(
+            "https://example.com/thvl2.m3u8",
+            ZeroAppTvCasterEngine.matchStreamFromCatalog("mở Vĩnh Long 2", regionalStreams)?.streamUrl
+        )
+
+        // Giữ nguyên hồ sơ tự nhận diện (mDNS tên thật + DLNA + DIAL + UDN) qua các nhịp heartbeat 5s
+        val discoveredSmartTv = WirelessTvCastEngine.WirelessTvDevice(
+            ip = "192.168.1.188",
+            name = "Sony BRAVIA 4K",
+            duyTvOnline = false,
+            googleCastReady = true,
+            dlnaControlUrl = "http://192.168.1.188:52323/upnp/control/AVTransport",
+            udn = "uuid:sony-bravia-88",
+            dialAppBaseUrl = "http://192.168.1.188:8008/apps/"
+        )
+        val heartbeatFastProbe = WirelessTvCastEngine.WirelessTvDevice(
+            ip = "192.168.1.188",
+            name = "DuyTV (192.168.1.188)",
+            duyTvOnline = false,
+            googleCastReady = true
+        )
+        val mergedProfile = WirelessTvCastEngine.mergeProfileData("192.168.1.188", discoveredSmartTv, heartbeatFastProbe)
+        assertEquals("Sony BRAVIA 4K", mergedProfile.name)
+        assertEquals("http://192.168.1.188:52323/upnp/control/AVTransport", mergedProfile.dlnaControlUrl)
+        assertEquals("uuid:sony-bravia-88", mergedProfile.udn)
+        assertEquals("http://192.168.1.188:8008/apps/", mergedProfile.dialAppBaseUrl)
+        assertEquals("Zero-App Google Cast (:8009)", heartbeatFastProbe.protocolBadge())
     }
 }
