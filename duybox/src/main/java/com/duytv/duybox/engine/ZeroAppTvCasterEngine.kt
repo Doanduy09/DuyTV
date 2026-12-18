@@ -77,7 +77,8 @@ object ZeroAppTvCasterEngine {
         val token: String,
         val uri: Uri,
         val mimeType: String,
-        val title: String
+        val title: String,
+        val cachedFile: java.io.File? = null
     )
 
     data class WebReceiverState(
@@ -396,15 +397,51 @@ object ZeroAppTvCasterEngine {
         }
     }
 
-    fun registerLocalMediaUri(context: Context, uri: Uri, title: String = "Media từ Điện Thoại"): LocalMediaEntry {
+    fun registerLocalMediaUri(
+        context: Context,
+        uri: Uri,
+        title: String = "Media từ Điện Thoại",
+        explicitMimeHint: String? = null,
+        snapshotBeforeActivityFinish: Boolean = false
+    ): LocalMediaEntry {
         ensureServerRunning(context)
-        val mime = try {
-            context.applicationContext.contentResolver.getType(uri)
+        val rawMime = try {
+            context.contentResolver.getType(uri)
         } catch (_: Exception) {
             null
-        } ?: "video/mp4"
+        } ?: explicitMimeHint?.takeIf { !it.contains("*") }
+        val mime = rawMime ?: "video/mp4"
         val token = UUID.randomUUID().toString().replace("-", "").take(12)
-        val entry = LocalMediaEntry(token = token, uri = uri, mimeType = mime, title = title)
+
+        var snapFile: java.io.File? = null
+        if (snapshotBeforeActivityFinish) {
+            try {
+                try {
+                    context.grantUriPermission(context.packageName, uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {}
+                val afd = try { context.contentResolver.openAssetFileDescriptor(uri, "r") } catch (_: Exception) { null }
+                val knownLen = afd?.length ?: -1L
+                afd?.close()
+                // Ảnh & video ngắn <= 32MB: snapshot nhanh vào cacheDir trước khi Activity Chia sẻ finish() thu hồi URI grant!
+                if (knownLen in 1L..(32L * 1024L * 1024L) || (knownLen <= 0L && mime.startsWith("image/", true))) {
+                    val dir = java.io.File(context.applicationContext.cacheDir, "zeroapp_shared").apply { mkdirs() }
+                    dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(6)?.forEach { try { it.delete() } catch (_: Exception) {} }
+                    val ext = when {
+                        mime.contains("png", true) -> ".png"
+                        mime.contains("webp", true) -> ".webp"
+                        mime.startsWith("image/", true) -> ".jpg"
+                        else -> ".mp4"
+                    }
+                    val target = java.io.File(dir, "$token$ext")
+                    context.contentResolver.openInputStream(uri)?.use { inp ->
+                        target.outputStream().use { out -> inp.copyTo(out, 32 * 1024) }
+                    }
+                    if (target.exists() && target.length() > 0L) snapFile = target
+                }
+            } catch (_: Exception) {}
+        }
+
+        val entry = LocalMediaEntry(token = token, uri = uri, mimeType = mime, title = title, cachedFile = snapFile)
         if (localMediaMap.size > 16) localMediaMap.clear()
         localMediaMap[token] = entry
         return entry
@@ -821,9 +858,18 @@ object ZeroAppTvCasterEngine {
     ) {
         val resolver = context.applicationContext.contentResolver
         try {
-            val afd = resolver.openAssetFileDescriptor(entry.uri, "r")
-            val totalLen = afd?.length ?: -1L
-            afd?.close()
+            val snap = entry.cachedFile?.takeIf { it.exists() && it.length() > 0L }
+            val totalLen = if (snap != null) {
+                snap.length()
+            } else {
+                val afd = resolver.openAssetFileDescriptor(entry.uri, "r")
+                val len = afd?.length ?: -1L
+                afd?.close()
+                len
+            }
+            val openStream: () -> java.io.InputStream? = {
+                if (snap != null) snap.inputStream() else resolver.openInputStream(entry.uri)
+            }
 
             if (totalLen > 0L && !rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
                 val rangeSpec = rangeHeader.removePrefix("bytes=").substringBefore(",")
@@ -842,7 +888,7 @@ object ZeroAppTvCasterEngine {
                     "Connection: close\r\n\r\n"
                 out.write(hdr.toByteArray(Charsets.US_ASCII))
                 if (!headOnly) {
-                    resolver.openInputStream(entry.uri)?.use { inp ->
+                    openStream()?.use { inp ->
                         var skipLeft = start
                         while (skipLeft > 0) {
                             val skipped = inp.skip(skipLeft)
@@ -874,7 +920,7 @@ object ZeroAppTvCasterEngine {
                 .toString()
             out.write(hdr.toByteArray(Charsets.US_ASCII))
             if (!headOnly) {
-                resolver.openInputStream(entry.uri)?.use { inp ->
+                openStream()?.use { inp ->
                     val buf = ByteArray(32 * 1024)
                     while (true) {
                         val r = inp.read(buf)
