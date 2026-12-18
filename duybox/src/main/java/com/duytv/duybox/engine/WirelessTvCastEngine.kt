@@ -13,6 +13,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -22,6 +24,7 @@ import org.json.JSONObject
 import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Động Cơ Truyền & Điều Khiển TV Không Dây Qua Wi-Fi (Wireless Wi-Fi Cast & Flagship 2026 Companion):
@@ -38,10 +41,17 @@ object WirelessTvCastEngine {
     private const val KEY_TARGET_IP = "active_target_tv_ip"
     private const val KEY_TARGET_NAME = "active_target_tv_name"
     private const val KEY_TARGET_DLNA_URL = "active_target_dlna_url"
+    private const val KEY_TARGET_UDN = "active_target_udn"
+    private const val KEY_TARGET_DIAL_URL = "active_target_dial_url"
     private const val KEY_REMEMBERED_IPS = "remembered_tv_ips"
     private const val KEY_ASK_TV_BEFORE_CAST = "ask_tv_before_cast"
+    private const val KEY_AUTO_CONNECT_TV = "auto_connect_tv_enabled"
 
     const val LOCAL_HOST_IP = "127.0.0.1"
+
+    // Khóa phiên kết nối trong suốt thời gian mở app: chọn 1 lần -> giữ kết nối xuyên suốt không hỏi lại!
+    private val sessionLocked = AtomicBoolean(false)
+    private val reconnectMutex = Mutex()
 
     private val fastProbeClient = OkHttpClient.Builder()
         .connectTimeout(420, TimeUnit.MILLISECONDS)
@@ -61,6 +71,8 @@ object WirelessTvCastEngine {
         val duyTvOnline: Boolean,
         val googleCastReady: Boolean,
         val dlnaControlUrl: String? = null,
+        val udn: String = "",
+        val dialAppBaseUrl: String? = null,
         val nowPlayingTitle: String = "",
         val isPlaying: Boolean = false,
         val availableServers: List<String> = emptyList()
@@ -148,18 +160,165 @@ object WirelessTvCastEngine {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_TARGET_DLNA_URL, null)?.takeIf { it.isNotBlank() }
 
-    fun setActiveTarget(context: Context, ip: String, name: String, dlnaControlUrl: String? = null) {
+    fun getActiveTargetUdn(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TARGET_UDN, "").orEmpty().trim()
+
+    fun getActiveTargetDialUrl(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TARGET_DIAL_URL, null)?.takeIf { it.isNotBlank() }
+
+    fun setActiveTarget(
+        context: Context,
+        ip: String,
+        name: String,
+        dlnaControlUrl: String? = null,
+        udn: String? = null,
+        dialAppBaseUrl: String? = null,
+        lockCurrentSession: Boolean = true
+    ) {
         val cleanIp = ip.trim().ifBlank { LOCAL_HOST_IP }
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val remembered = getRememberedIps(context).toMutableSet()
         if (cleanIp != LOCAL_HOST_IP) remembered.add(cleanIp)
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_TARGET_IP, cleanIp)
             .putString(KEY_TARGET_NAME, name.trim().ifBlank { cleanIp })
-            .putString(KEY_TARGET_DLNA_URL, dlnaControlUrl.orEmpty().trim())
             .putStringSet(KEY_REMEMBERED_IPS, remembered)
-            .apply()
+        if (dlnaControlUrl != null) editor.putString(KEY_TARGET_DLNA_URL, dlnaControlUrl.trim())
+        if (udn != null) editor.putString(KEY_TARGET_UDN, udn.trim())
+        if (dialAppBaseUrl != null) editor.putString(KEY_TARGET_DIAL_URL, dialAppBaseUrl.trim())
+        editor.apply()
+        if (lockCurrentSession) {
+            sessionLocked.set(true)
+        }
     }
+
+    // [VERIFIED-GOLDEN: persistent-cast-session-and-auto-reconnect | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    fun isSessionLocked(): Boolean = sessionLocked.get()
+
+    fun lockSession() {
+        sessionLocked.set(true)
+    }
+
+    fun disconnectSession() {
+        sessionLocked.set(false)
+    }
+
+    fun isWifiSessionActive(context: Context): Boolean =
+        sessionLocked.get() && getActiveTargetIp(context) != LOCAL_HOST_IP
+
+    /**
+     * Công tắc Tự động tìm & kết nối lại Tivi/Box đã lưu khi mở app hoặc khởi động lại máy (Mặc định: BẬT).
+     */
+    fun isAutoConnectTvEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_CONNECT_TV, true)
+
+    fun setAutoConnectTvEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_CONNECT_TV, enabled).apply()
+    }
+
+    /**
+     * Quyết định có cần mở hộp thoại "Truyền vào Tivi nào?" khi bấm kênh/phim không:
+     * - Chọn 1 lần duy nhất -> khóa phiên (`isSessionLocked = true`) -> mọi lần bấm tiếp theo truyền thẳng 0ms KHÔNG hỏi lại!
+     * - Chỉ hỏi khi: chưa khóa phiên nào (vd: vừa mở app mà tắt Auto-Connect, hoặc chưa từng chọn TV),
+     *   HOẶC Tivi Wi-Fi đang chọn bị rút nguồn / mất kết nối hoàn toàn.
+     */
+    fun shouldPromptTvPickerOnAction(
+        isSessionLocked: Boolean,
+        activeTargetIp: String,
+        isActiveTargetReachable: Boolean
+    ): Boolean {
+        if (!isSessionLocked) return true
+        val clean = activeTargetIp.trim()
+        if (clean == LOCAL_HOST_IP) return false
+        return !isActiveTargetReachable
+    }
+
+    /**
+     * Tìm lại đúng Tivi/TV Box đã lưu trên mạng LAN ngay cả khi Router cấp IP DHCP mới sau khi khởi động lại:
+     * Ưu tiên khớp mã phần cứng UDN -> khớp IP cũ -> khớp Tên Tivi thân thiện (SHIELD TV / Tivi SHARP / Samsung...).
+     */
+    fun relocateSavedTvOnLan(
+        savedIp: String,
+        savedFriendlyName: String,
+        savedUdn: String,
+        discovered: List<WirelessTvDevice>
+    ): WirelessTvDevice? {
+        val wifiCandidates = discovered.filter { !it.isLocal }
+        if (wifiCandidates.isEmpty()) return null
+        val cleanUdn = savedUdn.trim()
+        if (cleanUdn.isNotEmpty()) {
+            wifiCandidates.firstOrNull { it.udn.equals(cleanUdn, ignoreCase = true) }?.let { return it }
+        }
+        val cleanIp = savedIp.trim()
+        if (cleanIp.isNotEmpty() && cleanIp != LOCAL_HOST_IP) {
+            wifiCandidates.firstOrNull { it.ip == cleanIp }?.let { return it }
+        }
+        val targetFriendly = friendlyTvName(cleanIp, savedFriendlyName).trim()
+        if (targetFriendly.isNotEmpty() && targetFriendly != "Máy này") {
+            wifiCandidates.firstOrNull {
+                friendlyTvName(it.ip, it.name).equals(targetFriendly, ignoreCase = true)
+            }?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Tự động tìm & khôi phục kết nối tới Tivi/Box lần trước ngay khi mở app / khởi động lại:
+     * 1) Thăm dò siêu tốc IP đã lưu (<450ms). Nếu thấy -> khóa phiên kết nối ngay lập tức!
+     * 2) Nếu IP cũ không phản hồi (đổi IP DHCP hoặc TV chỉ mở DLNA), quét song song LAN và khớp UDN / Tên Tivi để tự cập nhật IP mới!
+     */
+    suspend fun tryAutoReconnectSavedTv(context: Context): WirelessTvDevice? = withContext(Dispatchers.IO) {
+        reconnectMutex.withLock {
+            if (!isAutoConnectTvEnabled(context)) return@withLock null
+            val savedIp = getActiveTargetIp(context)
+            if (savedIp == LOCAL_HOST_IP) return@withLock null
+            val savedName = getActiveTargetName(context)
+            val savedUdn = getActiveTargetUdn(context)
+
+            // Bước 1: Fast-probe IP đã lưu (<450ms)
+            probeSingleHost(savedIp)?.let { fastHit ->
+                val dlnaUrl = getActiveTargetDlnaUrl(context)
+                    ?: if (fastHit.duyTvOnline) "http://$savedIp:8888/upnp/control/AVTransport" else null
+                val merged = fastHit.copy(dlnaControlUrl = dlnaUrl)
+                setActiveTarget(
+                    context = context,
+                    ip = merged.ip,
+                    name = merged.name,
+                    dlnaControlUrl = merged.dlnaControlUrl,
+                    lockCurrentSession = true
+                )
+                return@withLock merged
+            }
+
+            // Bước 2: Quét toàn mạng LAN (mDNS + SSDP DLNA/DIAL + Subnet :8888) phòng trường hợp TV đổi IP sau khi khởi động lại
+            val discovered = discoverWirelessTvs(context)
+            val relocated = relocateSavedTvOnLan(savedIp, savedName, savedUdn, discovered)
+            if (relocated != null) {
+                setActiveTarget(
+                    context = context,
+                    ip = relocated.ip,
+                    name = relocated.name,
+                    dlnaControlUrl = relocated.dlnaControlUrl,
+                    udn = relocated.udn.ifBlank { null },
+                    dialAppBaseUrl = relocated.dialAppBaseUrl,
+                    lockCurrentSession = true
+                )
+                return@withLock relocated
+            }
+            null
+        }
+    }
+
+    suspend fun awaitReconnectProbeIfBusy() {
+        if (reconnectMutex.isLocked) {
+            reconnectMutex.withLock { /* chờ nhịp auto-reconnect khởi động hoàn tất (<450ms) tránh bật popup oan */ }
+        }
+    }
+    // [/VERIFIED-GOLDEN]
 
     fun getRememberedIps(context: Context): Set<String> {
         val saved = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -182,7 +341,7 @@ object WirelessTvCastEngine {
      */
     fun isAskTvBeforeCastEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ASK_TV_BEFORE_CAST, true)
+            .getBoolean(KEY_ASK_TV_BEFORE_CAST, false)
 
     fun setAskTvBeforeCastEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -397,6 +556,8 @@ object WirelessTvCastEngine {
                     when {
                         probed != null && dlna != null -> probed.copy(
                             dlnaControlUrl = dlna.avTransportControlUrl,
+                            udn = dlna.udn,
+                            dialAppBaseUrl = dlna.dialAppBaseUrl,
                             name = if (probed.name.startsWith("DuyTV (")) dlna.friendlyName else probed.name
                         )
                         probed != null -> probed.copy(
@@ -407,7 +568,9 @@ object WirelessTvCastEngine {
                             name = dlna.friendlyName,
                             duyTvOnline = false,
                             googleCastReady = false,
-                            dlnaControlUrl = dlna.avTransportControlUrl
+                            dlnaControlUrl = dlna.avTransportControlUrl,
+                            udn = dlna.udn,
+                            dialAppBaseUrl = dlna.dialAppBaseUrl
                         )
                         else -> null
                     }
@@ -500,7 +663,32 @@ object WirelessTvCastEngine {
                 val launched = CecAndTvControlBridge.launchDuyTvApp(context)
                 return@withContext launched to if (launched) "📺 Đang mở DuyTV cục bộ..." else "⚠️ Chưa cài DuyTV cục bộ"
             }
-            false to "⚠️ Không kết nối được $name ($ip:8888) — hãy mở DuyTV trên Tivi trước."
+
+            // Dự phòng Zero-App cho Tivi KHÔNG cài DuyTV: tự chuyển lệnh mở kênh sang luồng HLS DLNA Proxy :8899 + Web /tv!
+            val dlnaCtrl = getActiveTargetDlnaUrl(context)
+            val lowerCmd = command.trim().lowercase()
+            if (!dlnaCtrl.isNullOrBlank()) {
+                val dlnaAction = when {
+                    lowerCmd.contains("tạm dừng") || lowerCmd == "pause" -> "Pause"
+                    lowerCmd.contains("tiếp tục") || lowerCmd == "play" -> "Play"
+                    lowerCmd == "dừng" || lowerCmd == "stop" -> "Stop"
+                    else -> null
+                }
+                if (dlnaAction != null && ZeroAppTvCasterEngine.sendDlnaTransportAction(dlnaCtrl, dlnaAction)) {
+                    return@withContext true to "📡 Đã điều khiển Zero-App DLNA ($dlnaAction) trên $name!"
+                }
+            }
+            val zeroAppStream = ZeroAppTvCasterEngine.resolveZeroAppStreamForCommand(command)
+            if (zeroAppStream != null) {
+                return@withContext castVideoUrlToActiveTv(
+                    context = context,
+                    mediaUrl = zeroAppStream.streamUrl,
+                    title = zeroAppStream.title,
+                    usePhoneProxy = true
+                )
+            }
+
+            false to "⚠️ Không kết nối được $name ($ip) — hãy kiểm tra Tivi đã bật nguồn/Wi-Fi chưa."
         }
 
     /**
@@ -567,10 +755,28 @@ object WirelessTvCastEngine {
             }
         } catch (_: Exception) {}
 
-        // 2. Zero-App DLNA UPnP AVTransport (SetAVTransportURI + Play) cho mọi TV Samsung/LG/Sony chưa cài app!
-        val targetDlnaUrl = dlnaCtrl ?: "http://$ip:8888/upnp/control/AVTransport"
-        if (ZeroAppTvCasterEngine.castToDlnaRenderer(targetDlnaUrl, effectiveUrl, title, isPhoto = false)) {
-            return@withContext true to "📡 Đã chiếu Zero-App DLNA (Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}) sang $name!"
+        // 2. Nếu là link YouTube 4K/8K mà Tivi KHÔNG cài DuyTV -> gọi thẳng app YouTube gốc trên Smart TV qua chuẩn DIAL (:8008 / :8080)!
+        if (isYt) {
+            val dialBase = getActiveTargetDialUrl(context)
+            if (ZeroAppTvCasterEngine.launchYouTubeViaDial(ip, cleanUrl, dialBase)) {
+                return@withContext true to "▶️ Đã mở YouTube 4K không cần cài app (DIAL) trên $name!"
+            }
+            val vid = ZeroAppTvCasterEngine.extractYouTubeVideoId(cleanUrl)
+            if (vid != null) {
+                ZeroAppTvCasterEngine.updateWebReceiverMedia(
+                    "https://www.youtube.com/embed/$vid?autoplay=1",
+                    isPhoto = false,
+                    title = title
+                )
+            }
+        }
+
+        // 3. Zero-App DLNA UPnP AVTransport (SetAVTransportURI + DIDL-Lite + Play) cho mọi TV Samsung/LG/Sony chưa cài app!
+        if (!isYt) {
+            val targetDlnaUrl = dlnaCtrl ?: "http://$ip:8888/upnp/control/AVTransport"
+            if (ZeroAppTvCasterEngine.castToDlnaRenderer(targetDlnaUrl, effectiveUrl, title, isPhoto = false)) {
+                return@withContext true to "📡 Đã chiếu Zero-App DLNA (Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}) sang $name!"
+            }
         }
 
         val webHint = phoneIp?.let { " Hoặc mở trình duyệt TV vào http://$it:${ZeroAppTvCasterEngine.PROXY_PORT}/tv" }.orEmpty()

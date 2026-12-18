@@ -61,7 +61,10 @@ object VoiceAntiNoiseBridge {
     @Volatile private var ttsInstance: TextToSpeech? = null
     @Volatile private var ttsReady: Boolean = false
     @Volatile private var ttsInitInProgress: Boolean = false
+    @Volatile private var ttsSpeakingUntilMs: Long = 0L
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+
+    fun isTtsCurrentlyActive(): Boolean = System.currentTimeMillis() < ttsSpeakingUntilMs
 
     private fun configureTts(tts: TextToSpeech, engineLabel: String) {
         val vi = Locale.forLanguageTag("vi-VN")
@@ -151,10 +154,12 @@ object VoiceAntiNoiseBridge {
         val finishOnce = {
             if (!completed) {
                 completed = true
+                ttsSpeakingUntilMs = System.currentTimeMillis() + 320L
                 mainHandler.post(onComplete)
             }
         }
         try {
+            ttsSpeakingUntilMs = System.currentTimeMillis() + 6200L
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
@@ -472,6 +477,7 @@ object VoiceAntiNoiseBridge {
                 spokenReply = ""
             )
         }
+        val targetIp = WirelessTvCastEngine.getActiveTargetIp(context)
         val targetName = WirelessTvCastEngine.getActiveTargetName(context)
         val memories = DuyAiBrainEngine.loadMemories(context)
         return when (val res = DuyAiBrainEngine.classifyIntent(rawText, memories, wakeName)) {
@@ -533,7 +539,13 @@ object VoiceAntiNoiseBridge {
             is DuyAiBrainEngine.AiDispatchResult.TvVolume -> {
                 val ep = if (res.delta > 0) "/api/cec/vol_up" else "/api/cec/vol_down"
                 CecAndTvControlBridge.sendEsp32CecAction(context, ep)
-                val reply = if (res.delta > 0) "Dạ, đã tăng âm lượng Tivi ạ." else "Dạ, đã giảm âm lượng Tivi ạ."
+                if (targetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    WirelessTvCastEngine.sendCommandToActiveTv(
+                        context,
+                        if (res.delta > 0) "tăng âm lượng" else "giảm âm lượng"
+                    )
+                }
+                val reply = if (res.delta > 0) "Dạ, đã tăng âm lượng $targetName ạ." else "Dạ, đã giảm âm lượng $targetName ạ."
                 CommandExecutionOutcome(uiBanner = "🔊 $reply", spokenReply = reply)
             }
             is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv -> {

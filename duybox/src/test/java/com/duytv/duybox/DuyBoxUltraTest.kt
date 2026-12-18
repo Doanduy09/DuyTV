@@ -310,4 +310,105 @@ class DuyBoxUltraTest {
         assertTrue(!WirelessTvCastEngine.shouldShowTvPickerBeforeCast(askEveryTime = false, activeTargetIp = "192.168.1.218", isActiveTargetReachable = true))
         assertTrue(WirelessTvCastEngine.shouldShowTvPickerBeforeCast(askEveryTime = false, activeTargetIp = "192.168.1.218", isActiveTargetReachable = false))
     }
+
+    @Test
+    fun smartPersistentSession_autoRelocatesAfterRebootAndSupportsZeroAppTvs() {
+        // 1. Chọn 1 lần duy nhất -> giữ suốt phiên (0 popup ở các lần bấm tiếp theo!)
+        assertTrue(
+            WirelessTvCastEngine.shouldPromptTvPickerOnAction(
+                isSessionLocked = false,
+                activeTargetIp = "192.168.1.218",
+                isActiveTargetReachable = true
+            )
+        )
+        assertTrue(
+            !WirelessTvCastEngine.shouldPromptTvPickerOnAction(
+                isSessionLocked = true,
+                activeTargetIp = "192.168.1.218",
+                isActiveTargetReachable = true
+            )
+        )
+        assertTrue(
+            !WirelessTvCastEngine.shouldPromptTvPickerOnAction(
+                isSessionLocked = true,
+                activeTargetIp = "127.0.0.1",
+                isActiveTargetReachable = false
+            )
+        )
+        assertTrue(
+            WirelessTvCastEngine.shouldPromptTvPickerOnAction(
+                isSessionLocked = true,
+                activeTargetIp = "192.168.1.218",
+                isActiveTargetReachable = false
+            )
+        )
+
+        // 2. Tự tìm lại đúng Tivi sau khi khởi động lại dù Router cấp IP DHCP mới (khớp theo UDN hoặc Tên Tivi)
+        val discoveredAfterReboot = listOf(
+            WirelessTvCastEngine.WirelessTvDevice(
+                ip = "192.168.1.55",
+                name = "SHIELD",
+                duyTvOnline = true,
+                googleCastReady = true,
+                udn = "uuid:shield-pro-2026"
+            ),
+            WirelessTvCastEngine.WirelessTvDevice(
+                ip = "192.168.1.88",
+                name = "AQUOS-4KTVX17",
+                duyTvOnline = true,
+                googleCastReady = true
+            )
+        )
+        val relocatedByUdn = WirelessTvCastEngine.relocateSavedTvOnLan(
+            savedIp = "192.168.1.218",
+            savedFriendlyName = "SHIELD TV",
+            savedUdn = "uuid:shield-pro-2026",
+            discovered = discoveredAfterReboot
+        )
+        assertNotNull(relocatedByUdn)
+        assertEquals("192.168.1.55", relocatedByUdn!!.ip)
+
+        val relocatedByName = WirelessTvCastEngine.relocateSavedTvOnLan(
+            savedIp = "192.168.1.170",
+            savedFriendlyName = "Tivi SHARP",
+            savedUdn = "",
+            discovered = discoveredAfterReboot
+        )
+        assertNotNull(relocatedByName)
+        assertEquals("192.168.1.88", relocatedByName!!.ip)
+
+        // 3. Zero-App Smart TV (không cài DuyTV): DIAL YouTube ID + SSDP Application-URL + UDN + HLS M3U Resolver
+        assertEquals("LXb3EKWsInQ", ZeroAppTvCasterEngine.extractYouTubeVideoId("https://www.youtube.com/watch?v=LXb3EKWsInQ&t=10s"))
+        assertEquals("ChOhcHD8fBA", ZeroAppTvCasterEngine.extractYouTubeVideoId("https://youtu.be/ChOhcHD8fBA"))
+        assertEquals("dQw4w9WgXcQ", ZeroAppTvCasterEngine.extractYouTubeVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertNull(ZeroAppTvCasterEngine.extractYouTubeVideoId("https://example.com/live.m3u8"))
+
+        val dialPkt = "HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.150:8008/ssdp/device-desc.xml\r\nApplication-URL: http://192.168.1.150:8008/apps/\r\n\r\n"
+        assertEquals("http://192.168.1.150:8008/apps", ZeroAppTvCasterEngine.parseSsdpApplicationUrlHeader(dialPkt))
+
+        val upnpWithUdn = """
+            <root><device><friendlyName>LG OLED65C4</friendlyName><UDN>uuid:lg-c4-zeroapp</UDN><serviceList>
+              <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/AVTransport/ctrl</controlURL></service>
+            </serviceList></device></root>
+        """.trimIndent()
+        val parsedLg = ZeroAppTvCasterEngine.parseUpnpDescriptionXml(upnpWithUdn, "http://192.168.1.199:1400/desc.xml")
+        assertNotNull(parsedLg)
+        assertEquals("uuid:lg-c4-zeroapp", parsedLg!!.udn)
+
+        val sampleM3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="vtv1_hd",VTV1 HD
+            https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8
+            #EXTINF:-1 tvg-id="vtv3_hd",VTV3 HD
+            https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8
+        """.trimIndent()
+        val streams = ZeroAppTvCasterEngine.parseCleanM3uStreams(sampleM3u)
+        assertEquals(2, streams.size)
+        val matchedVtv3 = ZeroAppTvCasterEngine.matchStreamFromCatalog("mở kênh vtv3", streams)
+        assertNotNull(matchedVtv3)
+        assertTrue(matchedVtv3!!.streamUrl.contains("/vtv3/master.m3u8"))
+
+        val hlsSoap = WirelessTvCastEngine.buildDlnaSetAvTransportEnvelope("http://192.168.1.114:8899/proxy?url=test.m3u8", "VTV3 HD")
+        assertTrue(hlsSoap.contains("application/vnd.apple.mpegurl"))
+    }
 }
