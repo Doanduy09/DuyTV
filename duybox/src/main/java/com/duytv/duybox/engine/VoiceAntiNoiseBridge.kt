@@ -185,6 +185,9 @@ object VoiceAntiNoiseBridge {
     var onRequestExitApp: (() -> Unit)? = null
 
     @Volatile
+    var onRequestOpenYouTubeTvHub: (() -> Unit)? = null
+
+    @Volatile
     var onReleaseMicForExternalAi: (() -> Unit)? = null
 
     @Volatile
@@ -714,11 +717,22 @@ object VoiceAntiNoiseBridge {
             }
             is DuyAiBrainEngine.AiDispatchResult.OpenTvApp -> {
                 if (res.target.equals("youtube", ignoreCase = true)) {
-                    val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
-                    CommandExecutionOutcome(
-                        uiBanner = msg,
-                        spokenReply = "Dạ, em đã mở YouTube thật cho anh ạ."
-                    )
+                    val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(context) != null
+                    if (hasExtHdmi || targetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+                        CommandExecutionOutcome(
+                            uiBanner = msg,
+                            spokenReply = "Dạ, em đã mở YouTube trên màn hình cho anh ạ."
+                        )
+                    } else {
+                        // Chế độ điều khiển Tivi qua Wi-Fi: mở YouTube TV trên Tivi & bật bảng chọn video + D-Pad YouTube đồng bộ ngay trong DuyBox (KHÔNG đá văng sang app YouTube Mobile gây lệch 2 giao diện!)
+                        val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
+                        mainHandler.post { onRequestOpenYouTubeTvHub?.invoke() }
+                        CommandExecutionOutcome(
+                            uiBanner = "$msg · Chọn video hoặc bấm D-Pad điều khiển YouTube TV",
+                            spokenReply = "Dạ, đã mở YouTube trên $targetName, anh chọn video hoặc nói tên video cần phát nhé."
+                        )
+                    }
                 } else {
                     val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, res.target, res.label)
                     CommandExecutionOutcome(

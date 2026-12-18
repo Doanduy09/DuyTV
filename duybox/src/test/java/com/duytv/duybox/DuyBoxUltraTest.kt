@@ -735,5 +735,25 @@ class DuyBoxUltraTest {
         assertEquals(2, brainDecision!!.subActions.size)
         assertEquals("VTV3", brainDecision.subActions[1].query)
         assertEquals("http://192.168.1.239:8100/v1/chat/completions", com.duytv.duybox.engine.PhoneGeminiBridgeEngine.normalizeLanAiUrl("192.168.1.239:8100"))
+
+        // 9. v4.2.1: Chặn tuyệt đối bẫy âm "làm" ("làm việc", "làm sao") từ loa Tivi bị nhận nhầm thành tên trợ lý "Lâm"!
+        assertTrue(
+            !DuyAiBrainEngine.containsWakeWord(
+                "ở trường nào cũng có một người đam mê công nghệ như thế này trong chẳng khác nào đã làm việc ở my phone shop suốt 40",
+                "Lâm"
+            )
+        )
+        assertTrue(!DuyAiBrainEngine.containsWakeWord("Hôm nay anh đi làm việc về muộn", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.containsWakeWord("Làm sao bán được nha", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.containsWakeWord("lam viec o my phone shop suot 40", "Lâm"))
+
+        // Vẫn bắt chuẩn 100% khi Anh Duy gọi "Lâm ơi" (kể cả khi trước đó có vài chữ tạp âm TV lọt vào mic như log thực tế 22:00:33!)
+        assertTrue(DuyAiBrainEngine.containsWakeWord("gà ơi tao xin lỗi Lâm ơi hãy mở đài HTV9", "Lâm"))
+        assertEquals(
+            "mở đài htv9",
+            DuyAiBrainEngine.normalizePoliteTvCommand("gà ơi tao xin lỗi Lâm ơi hãy mở đài HTV9", "Lâm")
+        )
+        assertTrue(DuyAiBrainEngine.containsWakeWord("Lâm mở VTV3", "Lâm"))
+        assertEquals("mở VTV3", DuyAiBrainEngine.stripWakeWord("Lâm mở VTV3", "Lâm"))
     }
 }

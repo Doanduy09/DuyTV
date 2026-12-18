@@ -265,6 +265,7 @@ class MainActivity : ComponentActivity() {
                 for (pkg in ytCandidates) {
                     val launch = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg)
                     if (launch != null) {
+                        launch.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         launchActivityBypassingBal(appCtx, launch)
                         return true
                     }
