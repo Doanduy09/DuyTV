@@ -386,7 +386,7 @@ object LanMediaServer {
                             val url = json.optString("url").trim()
                             val title = json.optString("title", "Video từ điện thoại")
                             if (isSafeCastMediaUrl(url)) {
-                                MainActivity.openCastVideo(url, title)
+                                MainActivity.openCastVideo(url, title, context)
                                 sendJsonResponse(output, 200, JSONObject().put("status", "ok"))
                             } else {
                                 sendJsonResponse(output, 400, JSONObject().put("error", "Invalid or unsupported media URL (http/https only)"))

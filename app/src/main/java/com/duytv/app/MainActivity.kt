@@ -208,12 +208,34 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        internal fun isYouTubeUrl(url: String): Boolean {
+            val host = try { java.net.URI(url.trim()).host?.lowercase() } catch (_: Exception) { null } ?: return false
+            return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+        }
+
         fun openCastVideo(
             url: String,
             title: String = "Video từ điện thoại",
             context: android.content.Context? = null
         ) {
             val act = activeInstance?.get()
+            val appCtx = act ?: context?.applicationContext
+            // Chiếu thẳng link YouTube 4K/8K sang ứng dụng YouTube / SmartTube gốc trên Tivi để giải mã phần cứng 4K60/8K HDR!
+            if (isYouTubeUrl(url) && appCtx != null) {
+                try {
+                    val uri = android.net.Uri.parse(url.trim())
+                    val ytIntent = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    val preferredPkg = listOf("com.liskovsoft.smarttubetv.beta", "com.google.android.youtube.tv", "com.google.android.youtube")
+                        .firstOrNull { pkg ->
+                            try { appCtx.packageManager.getPackageInfo(pkg, 0) != null } catch (_: Exception) { false }
+                        }
+                    if (preferredPkg != null) ytIntent.setPackage(preferredPkg)
+                    appCtx.startActivity(ytIntent)
+                    return
+                } catch (_: Exception) {}
+            }
             val target = AppScreen.Player(
                 slug = "cast_video_${System.currentTimeMillis()}",
                 movieTitle = title,

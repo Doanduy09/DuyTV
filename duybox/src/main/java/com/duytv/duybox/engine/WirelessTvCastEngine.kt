@@ -406,6 +406,11 @@ object WirelessTvCastEngine {
      * Phóng trực tiếp link phim/stream 4K (HLS .m3u8 / MP4) từ điện thoại sang TV qua Wi-Fi
      * (Ưu tiên DuyTV :8888/api/cast_video -> Dự phòng DLNA UPnP AVTransport).
      */
+    fun isYouTubeUrl(rawUrl: String): Boolean {
+        val host = try { java.net.URI(rawUrl.trim()).host?.lowercase() } catch (_: Exception) { null } ?: return false
+        return host == "youtu.be" || host == "youtube.com" || host.endsWith(".youtube.com")
+    }
+
     suspend fun castVideoUrlToActiveTv(
         context: Context,
         mediaUrl: String,
@@ -417,20 +422,21 @@ object WirelessTvCastEngine {
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return@withContext false to "⚠️ Link video phải bắt đầu bằng http:// hoặc https://"
         }
+        val isYt = isYouTubeUrl(cleanUrl)
         ZeroAppTvCasterEngine.ensureServerRunning(context)
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
-        val effectiveUrl = if (usePhoneProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
+        val effectiveUrl = if (!isYt && usePhoneProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
             ZeroAppTvCasterEngine.buildProxyUrl(phoneIp, cleanUrl, referer = referer)
         } else {
             cleanUrl
         }
-        ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title)
+        if (!isYt) ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title)
 
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         val dlnaCtrl = getActiveTargetDlnaUrl(context)
 
-        // 1. Ưu tiên DuyTV :8888/api/cast_video (nếu TV có chạy DuyTV)
+        // 1. Ưu tiên DuyTV :8888/api/cast_video (tự bật YouTube 4K/8K gốc hoặc Media3 4K trên TV!)
         val payload = JSONObject()
             .put("url", effectiveUrl)
             .put("title", title)
@@ -440,8 +446,12 @@ object WirelessTvCastEngine {
             val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
             val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
             if (ok) {
-                val via = if (effectiveUrl != cleanUrl) " qua Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}" else ""
-                return@withContext true to "🎬 Đã phát 4K không dây$via lên $name!"
+                val via = when {
+                    isYt -> " (YouTube 4K/8K gốc)"
+                    effectiveUrl != cleanUrl -> " qua Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}"
+                    else -> ""
+                }
+                return@withContext true to "🎬 Đã phát không dây$via lên $name!"
             }
         } catch (_: Exception) {}
 
