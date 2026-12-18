@@ -1,5 +1,6 @@
 package com.duytv.duybox.ui
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.duytv.duybox.engine.AtvRemoteV2Client
 import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.DuyTvLiveSyncEngine
+import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -607,3 +610,174 @@ fun ModularSmallBtn(label: String, onClick: () -> Unit) {
         Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
+
+// [VERIFIED-GOLDEN: duytv-grade-voice-assistant-live-overlay | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+@Composable
+fun VoiceAssistantLiveOverlay(
+    state: VoiceAntiNoiseBridge.VoiceLiveUiState,
+    onDismiss: () -> Unit
+) {
+    if (state is VoiceAntiNoiseBridge.VoiceLiveUiState.Idle) return
+
+    val transition = rememberInfiniteTransition(label = "voice_wave")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.25f, targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(380, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 0.95f, targetValue = 0.30f,
+        animationSpec = infiniteRepeatable(tween(310, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.35f, targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(430, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b3"
+    )
+    val bar4 by transition.animateFloat(
+        initialValue = 0.85f, targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(350, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "b4"
+    )
+
+    val borderColor = when (state) {
+        is VoiceAntiNoiseBridge.VoiceLiveUiState.Listening -> Color(0xFF22C55E)
+        is VoiceAntiNoiseBridge.VoiceLiveUiState.Processing -> Color(0xFF38BDF8)
+        is VoiceAntiNoiseBridge.VoiceLiveUiState.Result ->
+            if (state.isFollowUpGreeting) Color(0xFF4ADE80) else Color(0xFF38BDF8)
+        else -> Color(0xFF38BDF8)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 18.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    Brush.verticalGradient(listOf(Color(0xF50F172A), Color(0xF5020617)))
+                )
+                .border(2.dp, borderColor, RoundedCornerShape(20.dp))
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Vòng tròn Micro phát sáng + Sóng âm 4 cột chuyển động trực tiếp như DuyTV
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(borderColor.copy(alpha = 0.22f))
+                            .border(1.5.dp, borderColor, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("🎙️", fontSize = 15.sp)
+                    }
+                    Row(
+                        modifier = Modifier.height(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        val animateBars = state is VoiceAntiNoiseBridge.VoiceLiveUiState.Listening ||
+                            state is VoiceAntiNoiseBridge.VoiceLiveUiState.Processing
+                        listOf(bar1, bar2, bar3, bar4).forEach { frac ->
+                            val h = if (animateBars) (20f * frac).dp else 6.dp
+                            Box(
+                                modifier = Modifier
+                                    .width(3.5.dp)
+                                    .height(h)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(borderColor)
+                            )
+                        }
+                    }
+                    val headerTitle = when (state) {
+                        is VoiceAntiNoiseBridge.VoiceLiveUiState.Listening ->
+                            if (state.isFollowUp) "🟢 ${state.wakeName} ĐANG NGHE LỆNH → ${state.targetTvName}"
+                            else "🎙️ ĐANG NGHE GIỌNG NÓI → ${state.targetTvName}"
+                        is VoiceAntiNoiseBridge.VoiceLiveUiState.Processing ->
+                            "⚡ ĐANG THỰC THI TRÊN ${state.targetTvName.uppercase(Locale.ROOT)}"
+                        is VoiceAntiNoiseBridge.VoiceLiveUiState.Result ->
+                            if (state.isFollowUpGreeting) "🗣️ TRỢ LÝ TRẢ LỜI — MỜI ANH NÓI LỆNH"
+                            else "✅ ĐÃ THỰC THI LỆNH GIỌNG NÓI"
+                        else -> ""
+                    }
+                    Text(
+                        text = headerTitle,
+                        color = borderColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E293B))
+                        .clickable(onClick = onDismiss)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text("✕", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            when (state) {
+                is VoiceAntiNoiseBridge.VoiceLiveUiState.Listening -> {
+                    val mainLine = state.partialText.ifBlank {
+                        "Hãy nói câu lệnh (vd: \"Mở đài Vĩnh Long\", \"Mở phim lẻ\", \"Tăng âm lượng 50\")..."
+                    }
+                    Text(
+                        text = if (state.partialText.isNotBlank()) "“${state.partialText}”" else mainLine,
+                        color = if (state.partialText.isNotBlank()) Color.White else Color(0xFF94A3B8),
+                        fontSize = if (state.partialText.isNotBlank()) 16.sp else 12.sp,
+                        fontWeight = if (state.partialText.isNotBlank()) FontWeight.Black else FontWeight.Medium
+                    )
+                }
+                is VoiceAntiNoiseBridge.VoiceLiveUiState.Processing -> {
+                    Text(
+                        text = "“${state.heardText}”",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+                is VoiceAntiNoiseBridge.VoiceLiveUiState.Result -> {
+                    if (state.heardText.isNotBlank()) {
+                        Text(
+                            text = "🗣️ Anh nói: “${state.heardText}”",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = state.replyBanner,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+                else -> {}
+            }
+        }
+    }
+}
+// [/VERIFIED-GOLDEN]

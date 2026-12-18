@@ -76,6 +76,7 @@ import com.duytv.duybox.ui.AtvPinPairingOverlay
 import com.duytv.duybox.ui.ContinueWatchingAndLiveFootballSection
 import com.duytv.duybox.ui.PowerAndExitOverlay
 import com.duytv.duybox.ui.UsbShareAssistOverlay
+import com.duytv.duybox.ui.VoiceAssistantLiveOverlay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -316,6 +317,7 @@ internal fun DuyBoxUltraHome(
     var cancelVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
     var continuousStopRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var isManualVoiceActive by remember { mutableStateOf(false) }
+    val voiceOverlayState by VoiceAntiNoiseBridge.liveOverlayState.collectAsState()
     var hasAudioPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -422,6 +424,11 @@ internal fun DuyBoxUltraHome(
                             val outcome = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(context, spoken)
                             statusBanner = outcome.uiBanner
                             wakeName = DuyAiBrainEngine.getWakeName(context)
+                            VoiceAntiNoiseBridge.publishOverlayResult(
+                                heardText = spoken,
+                                replyBanner = outcome.uiBanner,
+                                isFollowUpGreeting = false
+                            )
                             if (outcome.spokenReply.isNotBlank()) {
                                 VoiceAntiNoiseBridge.speakVietnamese(context, outcome.spokenReply) {
                                     isManualVoiceActive = false
@@ -1525,6 +1532,16 @@ internal fun DuyBoxUltraHome(
                 onClose = { showAtvPinPanel = false }
             )
         }
+
+        // Thẻ Trợ Lý Giọng Nói Trực Tiếp Nổi Bật Chuẩn DuyTV (Sóng âm động + Lời đang nghe + Phản hồi tức thì!)
+        VoiceAssistantLiveOverlay(
+            state = voiceOverlayState,
+            onDismiss = {
+                cancelVoice?.invoke()
+                isManualVoiceActive = false
+                VoiceAntiNoiseBridge.dismissLiveOverlay()
+            }
+        )
     }
 }
 

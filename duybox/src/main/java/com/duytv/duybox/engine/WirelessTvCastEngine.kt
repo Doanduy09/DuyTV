@@ -1099,6 +1099,15 @@ object WirelessTvCastEngine {
                 val launched = CecAndTvControlBridge.launchDuyTvApp(context)
                 return@withContext launched to if (launched) "📺 Đang mở DuyTV cục bộ..." else "⚠️ Chưa cài DuyTV cục bộ"
             }
+            // Retry :8888/api/command 1 lần sau khi đánh thức TV (tránh hụt lệnh đầu tiên lúc TV vừa thoát Standby)
+            try {
+                delay(650L)
+                val retryReq = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
+                val retryOk = actionClient.newCall(retryReq).execute().use { it.isSuccessful }
+                if (retryOk) {
+                    return@withContext true to "📡 Đã đánh thức & gửi sang $name: \"$command\""
+                }
+            } catch (_: Exception) {}
 
             // Dự phòng Zero-App cho Tivi KHÔNG cài DuyTV: tự chuyển lệnh mở kênh sang luồng HLS DLNA Proxy :8899 + Web /tv!
             val dlnaCtrl = getActiveTargetDlnaUrl(context)

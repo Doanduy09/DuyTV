@@ -10,6 +10,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -19,6 +22,9 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -58,6 +64,122 @@ object VoiceAntiNoiseBridge {
         val requestExitApp: Boolean = false
     )
 
+    // [VERIFIED-GOLDEN: live-voice-overlay-state-and-remote-submix-speaker-bypass | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    sealed class VoiceLiveUiState {
+        object Idle : VoiceLiveUiState()
+        data class Listening(
+            val wakeName: String,
+            val targetTvName: String,
+            val partialText: String = "",
+            val isFollowUp: Boolean = false
+        ) : VoiceLiveUiState()
+        data class Processing(
+            val heardText: String,
+            val targetTvName: String
+        ) : VoiceLiveUiState()
+        data class Result(
+            val heardText: String,
+            val replyBanner: String,
+            val isFollowUpGreeting: Boolean = false
+        ) : VoiceLiveUiState()
+    }
+
+    private val _liveOverlayState = MutableStateFlow<VoiceLiveUiState>(VoiceLiveUiState.Idle)
+    val liveOverlayState: StateFlow<VoiceLiveUiState> = _liveOverlayState.asStateFlow()
+    private var overlayDismissRunnable: Runnable? = null
+
+    fun publishOverlayListening(context: Context, partialText: String, isFollowUp: Boolean = false) {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            overlayDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+            overlayDismissRunnable = null
+            _liveOverlayState.value = VoiceLiveUiState.Listening(
+                wakeName = DuyAiBrainEngine.getWakeName(appCtx),
+                targetTvName = WirelessTvCastEngine.getActiveTargetName(appCtx),
+                partialText = partialText.trim(),
+                isFollowUp = isFollowUp
+            )
+        }
+    }
+
+    fun publishOverlayProcessing(context: Context, heardText: String) {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            overlayDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+            overlayDismissRunnable = null
+            _liveOverlayState.value = VoiceLiveUiState.Processing(
+                heardText = heardText.trim(),
+                targetTvName = WirelessTvCastEngine.getActiveTargetName(appCtx)
+            )
+        }
+    }
+
+    fun publishOverlayResult(
+        heardText: String,
+        replyBanner: String,
+        isFollowUpGreeting: Boolean = false,
+        autoDismissMs: Long = 2600L
+    ) {
+        mainHandler.post {
+            overlayDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+            overlayDismissRunnable = null
+            _liveOverlayState.value = VoiceLiveUiState.Result(
+                heardText = heardText.trim(),
+                replyBanner = replyBanner.trim(),
+                isFollowUpGreeting = isFollowUpGreeting
+            )
+            if (!isFollowUpGreeting && autoDismissMs > 0L) {
+                val dismissTask = Runnable { _liveOverlayState.value = VoiceLiveUiState.Idle }
+                overlayDismissRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, autoDismissMs)
+            }
+        }
+    }
+
+    fun dismissLiveOverlay() {
+        mainHandler.post {
+            overlayDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+            overlayDismissRunnable = null
+            _liveOverlayState.value = VoiceLiveUiState.Idle
+        }
+    }
+
+    internal fun shouldBypassRemoteSubmixForTts(
+        outputDeviceTypes: List<Int>,
+        ringerMode: Int,
+        musicVolume: Int,
+        alarmVolume: Int
+    ): Boolean {
+        if (ringerMode != AudioManager.RINGER_MODE_NORMAL || alarmVolume <= 0) return false
+        return outputDeviceTypes.contains(AudioDeviceInfo.TYPE_REMOTE_SUBMIX) || musicVolume <= 0
+    }
+
+    fun triggerVoiceHapticTick(context: Context) {
+        try {
+            val appCtx = context.applicationContext
+            val vib = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (appCtx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                appCtx.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+            if (!vib.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vib.vibrate(VibrationEffect.createOneShot(32L, 85))
+            } else {
+                @Suppress("DEPRECATION")
+                vib.vibrate(30L)
+            }
+        } catch (_: Exception) {}
+    }
+
+    internal fun buildNaturalSpokenConfirmation(cleanCommand: String, targetName: String, ok: Boolean): String {
+        if (!ok) return "Em chưa kết nối được $targetName, anh kiểm tra Tivi đã bật nguồn chưa nhé."
+        val c = cleanCommand.trim()
+        return "Dạ, đang $c trên $targetName ạ."
+    }
+    // [/VERIFIED-GOLDEN]
+
     @Volatile
     var onRequestExitApp: (() -> Unit)? = null
 
@@ -77,12 +199,13 @@ object VoiceAntiNoiseBridge {
             tts.language = Locale.getDefault()
         }
         try {
-            tts.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
+            val attrsBuilder = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                attrsBuilder.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+            }
+            tts.setAudioAttributes(attrsBuilder.build())
         } catch (_: Exception) {}
         tts.setSpeechRate(1.06f)
         ttsReady = true
@@ -137,22 +260,45 @@ object VoiceAntiNoiseBridge {
         }
         warmUpTts(context)
         val tts = ttsInstance
+        val appCtx = context.applicationContext
         if (tts == null || !ttsReady) {
             // Nếu TTS vừa khởi tạo, chờ ngắn 400ms rồi thử phát 1 lần, không treo callback
             mainHandler.postDelayed({
                 val readyTts = ttsInstance
                 if (readyTts != null && ttsReady) {
-                    speakNow(readyTts, clean, onComplete)
+                    speakNow(appCtx, readyTts, clean, onComplete)
                 } else {
                     onComplete()
                 }
             }, 450L)
             return
         }
-        speakNow(tts, clean, onComplete)
+        speakNow(appCtx, tts, clean, onComplete)
     }
 
-    private fun speakNow(tts: TextToSpeech, text: String, onComplete: () -> Unit) {
+    private fun resolveTtsStreamType(appCtx: Context, tts: TextToSpeech): Int {
+        return try {
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return AudioManager.STREAM_MUSIC
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+            val musicVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val alarmVol = am.getStreamVolume(AudioManager.STREAM_ALARM)
+            val bypassSubmix = shouldBypassRemoteSubmixForTts(outputs, am.ringerMode, musicVol, alarmVol)
+            val usage = if (bypassSubmix) AudioAttributes.USAGE_ALARM else AudioAttributes.USAGE_ASSISTANT
+            val attrsBuilder = AudioAttributes.Builder()
+                .setUsage(usage)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                attrsBuilder.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE)
+            }
+            tts.setAudioAttributes(attrsBuilder.build())
+            if (bypassSubmix) AudioManager.STREAM_ALARM else AudioManager.STREAM_MUSIC
+        } catch (_: Exception) {
+            AudioManager.STREAM_MUSIC
+        }
+    }
+
+    private fun speakNow(appCtx: Context, tts: TextToSpeech, text: String, onComplete: () -> Unit) {
         val uttId = "duybox_${UUID.randomUUID().toString().take(8)}"
         var completed = false
         val finishOnce = {
@@ -177,10 +323,11 @@ object VoiceAntiNoiseBridge {
                     if (utteranceId == uttId) finishOnce()
                 }
             })
+            val streamType = resolveTtsStreamType(appCtx, tts)
             val params = Bundle().apply {
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
             }
-            Log.i(TAG, "TTS speak: $text")
+            Log.i(TAG, "TTS speak (stream=$streamType): $text")
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
             // Bảo hiểm tối đa 6 giây tránh treo micro nếu OEM không gọi onDone
             mainHandler.postDelayed({ finishOnce() }, 6000L)
@@ -395,6 +542,8 @@ object VoiceAntiNoiseBridge {
         val guard = if (acquireAudioGuard) VoiceSessionGuard(context) else null
         guard?.acquire(scope)
         if (acquireAudioGuard) {
+            triggerVoiceHapticTick(context)
+            publishOverlayListening(context, "", isFollowUp = true)
             onStatus("🎙️ Đang nghe (${route.badge}) — hãy nói lệnh...")
         }
 
@@ -430,6 +579,7 @@ object VoiceAntiNoiseBridge {
                     return
                 }
                 if (acquireAudioGuard) {
+                    publishOverlayResult("", "⚠️ Không nghe rõ lệnh — thử nói lại gần mic hơn.", autoDismissMs = 2000L)
                     onStatus("⚠️ Không nghe rõ lệnh (mã $error) — thử nói lại gần mic hơn.")
                 }
                 onErrorCode(error)
@@ -440,8 +590,10 @@ object VoiceAntiNoiseBridge {
                     ?.firstOrNull().orEmpty().trim().ifBlank { latestPartial }
                 cleanup()
                 if (spoken.isNotEmpty()) {
+                    publishOverlayProcessing(context, spoken)
                     onTranscript(spoken)
                 } else {
+                    dismissLiveOverlay()
                     onErrorCode(SpeechRecognizer.ERROR_NO_MATCH)
                 }
             }
@@ -451,17 +603,25 @@ object VoiceAntiNoiseBridge {
                     ?.firstOrNull().orEmpty().trim()
                 if (part.isNotEmpty() && part != latestPartial) {
                     latestPartial = part
+                    publishOverlayListening(context, part, isFollowUp = true)
                     onPartial(part)
                     earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val wakeName = DuyAiBrainEngine.getWakeName(context)
+                    val commitMs = DuyAiBrainEngine.evaluateVoicePartialCommitMs(
+                        partialText = part,
+                        customWakeName = wakeName,
+                        inFollowUpWindow = true
+                    ).takeIf { it > 0L } ?: 750L
                     val task = Runnable {
                         if (isCommitted.compareAndSet(false, true)) {
                             try { recognizer.cancel() } catch (_: Exception) {}
                             cleanup()
+                            publishOverlayProcessing(context, part)
                             onTranscript(part)
                         }
                     }
                     earlyCommitRunnable = task
-                    mainHandler.postDelayed(task, 850L)
+                    mainHandler.postDelayed(task, commitMs)
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -471,10 +631,12 @@ object VoiceAntiNoiseBridge {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "vi-VN")
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200L)
         }
         try {
             recognizer.startListening(intent)
@@ -499,7 +661,7 @@ object VoiceAntiNoiseBridge {
         requireWakeWord: Boolean = false
     ): CommandExecutionOutcome {
         val wakeName = DuyAiBrainEngine.getWakeName(context)
-        if (requireWakeWord && !DuyAiBrainEngine.containsWakeWord(rawText, wakeName)) {
+        if (requireWakeWord && !DuyAiBrainEngine.isDirectTvVoiceIntent(rawText, wakeName)) {
             return CommandExecutionOutcome(
                 uiBanner = "🟢 Đang tự nghe \"$wakeName ơi\" (vừa nghe nền: \"$rawText\")",
                 spokenReply = ""
@@ -641,7 +803,7 @@ object VoiceAntiNoiseBridge {
             }
             is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv -> {
                 val (ok, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, res.command)
-                val spoken = if (ok) "Dạ, em đã ${res.command} trên $targetName ạ." else "Em chưa kết nối được $targetName ạ."
+                val spoken = buildNaturalSpokenConfirmation(res.command, targetName, ok)
                 CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
             }
         }
