@@ -1,7 +1,7 @@
 {
   "versionCode": 10,
   "versionName": "2.2.0",
-  "sha256": "19B5DA23CC8D69EB9AF4DF064DBE9FECDCBB2377B5F995A412BBB89724F21E94",
+  "sha256": "3191A74C0506D53918A64BF42DF1371BBAEF611A02B9889FC3540693F10437C8",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.0-build-142/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v2.2.0: 40 áº£nh Ä‘áº¹p 4K theo mÃ¹a + áº¢nh Ä‘áº¹p má»—i ngÃ y Bing Daily tá»± Ä‘á»•i theo ngÃ y/mÃ¹a, báº­t R8 tá»‘i Æ°u gá»n APK (~3.5MB), cache áº£nh 32MB 0ms, bá» System.gc() & táº¡m dá»«ng hoÃ n toÃ n khi á»Ÿ ná»n."
 }
