@@ -42,6 +42,22 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
             }
         }
 
+        /**
+         * Mở Activity (DuyTV hoặc YouTube TV 4K/8K) trực tiếp từ ngữ cảnh AccessibilityService:
+         * Vượt qua hoàn toàn rào cản Background Activity Launch (BAL) trên Android 10–15 (SHIELD TV / Google TV)
+         * ngay cả khi DuyTV đang nằm nền ở màn hình Home Android TV hoặc TV vừa thức dậy từ Standby!
+         */
+        fun startActivityFromAccessibility(intent: android.content.Intent): Boolean {
+            val svc = instanceRef?.get() ?: return false
+            return try {
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                svc.startActivity(intent)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         private const val MAX_BFS_NODES = 300
 
         fun captureScreenContext(maxLabels: Int = 15): ScreenUiSnapshot {

@@ -162,11 +162,53 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * Đánh thức màn hình TV đang ngủ (mWakefulness=Asleep -> Awake, kích hoạt HDMI-CEC One-Touch Play trên SHIELD/TV)
+         * và mở Activity vượt qua hoàn toàn rào cản Android 11+ Background Activity Launch (BAL).
+         */
+        internal fun wakeTvScreen(context: android.content.Context?) {
+            val appCtx = context?.applicationContext ?: activeInstance?.get()?.applicationContext ?: return
+            try {
+                val pm = appCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager ?: return
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        android.os.PowerManager.ON_AFTER_RELEASE,
+                    "duytv:lan_cast_wakeup"
+                )
+                wl.setReferenceCounted(false)
+                wl.acquire(5000L)
+            } catch (_: Exception) {}
+        }
+
+        internal fun launchActivityBypassingBal(context: android.content.Context?, intent: android.content.Intent) {
+            wakeTvScreen(context)
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val fgAct = activeInstance?.get()?.takeIf { isActivityInForeground && !it.isFinishing && !it.isDestroyed }
+            if (fgAct != null) {
+                fgAct.runOnUiThread {
+                    try { fgAct.startActivity(intent) } catch (_: Exception) {}
+                }
+                return
+            }
+            // 1. Ưu tiên mở qua DuyVoiceAccessibilityService (được Android 10–15 miễn trừ BAL 100%)
+            if (com.duytv.app.service.DuyVoiceAccessibilityService.startActivityFromAccessibility(intent)) {
+                return
+            }
+            // 2. Mở qua SYSTEM_ALERT_WINDOW / Context trực tiếp trên Main Thread
+            val appCtx = context?.applicationContext ?: activeInstance?.get()?.applicationContext ?: return
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try { appCtx.startActivity(intent) } catch (_: Exception) {}
+            }
+        }
+
         fun openCastPhoto(
             pathOrUrl: String,
             title: String = "Ảnh từ điện thoại",
             context: android.content.Context? = null
         ) {
+            wakeTvScreen(context)
             val act = activeInstance?.get()
             val target = AppScreen.PhotoViewer(pathOrUrl, title)
             if (act != null && isActivityInForeground && !act.isFinishing && !act.isDestroyed) {
@@ -189,6 +231,7 @@ class MainActivity : ComponentActivity() {
             posterUrl: String? = null,
             positionMs: Long = 0L
         ) {
+            wakeTvScreen(context)
             val target = AppScreen.Player(
                 slug = slug.ifBlank { "handoff_${System.currentTimeMillis()}" },
                 movieTitle = title.ifBlank { "Đang tiếp tục từ Điện thoại" },
@@ -218,6 +261,7 @@ class MainActivity : ComponentActivity() {
             title: String = "Video từ điện thoại",
             context: android.content.Context? = null
         ) {
+            wakeTvScreen(context)
             val act = activeInstance?.get()
             val appCtx = act ?: context?.applicationContext
             // Chiếu thẳng link YouTube 4K/8K sang ứng dụng YouTube / SmartTube gốc trên Tivi để giải mã phần cứng 4K60/8K HDR!
@@ -232,7 +276,7 @@ class MainActivity : ComponentActivity() {
                             try { appCtx.packageManager.getPackageInfo(pkg, 0) != null } catch (_: Exception) { false }
                         }
                     if (preferredPkg != null) ytIntent.setPackage(preferredPkg)
-                    appCtx.startActivity(ytIntent)
+                    launchActivityBypassingBal(appCtx, ytIntent)
                     return
                 } catch (_: Exception) {}
             }
@@ -262,7 +306,8 @@ class MainActivity : ComponentActivity() {
         fun executeRemoteCommand(text: String, context: android.content.Context) {
             val clean = text.trim()
             if (clean.isBlank()) return
-            // Ưu tiên định tuyến trực tiếp vào PlayerScreen voiceManager khi đang phát (0ms in-place pause/play/zap/seek!)
+            wakeTvScreen(context)
+            // Ưu tiên định tuyến trực tiếp vào PlayerScreen voiceManager khi đang phát ở Foreground (0ms in-place!)
             val mgr = playerVoiceManagerRef?.get() ?: globalVoiceManagerRef?.get()
             val act = activeInstance?.get()
             if (mgr != null && isActivityInForeground && act != null && !act.isFinishing && !act.isDestroyed) {
@@ -274,11 +319,12 @@ class MainActivity : ComponentActivity() {
                 val intent = android.content.Intent(context, MainActivity::class.java).apply {
                     addFlags(
                         android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
                     )
                     putExtra("use_pending_command", true)
                 }
-                try { context.startActivity(intent) } catch (_: Exception) {}
+                launchActivityBypassingBal(context, intent)
             }
         }
 
@@ -344,7 +390,7 @@ class MainActivity : ComponentActivity() {
                     putExtra("voice_tts_reply", ttsPhrase)
                 }
             }
-            try { context.startActivity(intent) } catch (_: Exception) {}
+            launchActivityBypassingBal(context, intent)
         }
 
         fun dispatchVoiceKeyFromOverlay() {
@@ -494,12 +540,15 @@ class MainActivity : ComponentActivity() {
         handleLauncherIntent(intent)
         if (intent.getBooleanExtra("use_pending_command", false)) {
             intent.removeExtra("use_pending_command")
-            val mgr = playerVoiceManagerRef?.get() ?: globalVoiceManagerRef?.get()
-            val cmd = pendingRemoteCommand
-            if (mgr != null && !cmd.isNullOrBlank()) {
-                pendingRemoteCommand = null
-                mgr.submitExternalResult(cmd)
-            }
+            // Đợi 140ms để chu kỳ onStart/onResume hoàn tất sau khi thức dậy từ Home/Sleep rồi thực thi ngay lệnh!
+            idleHandler.postDelayed({
+                val mgr = playerVoiceManagerRef?.get() ?: globalVoiceManagerRef?.get()
+                val cmd = pendingRemoteCommand
+                if (mgr != null && !cmd.isNullOrBlank()) {
+                    pendingRemoteCommand = null
+                    mgr.submitExternalResult(cmd)
+                }
+            }, 140L)
         }
     }
 
@@ -643,6 +692,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            try {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            } catch (_: Exception) {}
+        }
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             @Suppress("DEPRECATION")
             window.navigationBarColor = android.graphics.Color.BLACK

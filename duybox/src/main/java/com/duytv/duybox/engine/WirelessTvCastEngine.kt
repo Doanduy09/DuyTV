@@ -472,10 +472,19 @@ object WirelessTvCastEngine {
             }
         }
 
+    private suspend fun tryWakeTargetTvIfNeeded(context: Context, ip: String) {
+        if (ip == LOCAL_HOST_IP) return
+        val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context)
+        if (ip == "192.168.1.170" || ip == configuredSharp) {
+            try { CecAndTvControlBridge.sendSharpIpCommand(ip, "POWR", "1") } catch (_: Exception) {}
+        }
+    }
+
     suspend fun sendCommandToActiveTv(context: Context, command: String): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val ip = getActiveTargetIp(context)
             val name = getActiveTargetName(context)
+            tryWakeTargetTvIfNeeded(context, ip)
             val body = JSONObject().put("command", command).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             try {
@@ -527,6 +536,7 @@ object WirelessTvCastEngine {
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         val dlnaCtrl = getActiveTargetDlnaUrl(context)
+        tryWakeTargetTvIfNeeded(context, ip)
 
         if (ip == LOCAL_HOST_IP && isYt) {
             try {
@@ -586,6 +596,7 @@ object WirelessTvCastEngine {
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         val dlnaCtrl = getActiveTargetDlnaUrl(context)
+        tryWakeTargetTvIfNeeded(context, ip)
 
         // 1. Nếu chiếu lên DuyTV (:8888)
         if (!isPhoto) {
