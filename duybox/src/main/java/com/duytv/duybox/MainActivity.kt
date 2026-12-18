@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -157,6 +158,8 @@ internal fun DuyBoxUltraHome(
     var activeTargetIp by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetIp(context)) }
     var activeTargetName by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetName(context)) }
     var activeTvLive by remember { mutableStateOf(CecAndTvControlBridge.DuyTvLiveStatus()) }
+    var wifiVoiceAuto by remember { mutableStateOf(VoiceAntiNoiseBridge.isWifiSofaVoiceAutoEnabled(context)) }
+    var continuousWifiVoice by remember { mutableStateOf(VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) }
     var lastAutoLaunchedDisplayId by remember { mutableIntStateOf(-1) }
     var cancelVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -172,6 +175,21 @@ internal fun DuyBoxUltraHome(
                 }
             }
         )
+    }
+
+    // Tự động bật vòng nghe giọng nói Sofa khi đang điều khiển TV qua Wi-Fi & người dùng bật chế độ nghe liên tục
+    DisposableEffect(activeTargetIp, continuousWifiVoice, wifiVoiceAuto) {
+        val stopLoop = if (continuousWifiVoice && VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(activeTargetIp, wifiVoiceAuto)) {
+            VoiceAntiNoiseBridge.startWifiSofaContinuousLoop(
+                context = context,
+                scope = scope,
+                onStatus = { s -> statusBanner = s },
+                onCommandExecuted = { msg -> statusBanner = msg }
+            )
+        } else {
+            null
+        }
+        onDispose { stopLoop?.invoke() }
     }
 
     // DisplayManager.DisplayListener bắt cắm nóng HDMI / DeX / DisplayLink
@@ -241,22 +259,22 @@ internal fun DuyBoxUltraHome(
         }
     }
 
-    val tiles = remember(picturePreset, soundPreset, telemetry, usbTetherOn, usbTetherBusy, externalTv, micRoute, platform, activeTargetIp, activeTargetName, activeTvLive) {
-        val isWifiRemoteMode = activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP
-        val micSubtitle = if (isWifiRemoteMode) {
-            "📡 Nói từ sofa → Wi-Fi $activeTargetName (0 nhiễu loa TV)"
-        } else {
-            VoiceAntiNoiseBridge.evaluateAcousticRiskHint(micRoute, externalTv != null)
+    val tiles = remember(picturePreset, soundPreset, telemetry, usbTetherOn, usbTetherBusy, externalTv, micRoute, platform, activeTargetIp, activeTargetName, activeTvLive, continuousWifiVoice, wifiVoiceAuto) {
+        val isWifiRemoteMode = VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(activeTargetIp, wifiVoiceAuto)
+        val micSubtitle = when {
+            isWifiRemoteMode && continuousWifiVoice -> "🟢 ĐANG TỰ NGHE WI-FI → $activeTargetName (0 nhiễu)"
+            isWifiRemoteMode -> "🟢 Đã bật Giọng Nói Wi-Fi → $activeTargetName (bấm để nói)"
+            else -> VoiceAntiNoiseBridge.evaluateAcousticRiskHint(micRoute, externalTv != null)
         }
         val wifiSubtitle = when {
             isWifiRemoteMode && activeTvLive.title.isNotBlank() -> "▶ ${activeTvLive.title}"
-            isWifiRemoteMode -> "$activeTargetIp · Bàn phím · 4K Cast · Smart View"
+            isWifiRemoteMode -> "$activeTargetIp · Giọng nói Wi-Fi ĐANG BẬT"
             else -> "Quét TV Wi-Fi · Smart View · DLNA · Bàn phím"
         }
         listOf(
             BoxTile("duytv", "📺", "DuyTV 4K Live", "Mở ngay kênh #${DuyBoxHardwareCore.getLastChannelNumber(context)} · In-Place 0ms", Color(0xFFE50914)),
             BoxTile("wifi_cast", "📡", if (isWifiRemoteMode) "Wi-Fi: $activeTargetName" else "Truyền Wi-Fi / Chọn TV", wifiSubtitle, Color(0xFF06B6D4)),
-            BoxTile("voice_cmd", "🎙️", if (isWifiRemoteMode) "Mic Sofa → TV" else "Giọng Nói (${micRoute.badge})", micSubtitle, Color(0xFFA855F7)),
+            BoxTile("voice_cmd", "🎙️", if (isWifiRemoteMode) "Mic Wi-Fi: BẬT" else "Giọng Nói (${micRoute.badge})", micSubtitle, if (isWifiRemoteMode) Color(0xFF22C55E) else Color(0xFFA855F7)),
             BoxTile(
                 "tv_out",
                 "🖥️",
@@ -474,11 +492,27 @@ internal fun DuyBoxUltraHome(
             WirelessTvCompanionOverlay(
                 currentTargetIp = activeTargetIp,
                 currentTargetName = activeTargetName,
+                continuousVoiceEnabled = continuousWifiVoice,
+                onToggleContinuousVoice = { enabled ->
+                    continuousWifiVoice = enabled
+                    VoiceAntiNoiseBridge.setContinuousWifiVoiceEnabled(context, enabled)
+                    statusBanner = if (enabled) {
+                        "🟢 Đã bật Tự Nghe Giọng Nói Wi-Fi → $activeTargetName"
+                    } else {
+                        "⏸️ Đã tắt Tự Nghe liên tục (vẫn bấm 1 chạm nói được)"
+                    }
+                },
+                onTriggerVoiceNow = startVoiceCommand,
                 onSelectTarget = { ip, name ->
                     WirelessTvCastEngine.setActiveTarget(context, ip, name)
                     activeTargetIp = ip
                     activeTargetName = name
-                    statusBanner = "📡 Đã chuyển điều khiển sang $name ($ip)"
+                    val autoVoice = VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(ip, wifiVoiceAuto)
+                    statusBanner = if (autoVoice) {
+                        "📡 Đã chọn $name ($ip) · 🟢 Tự bật Chế Độ Giọng Nói Wi-Fi (gần người, ít nhiễu)!"
+                    } else {
+                        "📡 Đã chuyển điều khiển sang $name ($ip)"
+                    }
                 },
                 onFeedback = { msg -> statusBanner = msg },
                 onClose = { showWirelessPanel = false }
@@ -491,6 +525,9 @@ internal fun DuyBoxUltraHome(
 private fun WirelessTvCompanionOverlay(
     currentTargetIp: String,
     currentTargetName: String,
+    continuousVoiceEnabled: Boolean,
+    onToggleContinuousVoice: (Boolean) -> Unit,
+    onTriggerVoiceNow: () -> Unit,
     onSelectTarget: (String, String) -> Unit,
     onFeedback: (String) -> Unit,
     onClose: () -> Unit
@@ -500,12 +537,22 @@ private fun WirelessTvCompanionOverlay(
     var scanning by remember { mutableStateOf(true) }
     var devices by remember { mutableStateOf<List<WirelessTvCastEngine.WirelessTvDevice>>(emptyList()) }
     var beamText by remember { mutableStateOf("") }
-    var liveNotice by remember { mutableStateOf("Đang quét tự động mọi Tivi trên mạng Wi-Fi...") }
+    val isWifiTarget = currentTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP
+    var liveNotice by remember {
+        mutableStateOf(
+            if (isWifiTarget) "🟢 Chế độ Giọng Nói Wi-Fi ĐANG BẬT cho $currentTargetName ($currentTargetIp)"
+            else "Đang quét tự động mọi Tivi trên mạng Wi-Fi..."
+        )
+    }
 
     LaunchedEffect(Unit) {
         devices = WirelessTvCastEngine.discoverWirelessTvs(context)
         scanning = false
-        liveNotice = "Tìm thấy ${devices.size} thiết bị TV/Box · Đang điều khiển: $currentTargetName ($currentTargetIp)"
+        liveNotice = if (currentTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            "Tìm thấy ${devices.size} thiết bị · 🟢 Giọng Nói Wi-Fi BẬT → $currentTargetName"
+        } else {
+            "Tìm thấy ${devices.size} thiết bị TV/Box · Chọn TV Wi-Fi để tự bật Giọng Nói Sofa!"
+        }
     }
 
     Box(
@@ -532,7 +579,19 @@ private fun WirelessTvCompanionOverlay(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.horizontalScroll(rememberScrollState())
             ) {
-                SmallBtn(if (scanning) "⏳ Đang quét..." else "🔄 Quét Lại Wi-Fi") {
+                SmallBtn("🎙️ Nói Lệnh → $currentTargetName") {
+                    liveNotice = "🎙️ Đang nghe giọng nói gửi sang $currentTargetName..."
+                    onTriggerVoiceNow()
+                }
+                SmallBtn(if (continuousVoiceEnabled) "🟢 Tự Nghe Wi-Fi: BẬT" else "⚪ Tự Nghe Wi-Fi: TẮT") {
+                    onToggleContinuousVoice(!continuousVoiceEnabled)
+                    liveNotice = if (!continuousVoiceEnabled) {
+                        "🟢 Đã BẬT tự nghe giọng nói liên tục cho $currentTargetName"
+                    } else {
+                        "⏸️ Đã TẮT tự nghe liên tục"
+                    }
+                }
+                SmallBtn(if (scanning) "⏳ Quét..." else "🔄 Quét Wi-Fi") {
                     if (!scanning) {
                         scanning = true
                         scope.launch {
@@ -542,14 +601,10 @@ private fun WirelessTvCompanionOverlay(
                         }
                     }
                 }
-                SmallBtn("📺 Smart View / Wireless DeX") {
+                SmallBtn("📺 Smart View / DeX") {
                     val m = WirelessTvCastEngine.openSystemWirelessCastOrSmartView(context)
                     liveNotice = m
                     onFeedback(m)
-                }
-                SmallBtn("🔔 Tìm Remote") {
-                    CecAndTvControlBridge.playRemoteLocatorChime()
-                    liveNotice = "🔔 Đang phát chuông tìm Remote..."
                 }
             }
 
@@ -593,6 +648,7 @@ private fun WirelessTvCompanionOverlay(
                 value = beamText,
                 onValueChange = { beamText = it },
                 label = { Text("Gõ tên phim / dán link 4K (.m3u8/.mp4) hoặc lời nhắn lên TV") },
+                colors = darkTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(
@@ -737,9 +793,9 @@ private fun DuyBoxSettingsOverlay(
                 }
             }
 
-            OutlinedTextField(value = esp32Ip, onValueChange = { esp32Ip = it }, label = { Text("IP Mạch ESP32 HDMI-CEC (vd: 192.168.1.240)") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = sharpIp, onValueChange = { sharpIp = it }, label = { Text("IP Tivi Sharp IP Control (mặc định: 192.168.1.170)") }, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(value = wolMac, onValueChange = { wolMac = it }, label = { Text("MAC Wake-on-LAN Smart TV (LG/Samsung/Sony)") }, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = esp32Ip, onValueChange = { esp32Ip = it }, label = { Text("IP Mạch ESP32 HDMI-CEC (vd: 192.168.1.240)") }, colors = darkTextFieldColors(), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = sharpIp, onValueChange = { sharpIp = it }, label = { Text("IP Tivi Sharp IP Control (mặc định: 192.168.1.170)") }, colors = darkTextFieldColors(), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = wolMac, onValueChange = { wolMac = it }, label = { Text("MAC Wake-on-LAN Smart TV (LG/Samsung/Sony)") }, colors = darkTextFieldColors(), modifier = Modifier.fillMaxWidth())
 
             Text("🔋 Bảo vệ pin (${powerReport.brandLabel}): ${powerReport.bypassAdvice}", color = Color(0xFF93C5FD), fontSize = 11.sp)
 
@@ -795,6 +851,7 @@ private fun DuyAiMemoryOverlay(
                 value = inputCmd,
                 onValueChange = { inputCmd = it },
                 label = { Text("Nhập lệnh (vd: Lâm ơi nhắc anh 8h xem C1 / mở vtv3 / tắt tivi)") },
+                colors = darkTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -820,6 +877,17 @@ private fun DuyAiMemoryOverlay(
         }
     }
 }
+
+@Composable
+private fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = Color.White,
+    unfocusedTextColor = Color.White,
+    cursorColor = Color(0xFF38BDF8),
+    focusedBorderColor = Color(0xFF38BDF8),
+    unfocusedBorderColor = Color(0xFF475569),
+    focusedLabelColor = Color(0xFF7DD3FC),
+    unfocusedLabelColor = Color(0xFF94A3B8)
+)
 
 @Composable
 private fun SmallBtn(text: String, onClick: () -> Unit) {

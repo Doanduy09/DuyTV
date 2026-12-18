@@ -180,5 +180,11 @@ class DuyBoxUltraTest {
             googleCastReady = true
         )
         assertEquals("DuyTV Wi-Fi + Google Cast", dev.protocolBadge())
+
+        // Chế độ Giọng Nói Sofa chỉ tự kích hoạt khi điều khiển TV từ xa qua Wi-Fi (không tự bật khi cắm sát loa TV)
+        assertTrue(VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("192.168.1.218", autoEnabled = true))
+        assertTrue(VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("192.168.1.170", autoEnabled = true))
+        assertTrue(!VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("127.0.0.1", autoEnabled = true))
+        assertTrue(!VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("192.168.1.218", autoEnabled = false))
     }
 }

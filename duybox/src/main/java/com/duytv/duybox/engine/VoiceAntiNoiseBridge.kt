@@ -28,6 +28,8 @@ import kotlinx.coroutines.launch
 object VoiceAntiNoiseBridge {
     private const val PREFS = "duybox_voice_prefs"
     private const val KEY_PASSTHROUGH_MODE = "hdmi_passthrough_audio"
+    private const val KEY_WIFI_SOFA_VOICE_AUTO = "wifi_sofa_voice_auto"
+    private const val KEY_WIFI_CONTINUOUS_LISTEN = "wifi_continuous_listen"
 
     enum class MicRouteType(val badge: String) {
         BLUETOOTH_VOICE_REMOTE("🎧 Mic Remote BT"),
@@ -47,6 +49,33 @@ object VoiceAntiNoiseBridge {
     fun setPassthroughAudioEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_PASSTHROUGH_MODE, enabled).apply()
+    }
+
+    fun isWifiSofaVoiceAutoEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WIFI_SOFA_VOICE_AUTO, true)
+
+    fun setWifiSofaVoiceAutoEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_WIFI_SOFA_VOICE_AUTO, enabled).apply()
+    }
+
+    fun isContinuousWifiVoiceEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WIFI_CONTINUOUS_LISTEN, false)
+
+    fun setContinuousWifiVoiceEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_WIFI_CONTINUOUS_LISTEN, enabled).apply()
+    }
+
+    /**
+     * Khi điều khiển TV không dây qua Wi-Fi (điện thoại cầm trên ghế sofa, cách xa loa TV -> rất ít nhiễu),
+     * tự động kích hoạt chế độ Giọng Nói Sofa. Ngược lại nếu cắm dây cục bộ sát loa TV thì KHÔNG tự bật nghe liên tục.
+     */
+    fun shouldAutoActivateSofaVoice(targetTvIp: String, autoEnabled: Boolean): Boolean {
+        val clean = targetTvIp.trim()
+        return autoEnabled && clean.isNotEmpty() && clean != WirelessTvCastEngine.LOCAL_HOST_IP
     }
 
     fun selectBestMicRoute(availableInputDeviceTypes: List<Int>): MicRouteType {
@@ -287,9 +316,65 @@ object VoiceAntiNoiseBridge {
                 if (res.delta > 0) "🔊 Đã tăng âm lượng Tivi (CEC)" else "🔉 Đã giảm âm lượng Tivi (CEC)"
             }
             is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv -> {
-                CecAndTvControlBridge.sendCommandToLocalDuyTv(context, res.command)
-                "📺 Đã chuyển lệnh tới DuyTV: ${res.command}"
+                val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, res.command)
+                msg
             }
+        }
+    }
+
+    /**
+     * Vòng nghe giọng nói rảnh tay liên tục dành riêng cho chế độ điều khiển TV qua Wi-Fi (điện thoại đặt gần người dùng):
+     * Tự động lặp nghe mượt mà và lập tức dừng nếu chuyển về chế độ cắm dây sát TV.
+     */
+    fun startWifiSofaContinuousLoop(
+        context: Context,
+        scope: CoroutineScope,
+        onStatus: (String) -> Unit,
+        onCommandExecuted: (String) -> Unit
+    ): () -> Unit {
+        var stopped = false
+        var activeCancel: (() -> Unit)? = null
+
+        fun scheduleNext(delayMs: Long) {
+            if (stopped) return
+            if (!shouldAutoActivateSofaVoice(WirelessTvCastEngine.getActiveTargetIp(context), true)) {
+                onStatus("🔌 Đã tạm dừng tự nghe vì chuyển sang chế độ cục bộ gần TV.")
+                return
+            }
+            scope.launch(Dispatchers.Main) {
+                kotlinx.coroutines.delay(delayMs)
+                if (stopped) return@launch
+                activeCancel = startVietnameseVoiceCapture(
+                    context = context,
+                    scope = scope,
+                    onStatus = { status ->
+                        if (!stopped) {
+                            onStatus(status)
+                            if (status.startsWith("⚠️ Không nghe rõ") || status.startsWith("⚠️ Không nhận được")) {
+                                scheduleNext(1600L)
+                            }
+                        }
+                    },
+                    onTranscript = { spoken ->
+                        scope.launch {
+                            val reply = executeNaturalCommand(context, spoken)
+                            if (!stopped) {
+                                onCommandExecuted("🎙️ \"$spoken\" → $reply")
+                                scheduleNext(900L)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
+        val targetName = WirelessTvCastEngine.getActiveTargetName(context)
+        onStatus("🟢 Chế độ Giọng Nói Wi-Fi đang BẬT → $targetName (cầm máy gần miệng để ra lệnh)")
+        scheduleNext(300L)
+
+        return {
+            stopped = true
+            activeCancel?.invoke()
         }
     }
 }
