@@ -43,7 +43,17 @@
             </intent-filter>
         </activity>
 
-        <!-- Màn hình phụ 3.4" Front-Panel OLED VFD (Đồng hồ / Kênh / °C / 4.10V / AI + Touchpad) -->
+        <!-- Màn hình TV ngoài 16:9 Fullscreen (tách taskAffinity chống khóa xoay dọc Xiaomi/Pixel & ép DPI chuẩn TV) -->
+        <activity
+            android:name=".TvBoxDisplayActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:screenOrientation="sensorLandscape"
+            android:taskAffinity="com.duytv.duybox.tvdisplay"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode" />
+
+        <!-- Màn hình OLED Trackpad & VFD phổ quát cho Z Flip5 Cover 3.4" và mọi điện thoại thanh -->
         <activity
             android:name=".CoverVfdActivity"
             android:exported="true"
