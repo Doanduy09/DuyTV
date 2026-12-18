@@ -223,5 +223,10 @@ class DuyBoxUltraTest {
         )
         assertTrue(rewritten.contains("http://192.168.1.114:8899/proxy?url=https%3A%2F%2Flive.example.com%2Fch1%2Fseg01.ts"))
         assertTrue(rewritten.contains("ref=https%3A%2F%2Ftv.example.com%2F"))
+
+        // 5. Nhận diện link YouTube 4K/8K để chiếu thẳng app YouTube/SmartTube gốc trên TV
+        assertTrue(WirelessTvCastEngine.isYouTubeUrl("https://www.youtube.com/watch?v=LXb3EKWsInQ"))
+        assertTrue(WirelessTvCastEngine.isYouTubeUrl("https://youtu.be/LXb3EKWsInQ"))
+        assertTrue(!WirelessTvCastEngine.isYouTubeUrl("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"))
     }
 }

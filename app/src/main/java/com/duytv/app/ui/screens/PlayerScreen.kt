@@ -1872,11 +1872,25 @@ private fun PlayerScreenContent(
         errorMessage = null
         liveOffsetMs = 0L
         val ch = channels[safeIndex]
+        val bestUrl = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls()).firstOrNull() ?: ch.streamUrl
+        // Nếu đang ở chế độ chiếu video từ điện thoại hoặc xem phim VOD (!isLive), phải chuyển sang Player Live thực thụ
+        if (!isLive) {
+            onNavigate?.invoke(
+                com.duytv.app.AppScreen.Player(
+                    slug = "live_${ch.name.hashCode()}",
+                    movieTitle = ch.name,
+                    episodeName = "TRỰC TIẾP",
+                    streamUrl = bestUrl,
+                    posterUrl = ch.logoUrl,
+                    backupUrls = ch.allStreamUrls()
+                )
+            )
+            return
+        }
         currentTitle = ch.name
         currentPosterUrl = ch.logoUrl
         currentGroupName = ch.groupTitle
 
-        val bestUrl = AppCacheManager.rankHealthyStreams(ch.name, ch.allStreamUrls()).firstOrNull() ?: ch.streamUrl
         loadLiveStreamUrl(bestUrl)
         showChannelOsd(ch, safeIndex, channels.size, sourceIdx = 0)
     }
