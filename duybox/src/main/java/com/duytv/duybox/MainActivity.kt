@@ -8,7 +8,9 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +48,7 @@ import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
+import com.duytv.duybox.engine.ZeroAppTvCasterEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -66,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ZeroAppTvCasterEngine.ensureServerRunning(this)
         hideSystemBars()
 
         setContent {
@@ -503,8 +507,8 @@ internal fun DuyBoxUltraHome(
                     }
                 },
                 onTriggerVoiceNow = startVoiceCommand,
-                onSelectTarget = { ip, name ->
-                    WirelessTvCastEngine.setActiveTarget(context, ip, name)
+                onSelectTarget = { ip, name, dlnaUrl ->
+                    WirelessTvCastEngine.setActiveTarget(context, ip, name, dlnaUrl)
                     activeTargetIp = ip
                     activeTargetName = name
                     val autoVoice = VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(ip, wifiVoiceAuto)
@@ -528,7 +532,7 @@ private fun WirelessTvCompanionOverlay(
     continuousVoiceEnabled: Boolean,
     onToggleContinuousVoice: (Boolean) -> Unit,
     onTriggerVoiceNow: () -> Unit,
-    onSelectTarget: (String, String) -> Unit,
+    onSelectTarget: (String, String, String?) -> Unit,
     onFeedback: (String) -> Unit,
     onClose: () -> Unit
 ) {
@@ -537,21 +541,33 @@ private fun WirelessTvCompanionOverlay(
     var scanning by remember { mutableStateOf(true) }
     var devices by remember { mutableStateOf<List<WirelessTvCastEngine.WirelessTvDevice>>(emptyList()) }
     var beamText by remember { mutableStateOf("") }
+    val phoneIp = remember { ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) }
     val isWifiTarget = currentTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP
     var liveNotice by remember {
         mutableStateOf(
-            if (isWifiTarget) "🟢 Chế độ Giọng Nói Wi-Fi ĐANG BẬT cho $currentTargetName ($currentTargetIp)"
-            else "Đang quét tự động mọi Tivi trên mạng Wi-Fi..."
+            if (isWifiTarget) "🟢 Giọng Nói Wi-Fi BẬT → $currentTargetName · Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}"
+            else "Đang quét SSDP DLNA + Google Cast + DuyTV trên Wi-Fi..."
         )
     }
 
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val (_, msg) = WirelessTvCastEngine.castLocalFileUriToActiveTv(context, uri)
+                liveNotice = msg
+                onFeedback(msg)
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
+        ZeroAppTvCasterEngine.ensureServerRunning(context)
         devices = WirelessTvCastEngine.discoverWirelessTvs(context)
         scanning = false
         liveNotice = if (currentTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
-            "Tìm thấy ${devices.size} thiết bị · 🟢 Giọng Nói Wi-Fi BẬT → $currentTargetName"
+            "Tìm thấy ${devices.size} thiết bị (DLNA/Cast/DuyTV) · 🟢 Mic Wi-Fi → $currentTargetName"
         } else {
-            "Tìm thấy ${devices.size} thiết bị TV/Box · Chọn TV Wi-Fi để tự bật Giọng Nói Sofa!"
+            "Tìm thấy ${devices.size} thiết bị TV/Box · Chọn TV để tự bật Giọng Nói & Zero-App Cast!"
         }
     }
 
@@ -618,8 +634,8 @@ private fun WirelessTvCompanionOverlay(
                         .background(if (selected) Color(0x3306B6D4) else Color(0xFF1E293B))
                         .border(1.dp, if (selected) Color(0xFF22D3EE) else Color(0x33475569), RoundedCornerShape(10.dp))
                         .clickable {
-                            onSelectTarget(dev.ip, dev.name)
-                            liveNotice = "✅ Đã chọn ${dev.name} (${dev.ip}) — mọi nút bấm & Mic Sofa giờ điều khiển TV này!"
+                            onSelectTarget(dev.ip, dev.name, dev.dlnaControlUrl)
+                            liveNotice = "✅ Đã chọn ${dev.name} (${dev.ip}) · ${dev.protocolBadge()}"
                         }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -679,6 +695,9 @@ private fun WirelessTvCompanionOverlay(
                         liveNotice = msg; onFeedback(msg)
                     }
                 }
+                SmallBtn("🖼️ Ảnh/Video Máy") {
+                    mediaPicker.launch(arrayOf("video/*", "image/*"))
+                }
                 SmallBtn("📢 Nhắn Lên TV") {
                     val t = beamText.trim()
                     if (t.isNotEmpty()) scope.launch {
@@ -686,6 +705,13 @@ private fun WirelessTvCompanionOverlay(
                         liveNotice = msg; onFeedback(msg)
                     }
                 }
+            }
+            if (!phoneIp.isNullOrBlank()) {
+                Text(
+                    text = "🌐 TV không có app/DLNA? Mở trình duyệt TV vào: http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tv",
+                    color = Color(0xFF94A3B8),
+                    fontSize = 10.sp
+                )
             }
 
             // Thanh điều khiển Rạp Phim Màn Hình Phụ (không che màn hình TV — kiểu Zidoo / Apple TV 4K)
