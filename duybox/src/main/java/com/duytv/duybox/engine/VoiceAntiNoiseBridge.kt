@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
 
@@ -182,6 +183,30 @@ object VoiceAntiNoiseBridge {
 
     @Volatile
     var onRequestExitApp: (() -> Unit)? = null
+
+    @Volatile
+    var onReleaseMicForExternalAi: (() -> Unit)? = null
+
+    @Volatile
+    private var externalAiHoldUntilMs: Long = 0L
+
+    fun isExternalAiHoldingMic(): Boolean = System.currentTimeMillis() < externalAiHoldUntilMs
+
+    /**
+     * Giải phóng tức thì Micro (`AudioRecord` / `SpeechRecognizer`) & dừng TTS của DuyBox
+     * trước khi gọi Google Gemini Live nổi trên điện thoại để 0 bao giờ tranh chấp phần cứng âm thanh!
+     */
+    fun prepareForExternalPhoneAiHandoff() {
+        externalAiHoldUntilMs = System.currentTimeMillis() + 3500L
+        ttsSpeakingUntilMs = 0L
+        try { ttsInstance?.stop() } catch (_: Exception) {}
+        try { onReleaseMicForExternalAi?.invoke() } catch (_: Exception) {}
+        dismissLiveOverlay()
+    }
+
+    fun clearExternalAiMicHold() {
+        externalAiHoldUntilMs = 0L
+    }
 
     // --- Vietnamese Text-To-Speech Speaker (trả lời bằng giọng nói thật ra loa điện thoại) ---
     @Volatile private var ttsInstance: TextToSpeech? = null
@@ -801,10 +826,176 @@ object VoiceAntiNoiseBridge {
                 val reply = if (res.delta > 0) "Dạ, đã tăng âm lượng $targetName ạ." else "Dạ, đã giảm âm lượng $targetName ạ."
                 CommandExecutionOutcome(uiBanner = "🔊 $reply", spokenReply = reply)
             }
+            is DuyAiBrainEngine.AiDispatchResult.LaunchPhoneGeminiLive -> {
+                val (_, msg) = PhoneGeminiBridgeEngine.launchFloatingPhoneGeminiLive(context)
+                CommandExecutionOutcome(uiBanner = msg, spokenReply = "")
+            }
+            is DuyAiBrainEngine.AiDispatchResult.AskPhoneGemini -> {
+                executeOrHandoffGeminiQuery(context, res.question, targetName)
+            }
+            is DuyAiBrainEngine.AiDispatchResult.ContextualSmartQuery -> {
+                executeOrHandoffGeminiQuery(context, res.question, targetName)
+            }
+            is DuyAiBrainEngine.AiDispatchResult.LiveFootballAdvisor -> {
+                val snap = DuyTvLiveSyncEngine.fetchLiveHub(context)
+                val liveNow = snap.liveMatches.filter { it.isLive }
+                val best = liveNow.firstOrNull() ?: snap.liveMatches.firstOrNull()
+                if (best == null) {
+                    val reply = "Dạ, hiện chưa có lịch trận bóng đá trực tiếp nào trong danh sách ạ."
+                    CommandExecutionOutcome(uiBanner = "⚽ $reply", spokenReply = reply)
+                } else if (res.autoPlayLive) {
+                    val (_, castMsg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = best.streamUrl,
+                        title = "⚽ ${best.homeTeam} vs ${best.awayTeam}",
+                        usePhoneProxy = true
+                    )
+                    val blv = best.commentator.takeIf { it.isNotBlank() }?.let { " bình luận viên $it" }.orEmpty()
+                    val spoken = "Dạ, đang chiếu trận ${best.homeTeam} gặp ${best.awayTeam}$blv lên $targetName cho anh ạ."
+                    CommandExecutionOutcome(
+                        uiBanner = "⚽ ${best.homeTeam} vs ${best.awayTeam} → $castMsg",
+                        spokenReply = spoken
+                    )
+                } else {
+                    val topText = snap.liveMatches.take(3).joinToString("; ") {
+                        "${it.homeTeam} gặp ${it.awayTeam} (${it.statusLabel})"
+                    }
+                    val spoken = "Dạ, hôm nay có ${snap.liveMatches.size} trận: $topText. Anh nói mở trận đang đá để em chiếu lên $targetName nhé."
+                    CommandExecutionOutcome(
+                        uiBanner = "⚽ ${snap.liveMatches.size} trận: $topText",
+                        spokenReply = spoken,
+                        openFollowUpWindow = true
+                    )
+                }
+            }
+            is DuyAiBrainEngine.AiDispatchResult.ResumeContinueWatching -> {
+                val snap = DuyTvLiveSyncEngine.fetchLiveHub(context)
+                val latest = snap.continueWatching.firstOrNull()
+                if (latest != null) {
+                    val (_, msg) = DuyTvLiveSyncEngine.resumeContinueWatchingOnTv(context, latest)
+                    val spoken = "Dạ, em mở tiếp ${latest.title} tại mốc ${latest.resumeTimeBadge} trên $targetName cho anh ạ."
+                    CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
+                } else {
+                    val (ok, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, "mở tiếp phim đang xem")
+                    CommandExecutionOutcome(
+                        uiBanner = msg,
+                        spokenReply = buildNaturalSpokenConfirmation("mở tiếp phim đang xem", targetName, ok)
+                    )
+                }
+            }
+            is DuyAiBrainEngine.AiDispatchResult.MultiStepCommands -> {
+                val banners = mutableListOf<String>()
+                for (step in res.steps) {
+                    val subOut = executeNaturalCommandDetailed(context, step, requireWakeWord = false)
+                    banners.add(subOut.uiBanner)
+                    delay(260L)
+                }
+                val joinedSteps = res.steps.joinToString(" rồi ")
+                CommandExecutionOutcome(
+                    uiBanner = "⚡ Đa tác vụ: ${banners.joinToString(" · ")}",
+                    spokenReply = "Dạ, em đã $joinedSteps trên $targetName cho anh ạ."
+                )
+            }
             is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv -> {
                 val (ok, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, res.command)
                 val spoken = buildNaturalSpokenConfirmation(res.command, targetName, ok)
                 CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
+            }
+        }
+    }
+
+    private suspend fun executeSingleGeminiAction(
+        context: Context,
+        action: String,
+        query: String,
+        target: String
+    ): String {
+        return when (action.lowercase(Locale.ROOT)) {
+            "play_tv" -> WirelessTvCastEngine.sendCommandToActiveTv(context, "mở kênh $query").second
+            "play_movie" -> WirelessTvCastEngine.sendCommandToActiveTv(context, "mở phim $query").second
+            "search_youtube" -> {
+                val top = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(query).firstOrNull()
+                if (top != null && WirelessTvCastEngine.getActiveTargetIp(context) != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    WirelessTvCastEngine.castVideoUrlToActiveTv(context, top.watchUrl, top.title, usePhoneProxy = false).second
+                } else {
+                    WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context, searchQuery = query)
+                }
+            }
+            "set_volume_percent" -> WirelessTvCastEngine.sendCommandToActiveTv(context, "âm lượng $target").second
+            "adjust_volume" -> {
+                val cmd = if (target.contains("down", true) || target.startsWith("-")) "giảm âm lượng" else "tăng âm lượng"
+                WirelessTvCastEngine.sendCommandToActiveTv(context, cmd).second
+            }
+            "playback_control" -> WirelessTvCastEngine.sendCommandToActiveTv(context, query.ifBlank { "tạm dừng" }).second
+            "system_action" -> when (target.lowercase(Locale.ROOT)) {
+                "power" -> CecAndTvControlBridge.powerTv(context, false)
+                "home" -> WirelessTvCastEngine.sendDpadToActiveTv(context, "HOME").second
+                "back" -> WirelessTvCastEngine.sendDpadToActiveTv(context, "BACK").second
+                else -> WirelessTvCastEngine.sendCommandToActiveTv(context, target).second
+            }
+            else -> ""
+        }
+    }
+
+    private suspend fun executeOrHandoffGeminiQuery(
+        context: Context,
+        question: String,
+        targetName: String
+    ): CommandExecutionOutcome {
+        val liveStatus = WirelessTvCastEngine.pollActiveTvStatus(context)
+        val brain = PhoneGeminiBridgeEngine.queryGeminiBrain(
+            context = context,
+            userQuestion = question,
+            targetTvName = targetName,
+            nowPlayingTitle = liveStatus.title
+        )
+        if (brain != null) {
+            val logs = mutableListOf<String>()
+            if (brain.subActions.isNotEmpty()) {
+                for (sub in brain.subActions) {
+                    val m = executeSingleGeminiAction(context, sub.action, sub.query, sub.target)
+                    if (m.isNotBlank()) logs.add(m)
+                    delay(220L)
+                }
+            } else if (brain.action != "chat") {
+                val m = executeSingleGeminiAction(context, brain.action, brain.query, brain.target)
+                if (m.isNotBlank()) logs.add(m)
+            }
+            val spoken = brain.ttsReply.ifBlank {
+                if (logs.isNotEmpty()) "Dạ, Gemini đã thực hiện yêu cầu trên $targetName cho anh ạ."
+                else "Dạ, em đã xử lý yêu cầu của anh ạ."
+            }
+            val banner = if (logs.isNotEmpty()) "✨ Gemini: $spoken (${logs.joinToString(" · ")})" else "✨ Gemini: $spoken"
+            return CommandExecutionOutcome(uiBanner = banner, spokenReply = spoken)
+        }
+
+        // Không cần API Key: chuyển thẳng sang ứng dụng Google Gemini chính chủ cài sẵn trên điện thoại!
+        val (_, msg) = PhoneGeminiBridgeEngine.handoffQuestionToPhoneGemini(
+            context = context,
+            userQuestion = question,
+            targetTvName = targetName,
+            nowPlayingTitle = liveStatus.title
+        )
+        return CommandExecutionOutcome(uiBanner = msg, spokenReply = "")
+    }
+
+    suspend fun executeGeminiSuggestionOnTv(
+        context: Context,
+        suggestion: PhoneGeminiBridgeEngine.GeminiCastSuggestion
+    ): String {
+        return when (suggestion.kind) {
+            PhoneGeminiBridgeEngine.SuggestionKind.TV_CHANNEL,
+            PhoneGeminiBridgeEngine.SuggestionKind.MOVIE ->
+                WirelessTvCastEngine.sendCommandToActiveTv(context, suggestion.commandOrQuery).second
+            PhoneGeminiBridgeEngine.SuggestionKind.YOUTUBE_SEARCH -> {
+                val top = withContext(Dispatchers.IO) {
+                    YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(suggestion.commandOrQuery).firstOrNull()
+                }
+                if (top != null && WirelessTvCastEngine.getActiveTargetIp(context) != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    WirelessTvCastEngine.castVideoUrlToActiveTv(context, top.watchUrl, top.title, usePhoneProxy = false).second
+                } else {
+                    WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context, searchQuery = suggestion.commandOrQuery)
+                }
             }
         }
     }

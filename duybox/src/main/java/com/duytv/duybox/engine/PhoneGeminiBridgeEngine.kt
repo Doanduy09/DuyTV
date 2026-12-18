@@ -1,0 +1,598 @@
+package com.duytv.duybox.engine
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/**
+ * Cầu Nối Hợp Tác Trí Tuệ AI & Google Gemini Trên Điện Thoại (PhoneGeminiBridgeEngine v4.2.0):
+ * 1) Phát hiện & liên kết trực tiếp với ứng dụng Google Gemini cài sẵn trên mọi điện thoại Android
+ *    (`com.google.android.apps.bard`), Lớp phủ Gemini Live nổi (`com.samsung.android.intent.action.AI_ASSIST` /
+ *    `GeminiGatewayActivity` / `RobinEntryPointActivity` / `ProcessTextGatewayActivity`), AICore Gemini Nano,
+ *    và các trợ lý AI khác trên máy — hoạt động 100% NGAY LẬP TỨC mà không bắt buộc nhập API Key!
+ * 2) Chống xung đột Micro bán song công (Half-Duplex): tự nhả `AudioRecord` / `SpeechRecognizer` & dừng TTS
+ *    trước 150ms khi gọi Gemini Live nổi để Gemini bắt giọng nói mượt 100%.
+ * 3) Cầu nối ngược `Google Gemini App -> Chia sẻ (Share) -> 📺 Chiếu lên Tivi (DuyBox)`: tự bóc tách tên phim,
+ *    kênh truyền hình hoặc chủ đề YouTube từ câu trả lời của Gemini để mở 1 chạm lên Tivi.
+ * 4) Bộ não Gemini 2.5 Flash / LAN Gemini Pool tích hợp sẵn (tương thích schema đa hành động của DuyTV)
+ *    khi người dùng dán khóa Gemini miễn phí hoặc địa chỉ LAN AI Pool.
+ */
+// [VERIFIED-GOLDEN: phone-gemini-copilot-bridge-v420 | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+object PhoneGeminiBridgeEngine {
+    private const val TAG = "PhoneGeminiBridge"
+    private const val PREFS = "duybox_gemini_ai_prefs"
+    private const val KEY_GEMINI_API_KEY = "gemini_direct_api_key"
+    private const val KEY_LAN_AI_URL = "lan_ai_pool_url"
+    private const val MEMORY_TTL_MS = 180_000L
+    private const val MAX_HISTORY_TURNS = 5
+
+    const val PKG_GOOGLE_GEMINI = "com.google.android.apps.bard"
+    const val PKG_GOOGLE_APP = "com.google.android.googlequicksearchbox"
+    const val PKG_AICORE_NANO = "com.google.android.aicore"
+    const val ACTION_SAMSUNG_AI_ASSIST = "com.samsung.android.intent.action.AI_ASSIST"
+    private const val CLS_ROBIN_ENTRYPOINT =
+        "com.google.android.apps.search.assistant.surfaces.voice.robin.launcher.RobinEntryPointActivity"
+    private const val CLS_ROBIN_PROCESS_TEXT =
+        "com.google.android.apps.search.assistant.surfaces.voice.robin.launcher.ProcessTextGatewayActivity"
+
+    data class PhoneAiCapabilities(
+        val hasGeminiApp: Boolean,
+        val hasFloatingGeminiAssist: Boolean,
+        val hasRobinProcessText: Boolean,
+        val hasAiCoreNano: Boolean,
+        val hasDirectOrLanBrain: Boolean,
+        val companionAiLabels: List<String>
+    ) {
+        fun summaryBadge(): String = buildList {
+            if (hasFloatingGeminiAssist) add("✨ Gemini Live Nổi")
+            else if (hasGeminiApp) add("✨ Google Gemini App")
+            if (hasDirectOrLanBrain) add("🧠 Gemini 2.5 Brain")
+            if (hasAiCoreNano) add("⚡ Gemini Nano")
+            if (isEmpty()) add("⚡ DuyAI Ngữ Cảnh")
+        }.joinToString(" · ")
+    }
+
+    enum class SuggestionKind { TV_CHANNEL, MOVIE, YOUTUBE_SEARCH }
+
+    data class GeminiCastSuggestion(
+        val kind: SuggestionKind,
+        val title: String,
+        val commandOrQuery: String
+    )
+
+    data class GeminiSubAction(
+        val action: String,
+        val query: String = "",
+        val target: String = ""
+    )
+
+    data class GeminiBrainDecision(
+        val action: String,
+        val query: String = "",
+        val target: String = "",
+        val ttsReply: String = "",
+        val subActions: List<GeminiSubAction> = emptyList()
+    )
+
+    private val aiHttpClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(6500, TimeUnit.MILLISECONDS)
+        .callTimeout(7500, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val historyLock = Any()
+    private val conversationHistory = ArrayDeque<Pair<String, String>>()
+    @Volatile private var lastTurnMs: Long = 0L
+
+    private val _pendingGeminiSuggestions = MutableStateFlow<List<GeminiCastSuggestion>>(emptyList())
+    val pendingGeminiSuggestions: StateFlow<List<GeminiCastSuggestion>> = _pendingGeminiSuggestions.asStateFlow()
+
+    fun publishSharedSuggestions(items: List<GeminiCastSuggestion>) {
+        _pendingGeminiSuggestions.value = items
+    }
+
+    fun clearSharedSuggestions() {
+        _pendingGeminiSuggestions.value = emptyList()
+    }
+
+    fun getGeminiApiKey(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_GEMINI_API_KEY, "").orEmpty().trim()
+
+    fun getLanAiUrl(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LAN_AI_URL, "").orEmpty().trim()
+
+    fun hasDirectOrLanBrainConfigured(context: Context): Boolean =
+        getGeminiApiKey(context).isNotEmpty() || getLanAiUrl(context).isNotEmpty()
+
+    fun saveAiBrainConfig(context: Context, lanUrlRaw: String, apiKeyRaw: String) {
+        val cleanLan = normalizeLanAiUrl(lanUrlRaw)
+        val cleanKey = apiKeyRaw.trim()
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAN_AI_URL, cleanLan)
+            .putString(KEY_GEMINI_API_KEY, cleanKey)
+            .apply()
+    }
+
+    fun normalizeLanAiUrl(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        var url = if (!t.startsWith("http://", true) && !t.startsWith("https://", true)) {
+            "http://$t"
+        } else {
+            t
+        }
+        if (!url.contains("/v1/chat/completions", ignoreCase = true)) {
+            url = url.trimEnd('/') + "/v1/chat/completions"
+        }
+        return url
+    }
+
+    fun detectInstalledPhoneAi(context: Context): PhoneAiCapabilities {
+        val pm = context.applicationContext.packageManager
+        fun hasPkg(pkg: String): Boolean = try {
+            pm.getPackageInfo(pkg, 0) != null
+        } catch (_: Exception) {
+            false
+        }
+        val hasGemini = hasPkg(PKG_GOOGLE_GEMINI)
+        val hasAiCore = hasPkg(PKG_AICORE_NANO)
+        val hasFloating = try {
+            Intent(ACTION_SAMSUNG_AI_ASSIST).resolveActivity(pm) != null ||
+                Intent(Intent.ACTION_MAIN).setComponent(ComponentName(PKG_GOOGLE_APP, CLS_ROBIN_ENTRYPOINT)).resolveActivity(pm) != null
+        } catch (_: Exception) {
+            false
+        }
+        val hasProcessText = try {
+            Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                type = "text/plain"
+                component = ComponentName(PKG_GOOGLE_APP, CLS_ROBIN_PROCESS_TEXT)
+            }.resolveActivity(pm) != null
+        } catch (_: Exception) {
+            false
+        }
+        val companions = buildList {
+            if (hasGemini) add("Google Gemini")
+            if (hasFloating) add("Gemini Live Overlay")
+            if (hasAiCore) add("Gemini Nano (AICore)")
+            if (hasPkg("com.openai.chatgpt")) add("ChatGPT")
+            if (hasPkg("ai.perplexity.app.android")) add("Perplexity")
+            if (hasPkg("com.microsoft.copilot")) add("Copilot")
+            if (hasPkg("com.samsung.android.bixby.agent")) add("Galaxy AI / Bixby")
+        }
+        return PhoneAiCapabilities(
+            hasGeminiApp = hasGemini,
+            hasFloatingGeminiAssist = hasFloating,
+            hasRobinProcessText = hasProcessText,
+            hasAiCoreNano = hasAiCore,
+            hasDirectOrLanBrain = hasDirectOrLanBrainConfigured(context),
+            companionAiLabels = companions
+        )
+    }
+
+    /**
+     * Bật Lớp Phủ Google Gemini Live Nổi ngay trên màn hình điện thoại:
+     * Tự động nhả Micro của DuyBox trước 150ms để Gemini Live thu âm mượt 100% không xung đột!
+     */
+    suspend fun launchFloatingPhoneGeminiLive(context: Context): Pair<Boolean, String> {
+        VoiceAntiNoiseBridge.prepareForExternalPhoneAiHandoff()
+        delay(150L)
+        val appCtx = context.applicationContext
+        val pm = appCtx.packageManager
+
+        val candidates = listOf(
+            Intent(ACTION_SAMSUNG_AI_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to
+                "✨ Đã bật Google Gemini Live nổi trực tiếp trên màn hình!",
+            Intent(Intent.ACTION_MAIN)
+                .setComponent(ComponentName(PKG_GOOGLE_APP, CLS_ROBIN_ENTRYPOINT))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to
+                "✨ Đã mở Trợ lý Google Gemini trên điện thoại!",
+            pm.getLaunchIntentForPackage(PKG_GOOGLE_GEMINI)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to
+                "✨ Đã mở ứng dụng Google Gemini trên điện thoại!",
+            Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to
+                "🎙️ Đã gọi Trợ lý AI Giọng nói của điện thoại!",
+            Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to
+                "✨ Đã gọi Trợ lý AI mặc định của điện thoại!"
+        )
+
+        for ((intent, msg) in candidates) {
+            if (intent == null) continue
+            try {
+                if (intent.resolveActivity(pm) != null) {
+                    context.startActivity(intent)
+                    return true to msg
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini launch candidate failed: ${e.message}")
+            }
+        }
+        return false to "⚠️ Chưa tìm thấy ứng dụng Gemini trên máy — anh có thể cài Google Gemini từ Play Store."
+    }
+
+    internal fun buildContextualGeminiPrompt(
+        userQuestion: String,
+        targetTvName: String,
+        nowPlayingTitle: String = "",
+        liveSportsSummary: String = ""
+    ): String {
+        val cleanQ = userQuestion.trim()
+        val ctxParts = mutableListOf<String>()
+        if (targetTvName.isNotBlank() && targetTvName != "Máy này") {
+            ctxParts.add("Tivi đang kết nối: $targetTvName")
+        }
+        if (nowPlayingTitle.isNotBlank()) {
+            ctxParts.add("Đang phát: $nowPlayingTitle")
+        }
+        if (liveSportsSummary.isNotBlank()) {
+            ctxParts.add("Trận trực tiếp: $liveSportsSummary")
+        }
+        return if (ctxParts.isEmpty()) {
+            "$cleanQ\n(Trả lời ngắn gọn tiếng Việt; tên phim hoặc kênh TV hãy đặt trong dấu **Tên** để chiếu nhanh lên Tivi DuyBox)"
+        } else {
+            "$cleanQ\n[Ngữ cảnh DuyBox TV: ${ctxParts.joinToString(" · ")}. Hãy đặt tên phim/kênh gợi ý trong **Tên** để bấm Chia sẻ → Chiếu lên Tivi DuyBox 1 chạm]"
+        }
+    }
+
+    /**
+     * Chuyển câu hỏi mở sang ứng dụng Google Gemini cài sẵn trên điện thoại kèm ngữ cảnh Tivi hiện tại:
+     * Ưu tiên bảng nổi `ACTION_PROCESS_TEXT` (`EXTRA_PROCESS_TEXT_READONLY = true`) -> fallback `ACTION_SEND` vào `com.google.android.apps.bard`.
+     */
+    suspend fun handoffQuestionToPhoneGemini(
+        context: Context,
+        userQuestion: String,
+        targetTvName: String = WirelessTvCastEngine.getActiveTargetName(context),
+        nowPlayingTitle: String = ""
+    ): Pair<Boolean, String> {
+        val cleanQ = userQuestion.trim()
+        if (cleanQ.isEmpty()) return launchFloatingPhoneGeminiLive(context)
+
+        VoiceAntiNoiseBridge.prepareForExternalPhoneAiHandoff()
+        delay(150L)
+
+        val liveSnap = DuyTvLiveSyncEngine.peekCachedHub()
+        val topMatches = liveSnap.liveMatches.take(3).joinToString(", ") { "${it.homeTeam} vs ${it.awayTeam}" }
+        val prompt = buildContextualGeminiPrompt(cleanQ, targetTvName, nowPlayingTitle, topMatches)
+        val pm = context.packageManager
+
+        // 1. Ưu tiên bảng nổi Gemini ProcessTextGatewayActivity (bắt buộc kèm EXTRA_PROCESS_TEXT_READONLY = true)
+        try {
+            val floatingIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                type = "text/plain"
+                component = ComponentName(PKG_GOOGLE_APP, CLS_ROBIN_PROCESS_TEXT)
+                putExtra(Intent.EXTRA_PROCESS_TEXT, prompt)
+                putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (floatingIntent.resolveActivity(pm) != null) {
+                context.startActivity(floatingIntent)
+                return true to "✨ Đã gửi câu hỏi sang bảng nổi Gemini: \"$cleanQ\""
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "ProcessText Gemini fallback to Bard ACTION_SEND: ${e.message}")
+        }
+
+        // 2. Mở thẳng ứng dụng Google Gemini cài sẵn trên máy (com.google.android.apps.bard) điền sẵn câu hỏi
+        try {
+            val bardShare = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                setPackage(PKG_GOOGLE_GEMINI)
+                putExtra(Intent.EXTRA_TEXT, prompt)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (bardShare.resolveActivity(pm) != null) {
+                context.startActivity(bardShare)
+                return true to "✨ Đã chuyển sang Google Gemini trên máy: \"$cleanQ\""
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Bard ACTION_SEND failed: ${e.message}")
+        }
+
+        // 3. Fallback trình duyệt web Gemini nếu máy chưa cài app
+        return try {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com/app")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(webIntent)
+            true to "🌐 Đã mở Gemini Web cho câu hỏi: \"$cleanQ\""
+        } catch (_: Exception) {
+            false to "⚠️ Không mở được Gemini trên thiết bị này."
+        }
+    }
+
+    // ==================== BỘ GIẢI MÃ GỢI Ý SHARE TỪ APP GEMINI -> TIVI ====================
+
+    private val IGNORED_HIGHLIGHT_TOKENS = setOf(
+        "gemini", "google gemini", "youtube", "duytv", "duybox", "chia sẻ", "chiếu lên tivi",
+        "tivi", "shield tv", "tivi sharp", "thể loại", "nội dung", "điểm nhấn", "tóm tắt",
+        "lưu ý", "kết luận", "gợi ý", "danh sách", "phim hay", "trực tiếp"
+    )
+
+    private val REGEX_BOLD_OR_QUOTED = Regex("""(?:\*\*([^*\n]{2,52})\*\*|[“"]([^”"\n]{2,52})[”"])""")
+    private val REGEX_TV_CHANNEL_CODE = Regex("""(?i)\b(VTV[1-9]|HTV[1-9]|THVL[1-4]|SCTV(?:1\d|2[0-2]|[1-9])|QPVN|ANTV)\b""")
+
+    /**
+     * Phân tích văn bản chia sẻ từ ứng dụng Google Gemini (`Share -> 📺 Chiếu lên Tivi DuyBox`):
+     * Trích xuất thông minh tối đa 5 kênh truyền hình hoặc tên phim/chủ đề được Gemini nhấn mạnh (`**Tên**` / `“Tên”`).
+     */
+    fun parseSharedGeminiResponse(rawText: String?): List<GeminiCastSuggestion> {
+        val text = rawText?.trim().orEmpty()
+        if (text.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, GeminiCastSuggestion>()
+
+        // 1. Bắt mã kênh truyền hình cụ thể được Gemini nhắc tới
+        for (m in REGEX_TV_CHANNEL_CODE.findAll(text)) {
+            val ch = m.groupValues[1].uppercase(Locale.ROOT)
+            val key = "ch_$ch"
+            if (!out.containsKey(key) && out.size < 5) {
+                out[key] = GeminiCastSuggestion(
+                    kind = SuggestionKind.TV_CHANNEL,
+                    title = "📺 Mở kênh $ch",
+                    commandOrQuery = "mở kênh ${ch.lowercase(Locale.ROOT)}"
+                )
+            }
+        }
+
+        // 2. Bắt các tựa phim / chương trình được Gemini in đậm **...** hoặc đặt trong ngoặc kép “...”
+        val mentionsYouTube = text.contains("youtube", ignoreCase = true) ||
+            text.contains("karaoke", ignoreCase = true) ||
+            text.contains("nhạc", ignoreCase = true)
+        for (m in REGEX_BOLD_OR_QUOTED.findAll(text)) {
+            val candidate = (m.groupValues[1].ifBlank { m.groupValues[2] })
+                .trim()
+                .trim(':', '-', '•', '.', ',')
+                .trim()
+            if (candidate.length !in 2..50) continue
+            val lower = candidate.lowercase(Locale.ROOT)
+            if (lower in IGNORED_HIGHLIGHT_TOKENS) continue
+            if (REGEX_TV_CHANNEL_CODE.matches(candidate)) continue
+            val key = "item_$lower"
+            if (!out.containsKey(key) && out.size < 5) {
+                out[key] = if (mentionsYouTube && !lower.startsWith("phim ")) {
+                    GeminiCastSuggestion(
+                        kind = SuggestionKind.YOUTUBE_SEARCH,
+                        title = "▶️ Phát YouTube: $candidate",
+                        commandOrQuery = candidate
+                    )
+                } else {
+                    val cleanTitle = candidate.replaceFirst(Regex("""(?i)^phim\s+"""), "").trim()
+                    GeminiCastSuggestion(
+                        kind = SuggestionKind.MOVIE,
+                        title = "🎬 Mở phim: $cleanTitle",
+                        commandOrQuery = "mở phim $cleanTitle"
+                    )
+                }
+            }
+        }
+
+        // 3. Nếu văn bản ngắn 1 dòng (người dùng bôi đen 1 tên phim trong Gemini rồi bấm Chia sẻ)
+        if (out.isEmpty() && !text.contains('\n') && text.length in 2..55) {
+            val cleanSingle = text.trim('"', '“', '”', '*', '.', ' ')
+            if (cleanSingle.isNotEmpty()) {
+                out["single"] = GeminiCastSuggestion(
+                    kind = SuggestionKind.MOVIE,
+                    title = "🎬 Mở trên Tivi: $cleanSingle",
+                    commandOrQuery = "mở phim $cleanSingle"
+                )
+            }
+        }
+
+        return out.values.toList()
+    }
+
+    // ==================== BỘ NÃO GEMINI 2.5 FLASH / LAN AI POOL TRỰC TIẾP TRONG DUYBOX ====================
+
+    private fun snapshotHistory(): List<Pair<String, String>> = synchronized(historyLock) {
+        val now = System.currentTimeMillis()
+        if (now - lastTurnMs > MEMORY_TTL_MS) {
+            conversationHistory.clear()
+            return emptyList()
+        }
+        conversationHistory.toList()
+    }
+
+    private fun recordTurn(userText: String, assistantReply: String) = synchronized(historyLock) {
+        if (userText.isBlank() || assistantReply.isBlank()) return
+        lastTurnMs = System.currentTimeMillis()
+        if (conversationHistory.size >= MAX_HISTORY_TURNS) conversationHistory.removeFirst()
+        conversationHistory.addLast(userText.trim() to assistantReply.trim())
+    }
+
+    private fun buildBrainSystemPrompt(targetTvName: String, nowPlayingTitle: String, liveMatchesSummary: String): String {
+        return """
+            BẠN LÀ TRỢ LÝ TRÍ TUỆ DUYAI X GEMINI TRÊN ĐIỆN THOẠI ĐIỀU KHIỂN TIVI '$targetTvName' CỦA ANH DUY.
+            Đang phát trên Tivi: '${nowPlayingTitle.ifBlank { "Trang chủ" }}'.
+            Lịch bóng đá trực tiếp: ${liveMatchesSummary.ifBlank { "Chưa có dữ liệu" }}.
+            BẮT BUỘC TRẢ VỀ DUY NHẤT 1 JSON HỢP LỆ THEO SCHEMA:
+            {"action":"play_tv|play_movie|search_youtube|set_volume_percent|adjust_volume|playback_control|system_action|chat","query":"...","target":"...","tts_reply":"1 câu tiếng Việt ngắn gọn thân mật xưng em với anh","actions":[{"action":"...","query":"...","target":"..."}]}
+            Quy tắc:
+            - Mở kênh TV -> action="play_tv", query="VTV1" / "THVL1" / "SCTV9"...
+            - Mở/gợi ý phim -> action="play_movie", query="tên phim cụ thể"
+            - Nhạc/karaoke/YouTube -> action="search_youtube", query="từ khóa"
+            - Chỉnh âm lượng cụ thể -> action="set_volume_percent", target="0..100"
+            - Tăng/giảm âm lượng -> action="adjust_volume", target="up|down"
+            - Tạm dừng/tiếp tục/tập tiếp/tua -> action="playback_control", query="tạm dừng|tiếp tục|tập tiếp|tua tới 30 giây"
+            - Về trang chủ/quay lại/tắt tivi -> action="system_action", target="home|back|power"
+            - Hỏi đáp kiến thức/thời tiết/trò chuyện -> action="chat", tts_reply="câu trả lời thông minh ngắn gọn dễ nghe qua giọng đọc"
+        """.trimIndent()
+    }
+
+    internal fun extractFirstJsonObject(raw: String): String {
+        val s = raw.trim()
+        val first = s.indexOf('{')
+        val last = s.lastIndexOf('}')
+        if (first >= 0 && last > first) return s.substring(first, last + 1)
+        return s.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    }
+
+    fun parseGeminiBrainJson(rawContent: String): GeminiBrainDecision? {
+        val trimmed = rawContent.trim()
+        if (trimmed.isEmpty()) return null
+        return try {
+            val obj = JSONObject(extractFirstJsonObject(trimmed))
+            val subs = mutableListOf<GeminiSubAction>()
+            val arr = obj.optJSONArray("actions")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val act = item.optString("action").trim()
+                    if (act.isNotEmpty()) {
+                        subs.add(
+                            GeminiSubAction(
+                                action = act,
+                                query = item.optString("query").trim(),
+                                target = item.optString("target").trim()
+                            )
+                        )
+                    }
+                }
+            }
+            GeminiBrainDecision(
+                action = obj.optString("action", if (subs.isNotEmpty()) "multi" else "chat").trim(),
+                query = obj.optString("query").trim(),
+                target = obj.optString("target").trim(),
+                ttsReply = obj.optString("tts_reply").trim(),
+                subActions = subs
+            )
+        } catch (_: Exception) {
+            if (trimmed.startsWith("{")) null
+            else GeminiBrainDecision(action = "chat", ttsReply = trimmed)
+        }
+    }
+
+    suspend fun queryGeminiBrain(
+        context: Context,
+        userQuestion: String,
+        targetTvName: String = WirelessTvCastEngine.getActiveTargetName(context),
+        nowPlayingTitle: String = ""
+    ): GeminiBrainDecision? = withContext(Dispatchers.IO) {
+        val cleanQ = userQuestion.trim()
+        if (cleanQ.isEmpty()) return@withContext null
+        val apiKey = getGeminiApiKey(context)
+        val lanUrl = getLanAiUrl(context)
+        if (apiKey.isEmpty() && lanUrl.isEmpty()) return@withContext null
+
+        val snap = DuyTvLiveSyncEngine.peekCachedHub()
+        val liveSummary = snap.liveMatches.take(5).joinToString("; ") {
+            "${it.homeTeam} vs ${it.awayTeam} (${it.statusLabel})"
+        }
+        val sysPrompt = buildBrainSystemPrompt(targetTvName, nowPlayingTitle, liveSummary)
+        val history = snapshotHistory()
+
+        if (apiKey.isNotEmpty()) {
+            queryDirectGemini25Flash(cleanQ, sysPrompt, history, apiKey)?.let { res ->
+                recordTurn(cleanQ, res.ttsReply.ifBlank { res.action })
+                return@withContext res
+            }
+        }
+        if (lanUrl.isNotEmpty()) {
+            queryLanGeminiPool(cleanQ, sysPrompt, history, lanUrl)?.let { res ->
+                recordTurn(cleanQ, res.ttsReply.ifBlank { res.action })
+                return@withContext res
+            }
+        }
+        null
+    }
+
+    private fun queryDirectGemini25Flash(
+        userInput: String,
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        apiKey: String
+    ): GeminiBrainDecision? {
+        return try {
+            val contents = JSONArray()
+            for ((u, a) in history) {
+                contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", u))))
+                contents.put(JSONObject().put("role", "model").put("parts", JSONArray().put(JSONObject().put("text", a))))
+            }
+            contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userInput))))
+
+            val bodyJson = JSONObject()
+                .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                .put("contents", contents)
+                .put("generationConfig", JSONObject().put("temperature", 0.2).put("response_mime_type", "application/json"))
+
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                .header("x-goog-api-key", apiKey)
+                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            aiHttpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                val root = JSONObject(res.body?.string().orEmpty())
+                val text = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text").orEmpty()
+                parseGeminiBrainJson(text)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct Gemini 2.5 Flash error: ${e.message}")
+            null
+        }
+    }
+
+    private fun queryLanGeminiPool(
+        userInput: String,
+        systemPrompt: String,
+        history: List<Pair<String, String>>,
+        lanUrl: String
+    ): GeminiBrainDecision? {
+        return try {
+            val msgs = JSONArray()
+            msgs.put(JSONObject().put("role", "system").put("content", systemPrompt))
+            for ((u, a) in history) {
+                msgs.put(JSONObject().put("role", "user").put("content", u))
+                msgs.put(JSONObject().put("role", "assistant").put("content", a))
+            }
+            msgs.put(JSONObject().put("role", "user").put("content", userInput))
+
+            val bodyJson = JSONObject()
+                .put("model", "gemini-2.5-flash")
+                .put("messages", msgs)
+                .put("temperature", 0.15)
+                .put("response_format", JSONObject().put("type", "json_object"))
+
+            val req = Request.Builder()
+                .url(lanUrl)
+                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            aiHttpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return null
+                val root = JSONObject(res.body?.string().orEmpty())
+                val content = root.optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content").orEmpty()
+                parseGeminiBrainJson(content)
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "LAN Gemini Pool fallback: ${e.message}")
+            null
+        }
+    }
+}
+// [/VERIFIED-GOLDEN]

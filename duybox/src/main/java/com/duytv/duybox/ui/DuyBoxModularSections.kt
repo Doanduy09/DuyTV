@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.duytv.duybox.engine.AtvRemoteV2Client
 import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.DuyTvLiveSyncEngine
+import com.duytv.duybox.engine.PhoneGeminiBridgeEngine
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -776,6 +777,336 @@ fun VoiceAssistantLiveOverlay(
                     )
                 }
                 else -> {}
+            }
+        }
+    }
+}
+// [/VERIFIED-GOLDEN]
+
+// [VERIFIED-GOLDEN: phone-gemini-copilot-ui-overlays | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+@Composable
+fun PhoneGeminiCoPilotOverlay(
+    targetTvName: String,
+    nowPlayingTitle: String,
+    onFeedback: (String) -> Unit,
+    onOpenMemoryPanel: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var capabilities by remember { mutableStateOf(PhoneGeminiBridgeEngine.detectInstalledPhoneAi(context)) }
+    var promptInput by remember { mutableStateOf("") }
+    var showBrainConfig by remember { mutableStateOf(false) }
+    var apiKeyInput by remember { mutableStateOf(PhoneGeminiBridgeEngine.getGeminiApiKey(context)) }
+    var lanUrlInput by remember { mutableStateOf(PhoneGeminiBridgeEngine.getLanAiUrl(context)) }
+    var liveReply by remember {
+        mutableStateOf(
+            if (capabilities.hasGeminiApp || capabilities.hasFloatingGeminiAssist) {
+                "✅ Đã liên kết ${capabilities.companionAiLabels.joinToString(", ")} cài sẵn trên điện thoại! Anh có thể bật Gemini Live nổi 1 chạm hoặc nói thẳng yêu cầu."
+            } else {
+                "⚡ DuyAI Ngữ Cảnh 0ms đã sẵn sàng điều khiển $targetTvName."
+            }
+        )
+    }
+    var busy by remember { mutableStateOf(false) }
+
+    val quickPrompts = remember {
+        listOf(
+            "⚽ Có trận nào đang đá?" to "hôm nay có trận bóng đá nào không",
+            "▶️ Mở tiếp phim xem dở" to "mở tiếp phim đang xem dở",
+            "🎬 Gợi ý phim hành động" to "Hỏi Gemini gợi ý 3 bộ phim hành động hay nhất để xem tối nay",
+            "🌙 Con đang ngủ (15%)" to "con đang ngủ",
+            "📰 Bật thời sự VTV1" to "bật thời sự"
+        )
+    }
+
+    val runSmartQuery: (String) -> Unit = { rawQ ->
+        val q = rawQ.trim()
+        if (q.isNotEmpty() && !busy) {
+            busy = true
+            liveReply = "⏳ Đang phối hợp DuyAI x Gemini xử lý: \"$q\"..."
+            scope.launch {
+                val res = VoiceAntiNoiseBridge.executeNaturalCommand(context, q, requireWakeWord = false)
+                busy = false
+                liveReply = res
+                onFeedback(res)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xE2000000))
+            .padding(12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 580.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF0F172A), Color(0xFF020617))))
+                .border(1.5.dp, Color(0xFFA855F7), RoundedCornerShape(20.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "✨ GEMINI TRÊN MÁY × DUYAI ($targetTvName)",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ModularSmallBtn("📌 Ghi nhớ", onOpenMemoryPanel)
+                    ModularSmallBtn("✕ ĐÓNG", onClose)
+                }
+            }
+
+            // Huy hiệu các AI phát hiện trực tiếp trên điện thoại
+            Text(
+                text = "${capabilities.summaryBadge()} · Đang phát: ${nowPlayingTitle.ifBlank { "Trang chủ" }}",
+                color = Color(0xFFD8B4FE),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            // Nút Hero: Bật thẳng Google Gemini Live Nổi đè lên màn hình (tự nhả Micro DuyBox 150ms chống xung đột!)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF2563EB)))
+                    )
+                    .border(1.5.dp, Color(0xFFC4B5FD), RoundedCornerShape(14.dp))
+                    .clickable(enabled = !busy) {
+                        scope.launch {
+                            val (_, msg) = PhoneGeminiBridgeEngine.launchFloatingPhoneGeminiLive(context)
+                            liveReply = msg
+                            onFeedback(msg)
+                        }
+                    }
+                    .padding(vertical = 12.dp, horizontal = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "🎙️ BẬT GOOGLE GEMINI LIVE NỔI TRÊN MÀN HÌNH (1 CHẠM)",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            // Phím gợi ý ngữ cảnh thông minh 1 chạm
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                quickPrompts.forEach { (chipLabel, cmd) ->
+                    ModularSmallBtn(chipLabel) { runSmartQuery(cmd) }
+                }
+            }
+
+            OutlinedTextField(
+                value = promptInput,
+                onValueChange = { promptInput = it },
+                label = { Text("Hỏi Gemini / Ra lệnh tự nhiên (vd: nhỏ tiếng rồi mở đài Vĩnh Long)") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = Color(0xFFA855F7),
+                    unfocusedBorderColor = Color(0xFF475569),
+                    focusedLabelColor = Color(0xFFD8B4FE),
+                    unfocusedLabelColor = Color(0xFF94A3B8)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0284C7))
+                        .border(1.dp, Color(0xFF7DD3FC), RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy && promptInput.isNotBlank()) {
+                            val q = promptInput
+                            promptInput = ""
+                            runSmartQuery(q)
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("🚀 THỰC THI NGAY", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF4C1D95))
+                        .border(1.dp, Color(0xFFC4B5FD), RoundedCornerShape(12.dp))
+                        .clickable(enabled = !busy) {
+                            val q = promptInput.trim()
+                            promptInput = ""
+                            scope.launch {
+                                val (_, msg) = if (q.isNotEmpty()) {
+                                    PhoneGeminiBridgeEngine.handoffQuestionToPhoneGemini(context, q, targetTvName, nowPlayingTitle)
+                                } else {
+                                    PhoneGeminiBridgeEngine.launchFloatingPhoneGeminiLive(context)
+                                }
+                                liveReply = msg
+                                onFeedback(msg)
+                            }
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("✨ HỎI APP GEMINI TRÊN MÁY", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                }
+            }
+
+            Text(
+                text = liveReply,
+                color = Color(0xFFBAE6FD),
+                fontSize = 11.sp
+            )
+
+            Text(
+                text = "💡 Mẹo 2 chiều: Trong app Google Gemini trên máy, anh bấm Chia sẻ (Share) → chọn \"📺 Chiếu lên Tivi (DuyBox)\" là phim/kênh Gemini vừa gợi ý sẽ tự mở thẳng lên $targetTvName!",
+                color = Color(0xFF86EFAC),
+                fontSize = 10.5.sp
+            )
+
+            // Mở rộng tùy chọn kết nối Gemini 2.5 Flash trực tiếp / LAN AI Pool
+            ModularSmallBtn(
+                if (showBrainConfig) "▲ Ẩn cấu hình khóa Gemini 2.5 / LAN AI Pool"
+                else "🔑 Tùy chọn nâng cao: Gemini 2.5 Flash API / LAN Pool (trả lời thẳng trong app)"
+            ) {
+                showBrainConfig = !showBrainConfig
+            }
+
+            if (showBrainConfig) {
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("Google Gemini API Key (AIza... - tùy chọn)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFF38BDF8),
+                        unfocusedBorderColor = Color(0xFF475569),
+                        focusedLabelColor = Color(0xFF7DD3FC),
+                        unfocusedLabelColor = Color(0xFF94A3B8)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = lanUrlInput,
+                    onValueChange = { lanUrlInput = it },
+                    label = { Text("LAN Gemini Pool URL (vd: http://192.168.1.239:8100 - tùy chọn)") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color(0xFF38BDF8),
+                        unfocusedBorderColor = Color(0xFF475569),
+                        focusedLabelColor = Color(0xFF7DD3FC),
+                        unfocusedLabelColor = Color(0xFF94A3B8)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ModularSmallBtn("💾 LƯU CẤU HÌNH GEMINI BRAIN") {
+                    PhoneGeminiBridgeEngine.saveAiBrainConfig(context, lanUrlInput, apiKeyInput)
+                    lanUrlInput = PhoneGeminiBridgeEngine.getLanAiUrl(context)
+                    capabilities = PhoneGeminiBridgeEngine.detectInstalledPhoneAi(context)
+                    liveReply = "✅ Đã lưu cấu hình Gemini 2.5 Brain!"
+                    onFeedback(liveReply)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GeminiSharedSuggestionsOverlay(
+    suggestions: List<PhoneGeminiBridgeEngine.GeminiCastSuggestion>,
+    targetTvName: String,
+    onPickSuggestion: (PhoneGeminiBridgeEngine.GeminiCastSuggestion) -> Unit,
+    onClose: () -> Unit
+) {
+    if (suggestions.isEmpty()) return
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xE0000000))
+            .padding(14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF0F172A))
+                .border(1.5.dp, Color(0xFFA855F7), RoundedCornerShape(18.dp))
+                .padding(15.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "✨ GỢI Ý TỪ GEMINI → CHIẾU LÊN ${targetTvName.uppercase(Locale.ROOT)}",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.weight(1f)
+                )
+                ModularSmallBtn("✕ ĐÓNG", onClose)
+            }
+            Text(
+                text = "Chạm 1 mục bất kỳ để mở ngay trên $targetTvName:",
+                color = Color(0xFFD8B4FE),
+                fontSize = 11.sp
+            )
+            suggestions.forEach { item ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1E293B))
+                        .border(1.dp, Color(0xFF7DD3FC), RoundedCornerShape(12.dp))
+                        .clickable { onPickSuggestion(item) }
+                        .padding(vertical = 11.dp, horizontal = 13.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }

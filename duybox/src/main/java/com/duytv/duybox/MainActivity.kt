@@ -66,6 +66,7 @@ import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.DuyTvLiveSyncEngine
 import com.duytv.duybox.engine.InstalledTvAppsCatalog
+import com.duytv.duybox.engine.PhoneGeminiBridgeEngine
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
@@ -74,6 +75,8 @@ import com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine
 import com.duytv.duybox.engine.ZeroAppTvCasterEngine
 import com.duytv.duybox.ui.AtvPinPairingOverlay
 import com.duytv.duybox.ui.ContinueWatchingAndLiveFootballSection
+import com.duytv.duybox.ui.GeminiSharedSuggestionsOverlay
+import com.duytv.duybox.ui.PhoneGeminiCoPilotOverlay
 import com.duytv.duybox.ui.PowerAndExitOverlay
 import com.duytv.duybox.ui.UsbShareAssistOverlay
 import com.duytv.duybox.ui.VoiceAssistantLiveOverlay
@@ -306,6 +309,7 @@ internal fun DuyBoxUltraHome(
 
     var showSettingsPanel by remember { mutableStateOf(false) }
     var showAiPanel by remember { mutableStateOf(false) }
+    var showGeminiPanel by remember { mutableStateOf(false) }
     var showWirelessPanel by remember { mutableStateOf(false) }
     var showAllAppsPanel by remember { mutableStateOf(false) }
     var showDuyTvHubPanel by remember { mutableStateOf(false) }
@@ -318,6 +322,7 @@ internal fun DuyBoxUltraHome(
     var continuousStopRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var isManualVoiceActive by remember { mutableStateOf(false) }
     val voiceOverlayState by VoiceAntiNoiseBridge.liveOverlayState.collectAsState()
+    val geminiSuggestions by PhoneGeminiBridgeEngine.pendingGeminiSuggestions.collectAsState()
     var hasAudioPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -394,7 +399,10 @@ internal fun DuyBoxUltraHome(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> isActivityResumed = true
+                Lifecycle.Event.ON_RESUME -> {
+                    VoiceAntiNoiseBridge.clearExternalAiMicHold()
+                    isActivityResumed = true
+                }
                 Lifecycle.Event.ON_PAUSE -> isActivityResumed = false
                 else -> {}
             }
@@ -872,6 +880,23 @@ internal fun DuyBoxUltraHome(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // Nút liên kết trực tiếp Google Gemini trên điện thoại (1 chạm bật Gemini Live Nổi & Co-Pilot)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF6D28D9), Color(0xFF1D4ED8))))
+                            .border(1.dp, Color(0xFFC4B5FD), RoundedCornerShape(999.dp))
+                            .clickable { showGeminiPanel = true }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "✨ Gemini",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
+                        )
+                    }
                     // Nút Mic "Lâm ơi" nổi bật gọn gàng
                     val micActive = canAutoListenNow && hasAudioPerm
                     Box(
@@ -924,11 +949,13 @@ internal fun DuyBoxUltraHome(
                 }
             }
 
-    val anyOverlayOpen = showSettingsPanel || showAiPanel || showWirelessPanel ||
+    val anyOverlayOpen = showSettingsPanel || showAiPanel || showGeminiPanel || showWirelessPanel ||
         showAllAppsPanel || showDuyTvHubPanel || showYouTubeHubPanel ||
-        showPowerExitPanel || usbRootPrompt != null || pendingCastRequest != null
+        showPowerExitPanel || usbRootPrompt != null || pendingCastRequest != null || geminiSuggestions.isNotEmpty()
     BackHandler(enabled = anyOverlayOpen) {
-        if (usbRootPrompt != null) {
+        if (geminiSuggestions.isNotEmpty()) {
+            PhoneGeminiBridgeEngine.clearSharedSuggestions()
+        } else if (usbRootPrompt != null) {
             usbRootPrompt = null
         } else if (showPowerExitPanel) {
             showPowerExitPanel = false
@@ -938,6 +965,7 @@ internal fun DuyBoxUltraHome(
             showYouTubeHubPanel = false
             showSettingsPanel = false
             showAiPanel = false
+            showGeminiPanel = false
             showWirelessPanel = false
             showAllAppsPanel = false
         }
@@ -1414,7 +1442,7 @@ internal fun DuyBoxUltraHome(
                 },
                 onOpenAiMemory = {
                     showSettingsPanel = false
-                    showAiPanel = true
+                    showGeminiPanel = true
                 },
                 onOpenPowerExit = {
                     showSettingsPanel = false
@@ -1521,6 +1549,35 @@ internal fun DuyBoxUltraHome(
                     DuyBoxHardwareCore.openAirplaneModeSettings(context)
                 },
                 onClose = { usbRootPrompt = null }
+            )
+        }
+
+        if (showGeminiPanel) {
+            PhoneGeminiCoPilotOverlay(
+                targetTvName = activeTargetName,
+                nowPlayingTitle = activeTvLive.title,
+                onFeedback = { msg -> statusBanner = msg },
+                onOpenMemoryPanel = {
+                    showGeminiPanel = false
+                    showAiPanel = true
+                },
+                onClose = { showGeminiPanel = false }
+            )
+        }
+
+        if (geminiSuggestions.isNotEmpty()) {
+            GeminiSharedSuggestionsOverlay(
+                suggestions = geminiSuggestions,
+                targetTvName = activeTargetName,
+                onPickSuggestion = { picked ->
+                    PhoneGeminiBridgeEngine.clearSharedSuggestions()
+                    scope.launch {
+                        val msg = VoiceAntiNoiseBridge.executeGeminiSuggestionOnTv(context, picked)
+                        statusBanner = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onClose = { PhoneGeminiBridgeEngine.clearSharedSuggestions() }
             )
         }
 

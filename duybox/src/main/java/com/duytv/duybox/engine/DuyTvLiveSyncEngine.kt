@@ -77,6 +77,8 @@ object DuyTvLiveSyncEngine {
     @Volatile
     private var lastFetchMs: Long = 0L
 
+    fun peekCachedHub(): LiveHubSnapshot = cachedSnapshot
+
     suspend fun fetchLiveHub(context: Context, forceRefresh: Boolean = false): LiveHubSnapshot =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()

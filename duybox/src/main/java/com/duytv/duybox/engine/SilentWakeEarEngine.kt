@@ -221,6 +221,10 @@ object SilentWakeEarEngine {
         val recognizerOrTtsBusy = AtomicBoolean(false)
         val followUpWindowUntilMs = AtomicLong(0L)
         var activeRecognizerCancel: (() -> Unit)? = null
+        VoiceAntiNoiseBridge.onReleaseMicForExternalAi = {
+            followUpWindowUntilMs.set(0L)
+            mainHandler.post { activeRecognizerCancel?.invoke() }
+        }
 
         fun publishIdleStandbyBanner() {
             if (stopped.get()) return
@@ -478,6 +482,10 @@ object SilentWakeEarEngine {
             var noiseFloor = 160f
 
             while (isActive && !stopped.get()) {
+                if (VoiceAntiNoiseBridge.isExternalAiHoldingMic()) {
+                    delay(250L)
+                    continue
+                }
                 if (!VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop(
                         WirelessTvCastEngine.getActiveTargetIp(appCtx),
                         hasExternalHdmiTv,
@@ -525,7 +533,7 @@ object SilentWakeEarEngine {
                 try {
                     record.startRecording()
                     var speechStreak = 0
-                    while (isActive && !stopped.get() && !recognizerOrTtsBusy.get()) {
+                    while (isActive && !stopped.get() && !recognizerOrTtsBusy.get() && !VoiceAntiNoiseBridge.isExternalAiHoldingMic()) {
                         val read = record.read(frameShorts, 0, FRAME_SAMPLES)
                         if (read <= 0) {
                             delay(15L)
@@ -560,6 +568,7 @@ object SilentWakeEarEngine {
 
         return {
             stopped.set(true)
+            VoiceAntiNoiseBridge.onReleaseMicForExternalAi = null
             audioJob.cancel()
             mainHandler.post {
                 activeRecognizerCancel?.invoke()
