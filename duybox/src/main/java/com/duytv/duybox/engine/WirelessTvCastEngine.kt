@@ -668,9 +668,7 @@ object WirelessTvCastEngine {
             return@withContext ok to if (ok) "📱 Đang mở $appLabel trên máy này..." else "⚠️ Không mở được $appLabel trên máy này"
         }
 
-        tryWakeTargetTvIfNeeded(context, ip)
-
-        // 1. Gọi endpoint chuyên biệt /api/open_app của DuyTV v2.16.4+ trên Tivi
+        // 1. Gọi endpoint chuyên biệt /api/open_app của DuyTV v2.16.4+ trên Tivi trước (đánh thức màn hình qua Android PowerManager, tránh lệnh POWR1 của Sharp tự nhảy sang trình TV ăng-ten!)
         val body = JSONObject()
             .put("target", targetPkgOrName)
             .put("label", appLabel)
@@ -683,6 +681,9 @@ object WirelessTvCastEngine {
                 return@withContext true to "📺 Đã mở $appLabel trực tiếp trên $tvName!"
             }
         } catch (_: Exception) {}
+
+        // Chỉ khi cổng :8888 tắt sâu mới bắn gói đánh thức nguồn phần cứng POWR1
+        tryWakeTargetTvIfNeeded(context, ip)
 
         // 2. Dự phòng cho Tivi chạy DuyTV bản cũ qua /api/command ("mở ứng dụng ...")
         val fallbackCmd = if (norm == "duytv" || norm == "com.duytv.app") {
@@ -719,7 +720,6 @@ object WirelessTvCastEngine {
             val tvName = getActiveTargetName(context)
             val norm = keyName.trim().uppercase()
             if (ip != LOCAL_HOST_IP) {
-                tryWakeTargetTvIfNeeded(context, ip)
                 val body = JSONObject().put("key", norm).toString()
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
                 try {
@@ -745,7 +745,6 @@ object WirelessTvCastEngine {
         withContext(Dispatchers.IO) {
             val ip = getActiveTargetIp(context)
             val name = getActiveTargetName(context)
-            tryWakeTargetTvIfNeeded(context, ip)
             val body = JSONObject().put("command", command).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             try {
@@ -757,6 +756,7 @@ object WirelessTvCastEngine {
             } catch (e: Exception) {
                 Log.w(TAG, "Wi-Fi command to $ip failed: ${e.message}")
             }
+            tryWakeTargetTvIfNeeded(context, ip)
             if (ip == LOCAL_HOST_IP) {
                 val launched = CecAndTvControlBridge.launchDuyTvApp(context)
                 return@withContext launched to if (launched) "📺 Đang mở DuyTV cục bộ..." else "⚠️ Chưa cài DuyTV cục bộ"
@@ -822,7 +822,6 @@ object WirelessTvCastEngine {
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         val dlnaCtrl = getActiveTargetDlnaUrl(context)
-        tryWakeTargetTvIfNeeded(context, ip)
 
         if (ip == LOCAL_HOST_IP && isYt) {
             try {
@@ -834,7 +833,7 @@ object WirelessTvCastEngine {
             } catch (_: Exception) {}
         }
 
-        // 1. Ưu tiên DuyTV :8888/api/cast_video (tự bật YouTube 4K/8K gốc hoặc Media3 4K trên TV!)
+        // 1. Ưu tiên DuyTV :8888/api/cast_video (tự đánh thức TV qua Android PowerManager + bật YouTube 4K/8K gốc hoặc Media3 4K trên TV!)
         val payload = JSONObject()
             .put("url", effectiveUrl)
             .put("title", title)
@@ -852,6 +851,8 @@ object WirelessTvCastEngine {
                 return@withContext true to "🎬 Đã phát không dây$via lên $name!"
             }
         } catch (_: Exception) {}
+
+        tryWakeTargetTvIfNeeded(context, ip)
 
         // 2. Nếu là link YouTube 4K/8K mà Tivi KHÔNG cài DuyTV -> gọi thẳng app YouTube gốc trên Smart TV qua chuẩn DIAL (:8008 / :8080)!
         if (isYt) {
