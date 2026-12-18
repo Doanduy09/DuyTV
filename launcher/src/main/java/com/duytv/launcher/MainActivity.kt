@@ -85,36 +85,58 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Chống Sharp TV (AQUOS) tự nhảy về HDMI2 (màn hình QR loa Bose ARC) khi bật TV từ standby
+        // Chống Sharp TV (AQUOS) tự nhảy về HDMI2 (màn hình QR loa Bose ARC) khi bật TV từ standby,
+        // NHƯNG nhường quyền hoàn toàn nếu TV được đánh thức bởi lệnh truyền không dây từ điện thoại (ACTION_REMOTE_CAST_WAKE)!
         val isSharpTv = Build.MANUFACTURER.contains("SHARP", ignoreCase = true) ||
             Build.BRAND.contains("SHARP", ignoreCase = true) ||
             Build.MODEL.contains("AQUOS", ignoreCase = true)
         if (isSharpTv) {
+            var lastRemoteCastWakeMs = 0L
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, intent: Intent?) {
-                    if (intent?.action != Intent.ACTION_SCREEN_ON) return
-                    val bringHome = Runnable {
-                        if (!hasWindowFocus()) {
-                            try {
-                                val homeIntent = Intent(Intent.ACTION_MAIN).apply {
-                                    addCategory(Intent.CATEGORY_HOME)
-                                    addFlags(
-                                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                                            Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                                    )
+                    when (intent?.action) {
+                        "com.duytv.ACTION_REMOTE_CAST_WAKE" -> {
+                            lastRemoteCastWakeMs = android.os.SystemClock.elapsedRealtime()
+                            wakeHandler.removeCallbacksAndMessages(null)
+                        }
+                        Intent.ACTION_SCREEN_ON -> {
+                            if (android.os.SystemClock.elapsedRealtime() - lastRemoteCastWakeMs < 18_000L) {
+                                wakeHandler.removeCallbacksAndMessages(null)
+                                return
+                            }
+                            val bringHome = Runnable {
+                                if (android.os.SystemClock.elapsedRealtime() - lastRemoteCastWakeMs < 18_000L) return@Runnable
+                                if (!hasWindowFocus()) {
+                                    try {
+                                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                                            addCategory(Intent.CATEGORY_HOME)
+                                            addFlags(
+                                                Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                                            )
+                                        }
+                                        startActivity(homeIntent)
+                                    } catch (_: Exception) {}
                                 }
-                                startActivity(homeIntent)
-                            } catch (_: Exception) {}
+                            }
+                            wakeHandler.removeCallbacksAndMessages(null)
+                            wakeHandler.postDelayed(bringHome, 1200L)
+                            wakeHandler.postDelayed(bringHome, 2600L)
+                            wakeHandler.postDelayed(bringHome, 4200L)
                         }
                     }
-                    wakeHandler.removeCallbacksAndMessages(null)
-                    wakeHandler.postDelayed(bringHome, 1200L)
-                    wakeHandler.postDelayed(bringHome, 2600L)
-                    wakeHandler.postDelayed(bringHome, 4200L)
                 }
             }
             screenOnReceiver = receiver
-            registerReceiver(receiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction("com.duytv.ACTION_REMOTE_CAST_WAKE")
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
         }
     }
 

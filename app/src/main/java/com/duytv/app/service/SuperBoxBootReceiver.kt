@@ -16,6 +16,9 @@ class SuperBoxBootReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
 
+        // Trên Android TV / SHIELD / Sharp: Tự động bật dịch vụ nhận truyền không dây :8888 ngay khi khởi động TV
+        LanCastKeepAliveService.startIfTvDevice(context)
+
         if (!SuperTvBoxEngine.isSuperTvBoxActive(context)) return
 
         Log.i("SuperBoxBootReceiver", "BOOT_COMPLETED detected in Super TV Box mode -> launching DuyTV")
