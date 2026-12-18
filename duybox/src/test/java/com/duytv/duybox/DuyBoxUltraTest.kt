@@ -228,5 +228,19 @@ class DuyBoxUltraTest {
         assertTrue(WirelessTvCastEngine.isYouTubeUrl("https://www.youtube.com/watch?v=LXb3EKWsInQ"))
         assertTrue(WirelessTvCastEngine.isYouTubeUrl("https://youtu.be/LXb3EKWsInQ"))
         assertTrue(!WirelessTvCastEngine.isYouTubeUrl("https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"))
+
+        // 6. Custom Wake-Word ("Lâm ơi" + đổi tên bất kỳ bằng giọng nói + mở YouTube 4K/8K)
+        assertTrue(DuyAiBrainEngine.containsWakeWord("Lâm ơi mở VTV3", "Lâm"))
+        assertTrue(DuyAiBrainEngine.containsWakeWord("lam oi bat tivi", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.containsWakeWord("hôm nay trời đẹp quá", "Lâm"))
+
+        val rename = DuyAiBrainEngine.classifyIntent("Lâm ơi đổi tên thành Minh", emptyList(), "Lâm")
+        assertTrue(rename is DuyAiBrainEngine.AiDispatchResult.RenameAssistant && rename.newName == "Minh")
+
+        assertTrue(DuyAiBrainEngine.containsWakeWord("Minh ơi mở bóng đá", "Minh"))
+        assertEquals("mở bóng đá", DuyAiBrainEngine.stripWakeWord("Minh ơi mở bóng đá", "Minh"))
+
+        val yt8k = DuyAiBrainEngine.classifyIntent("Minh ơi mở YouTube 8K", emptyList(), "Minh")
+        assertTrue(yt8k is DuyAiBrainEngine.AiDispatchResult.CastYouTube && yt8k.url.contains("ChOhcHD8fBA"))
     }
 }

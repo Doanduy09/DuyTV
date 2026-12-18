@@ -33,6 +33,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.duytv.duybox.engine.CecAndTvControlBridge
+import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
@@ -270,10 +271,11 @@ private fun CoverVfdScreen(
 
             Spacer(Modifier.height(4.dp))
 
+            val wakeName = DuyAiBrainEngine.getWakeName(context)
             val playingLabel = when {
                 liveStatus.title.isNotBlank() -> (if (liveStatus.playing) "▶ " else "⏸ ") + liveStatus.title
                 liveStatus.online -> "📺 DuyTV Sẵn Sàng (LAN :8888)"
-                else -> "🎙️ LÂM ƠI — SẴN SÀNG"
+                else -> "🎙️ ${wakeName.uppercase(Locale.ROOT)} ƠI — SẴN SÀNG"
             }
             Text(
                 text = playingLabel,

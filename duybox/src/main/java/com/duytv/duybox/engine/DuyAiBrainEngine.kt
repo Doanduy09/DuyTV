@@ -3,22 +3,26 @@ package com.duytv.duybox.engine
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Bộ Não Trí Tuệ DuyAI Cục Bộ Cho DuyBox Ultra:
- * - Lưu nhớ công việc/lịch nhắc gia đình bền vững (JSON SharedPreferences).
- * - Phân loại tức thì (<1ms) từ đánh thức "Lâm ơi" & lệnh điều khiển đa tầng:
- *   1) Lệnh HDMI-CEC / Nguồn TV / Quạt tản nhiệt -> CecAndTvControlBridge
- *   2) Lệnh Ghi nhớ / Hỏi công việc -> FamilyMemoryStore
- *   3) Lệnh Truyền hình / Phim / Kênh số -> DuyTV (:app) qua localhost :8888
+ * Bộ Não Trí Tuệ DuyAI Cục Bộ Cho DuyBox Ultra v2.4.0:
+ * - Hỗ trợ tên đánh thức tùy chỉnh bất kỳ (mặc định "Lâm" -> "Lâm ơi + câu lệnh").
+ * - Cho phép đổi tên trợ lý bất kỳ lúc nào bằng CHÍNH GIỌNG NÓI ("Lâm ơi đổi tên thành Minh" / "đổi tên thành Jarvis")
+ *   hoặc trong Cài đặt.
+ * - Lưu nhớ công việc gia đình bền vững (JSON) & định tuyến tức thì (<1ms):
+ *   Đổi tên AI / YouTube 4K-8K / Nguồn & Âm lượng TV (CEC/IP) / Quạt PWM / Ghi nhớ / DuyTV (:8888).
  */
 object DuyAiBrainEngine {
     private const val PREFS = "duybox_ai_memory_prefs"
     private const val KEY_MEMORIES = "family_tasks_json"
+    private const val KEY_WAKE_NAME = "assistant_wake_name"
+    const val DEFAULT_WAKE_NAME = "Lâm"
 
     data class FamilyMemoryItem(
         val id: Long,
@@ -27,6 +31,8 @@ object DuyAiBrainEngine {
     )
 
     sealed class AiDispatchResult {
+        data class RenameAssistant(val newName: String) : AiDispatchResult()
+        data class CastYouTube(val url: String, val label: String) : AiDispatchResult()
         data class TvPower(val turnOn: Boolean) : AiDispatchResult()
         data class TvVolume(val delta: Int) : AiDispatchResult()
         data class FanSpeed(val dutyPct: Int) : AiDispatchResult()
@@ -35,15 +41,77 @@ object DuyAiBrainEngine {
         data class MemoryRecall(val reply: String) : AiDispatchResult()
     }
 
-    fun stripWakeWord(raw: String): String {
-        return raw.trim()
-            .replace(Regex("""(?i)^(lâm ơi|lam oi|duy ơi|duy oi|duy box|hey duy)[,\s]*"""), "")
+    fun getWakeName(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_WAKE_NAME, DEFAULT_WAKE_NAME)
+            .orEmpty().trim().ifBlank { DEFAULT_WAKE_NAME }
+
+    fun setWakeName(context: Context, rawName: String): String {
+        val clean = sanitizeWakeName(rawName)
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_WAKE_NAME, clean)
+            .apply()
+        return clean
+    }
+
+    fun sanitizeWakeName(rawName: String): String {
+        val cleaned = rawName.trim()
+            .replace(Regex("""(?i)\b(ơi|oi|nhé|nhe|nha|đi|di)\b"""), "")
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), "")
+            .trim()
+            .split(Regex("""\s+"""))
+            .take(2)
+            .joinToString(" ")
+        return cleaned.ifBlank { DEFAULT_WAKE_NAME }
+    }
+
+    internal fun foldVietnamese(raw: String): String {
+        val nfd = Normalizer.normalize(raw.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+        return nfd
+            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace('đ', 'd')
+            .replace(Regex("""[,.:;!?]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
             .trim()
     }
 
-    fun containsWakeWord(raw: String): Boolean {
-        val l = raw.lowercase(Locale.ROOT)
-        return l.contains("lâm ơi") || l.contains("lam oi") || l.contains("duy box") || l.contains("duy ơi")
+    private fun buildWakePatterns(customWakeName: String): List<String> {
+        val foldedCustom = foldVietnamese(sanitizeWakeName(customWakeName))
+        val out = linkedSetOf<String>()
+        if (foldedCustom.isNotEmpty()) {
+            out.add("$foldedCustom oi")
+            out.add("hey $foldedCustom")
+            out.add("ok $foldedCustom")
+            out.add(foldedCustom)
+        }
+        out.add("duy box")
+        return out.toList()
+    }
+
+    fun containsWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): Boolean {
+        val folded = foldVietnamese(raw)
+        if (folded.isEmpty()) return false
+        return buildWakePatterns(customWakeName).any { pat ->
+            folded == pat || folded.startsWith("$pat ") || folded.contains(" $pat ")
+        }
+    }
+
+    fun stripWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): String {
+        val trimmed = raw.trim()
+        val folded = foldVietnamese(trimmed)
+        val patterns = buildWakePatterns(customWakeName).sortedByDescending { it.length }
+        for (pat in patterns) {
+            if (folded == pat) return ""
+            if (folded.startsWith("$pat ")) {
+                // Cắt đúng số từ tương ứng trên chuỗi gốc có dấu để giữ nguyên tiếng Việt đẹp
+                val wordCount = pat.split(" ").size
+                val originalWords = trimmed.split(Regex("""[\s,.:;!?]+""")).filter { it.isNotEmpty() }
+                if (originalWords.size > wordCount) {
+                    return originalWords.drop(wordCount).joinToString(" ").trim()
+                }
+            }
+        }
+        return trimmed
     }
 
     fun loadMemories(context: Context): List<FamilyMemoryItem> {
@@ -97,20 +165,59 @@ object DuyAiBrainEngine {
     /**
      * Bộ định tuyến trí tuệ 0ms cho mọi câu lệnh từ giọng nói / Remote / Touchpad.
      */
-    fun classifyIntent(rawText: String, existingMemories: List<FamilyMemoryItem> = emptyList()): AiDispatchResult {
-        val clean = stripWakeWord(rawText)
+    fun classifyIntent(
+        rawText: String,
+        existingMemories: List<FamilyMemoryItem> = emptyList(),
+        customWakeName: String = DEFAULT_WAKE_NAME
+    ): AiDispatchResult {
+        val clean = stripWakeWord(rawText, customWakeName)
         val lower = clean.lowercase(Locale.ROOT)
+        val folded = foldVietnamese(clean)
+
+        // 1. Đổi tên trợ lý bằng giọng nói (vd: "Lâm ơi đổi tên thành Minh", "gọi tên mới là Jarvis")
+        val renameMatch = Regex(
+            """(?i)(?:đổi tên trợ lý thành|đổi tên thành|doi ten tro ly thanh|doi ten thanh|đặt tên là|dat ten la|gọi tên mới là|goi ten moi la|gọi mày là|goi may la)\s+(.+)"""
+        ).find(clean)
+        if (renameMatch != null) {
+            val candidate = sanitizeWakeName(renameMatch.groupValues[1])
+            return AiDispatchResult.RenameAssistant(candidate)
+        }
+
+        // 2. Mở YouTube 4K / 8K trực tiếp lên TV
+        if (folded.contains("youtube 8k") || folded.contains("mo youtube 8k")) {
+            return AiDispatchResult.CastYouTube(
+                url = "https://www.youtube.com/watch?v=ChOhcHD8fBA",
+                label = "YouTube 8K 60fps HDR"
+            )
+        }
+        if (folded.contains("youtube 4k") || folded.contains("mo youtube 4k")) {
+            return AiDispatchResult.CastYouTube(
+                url = "https://www.youtube.com/watch?v=LXb3EKWsInQ",
+                label = "YouTube 4K 60fps HDR"
+            )
+        }
+        if (folded.startsWith("mo youtube ") || folded.startsWith("tim youtube ")) {
+            val q = clean.replaceFirst(Regex("""(?i)^(mở|mo|tìm|tim)\s+youtube\s+"""), "").trim()
+            if (q.isNotEmpty()) {
+                val enc = URLEncoder.encode(q, "UTF-8")
+                return AiDispatchResult.CastYouTube(
+                    url = "https://www.youtube.com/results?search_query=$enc",
+                    label = "YouTube: $q"
+                )
+            }
+        }
+
         return when {
-            lower.contains("tắt tivi") || lower.contains("tat tivi") || lower.contains("tắt tv") ->
+            folded.contains("tat tivi") || folded.contains("tat tv") ->
                 AiDispatchResult.TvPower(turnOn = false)
 
-            lower.contains("bật tivi") || lower.contains("bat tivi") || lower.contains("mở tivi") || lower.contains("mo tivi") ->
+            folded.contains("bat tivi") || folded.contains("mo tivi") || folded.contains("bat tv") ->
                 AiDispatchResult.TvPower(turnOn = true)
 
-            lower.contains("quạt tối đa") || lower.contains("quat toi da") || lower.contains("làm mát nhanh") ->
+            folded.contains("quat toi da") || folded.contains("lam mat nhanh") ->
                 AiDispatchResult.FanSpeed(100)
 
-            lower.contains("quạt êm") || lower.contains("giảm quạt") ->
+            folded.contains("quat em") || folded.contains("giam quat") ->
                 AiDispatchResult.FanSpeed(25)
 
             lower.startsWith("nhắc ") || lower.startsWith("nhac ") || lower.startsWith("ghi nhớ ") || lower.startsWith("ghi nho ") -> {
@@ -118,7 +225,7 @@ object DuyAiBrainEngine {
                 AiDispatchResult.MemorySaved(note.ifBlank { clean })
             }
 
-            lower.contains("việc cần làm") || lower.contains("nhắc nhở gì") || lower.contains("đọc ghi nhớ") -> {
+            folded.contains("viec can lam") || folded.contains("nhac nho gi") || folded.contains("doc ghi nho") -> {
                 val reply = if (existingMemories.isEmpty()) {
                     "Hiện chưa có việc nào được ghi nhớ."
                 } else {
@@ -127,10 +234,10 @@ object DuyAiBrainEngine {
                 AiDispatchResult.MemoryRecall(reply)
             }
 
-            lower.contains("tăng âm lượng tivi") || lower.contains("to tiếng tivi") ->
+            folded.contains("tang am luong tivi") || folded.contains("to tieng tivi") ->
                 AiDispatchResult.TvVolume(+1)
 
-            lower.contains("giảm âm lượng tivi") || lower.contains("nhỏ tiếng tivi") ->
+            folded.contains("giam am luong tivi") || folded.contains("nho tieng tivi") ->
                 AiDispatchResult.TvVolume(-1)
 
             else -> AiDispatchResult.ForwardToDuyTv(clean.ifBlank { rawText })

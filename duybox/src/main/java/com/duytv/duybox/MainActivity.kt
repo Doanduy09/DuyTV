@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
 
     private var onDigitKey: ((Int) -> Unit)? = null
     private var onVoiceKey: (() -> Unit)? = null
+    private var onMediaActionKey: ((String) -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 isExternalTvWindow = false,
                 registerDigitHandler = { handler -> onDigitKey = handler },
                 registerVoiceKeyHandler = { handler -> onVoiceKey = handler },
+                registerMediaActionHandler = { handler -> onMediaActionKey = handler },
                 onLaunchCoverVfd = {
                     startActivity(Intent(this, CoverVfdActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 }
@@ -90,6 +92,17 @@ class MainActivity : ComponentActivity() {
             if (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
                 onVoiceKey?.invoke()
                 return true
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
+                    onMediaActionKey?.invoke("kênh tiếp theo"); return true
+                }
+                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    onMediaActionKey?.invoke("kênh trước"); return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    onMediaActionKey?.invoke("tạm dừng"); return true
+                }
             }
             val digit = mapKeyCodeToDigit(event.keyCode)
             if (digit in 0..9) {
@@ -137,6 +150,7 @@ internal fun DuyBoxUltraHome(
     isExternalTvWindow: Boolean,
     registerDigitHandler: ((Int) -> Unit) -> Unit,
     registerVoiceKeyHandler: (() -> Unit) -> Unit,
+    registerMediaActionHandler: ((String) -> Unit) -> Unit = {},
     onLaunchCoverVfd: () -> Unit
 ) {
     val context = LocalContext.current
@@ -152,9 +166,11 @@ internal fun DuyBoxUltraHome(
     var soundPreset by remember { mutableStateOf(DuyBoxHardwareCore.getSoundPreset(context)) }
     var usbTetherOn by remember { mutableStateOf(DuyBoxHardwareCore.isUsbTetheringActive()) }
     var usbTetherBusy by remember { mutableStateOf(false) }
+    var wakeName by remember { mutableStateOf(DuyAiBrainEngine.getWakeName(context)) }
+    var nextPowerToggleOn by remember { mutableStateOf(true) }
     var clockStr by remember { mutableStateOf("--:--") }
     var statusBanner by remember {
-        mutableStateOf("${platform.label} · ${micRoute.badge}")
+        mutableStateOf("Gọi \"$wakeName ơi + câu lệnh\" · ${platform.shortBadge} · ${micRoute.badge}")
     }
     var showSettingsPanel by remember { mutableStateOf(false) }
     var showAiPanel by remember { mutableStateOf(false) }
@@ -176,19 +192,23 @@ internal fun DuyBoxUltraHome(
             onTranscript = { spoken ->
                 scope.launch {
                     statusBanner = VoiceAntiNoiseBridge.executeNaturalCommand(context, spoken)
+                    wakeName = DuyAiBrainEngine.getWakeName(context)
                 }
             }
         )
     }
 
-    // Tự động bật vòng nghe giọng nói Sofa khi đang điều khiển TV qua Wi-Fi & người dùng bật chế độ nghe liên tục
-    DisposableEffect(activeTargetIp, continuousWifiVoice, wifiVoiceAuto) {
+    // Tự động bật vòng nghe giọng nói Sofa ("<Tên> ơi + lệnh") khi đang điều khiển TV qua Wi-Fi
+    DisposableEffect(activeTargetIp, continuousWifiVoice, wifiVoiceAuto, wakeName) {
         val stopLoop = if (continuousWifiVoice && VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(activeTargetIp, wifiVoiceAuto)) {
             VoiceAntiNoiseBridge.startWifiSofaContinuousLoop(
                 context = context,
                 scope = scope,
                 onStatus = { s -> statusBanner = s },
-                onCommandExecuted = { msg -> statusBanner = msg }
+                onCommandExecuted = { msg ->
+                    statusBanner = msg
+                    wakeName = DuyAiBrainEngine.getWakeName(context)
+                }
             )
         } else {
             null
@@ -228,6 +248,12 @@ internal fun DuyBoxUltraHome(
             if (digitBuffer.length < 3) digitBuffer += d.toString()
         }
         registerVoiceKeyHandler(startVoiceCommand)
+        registerMediaActionHandler { mediaCmd ->
+            scope.launch {
+                val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, mediaCmd)
+                statusBanner = msg
+            }
+        }
     }
     LaunchedEffect(digitBuffer) {
         if (digitBuffer.isNotEmpty()) {
@@ -254,6 +280,7 @@ internal fun DuyBoxUltraHome(
             usbTetherOn = DuyBoxHardwareCore.isUsbTetheringActive()
             activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
             activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
+            wakeName = DuyAiBrainEngine.getWakeName(context)
             activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
             if (tick % 3 == 0) {
                 CecAndTvControlBridge.syncFanPwmToEsp32(context, telemetry.recommendedFanDutyPct)
@@ -263,29 +290,22 @@ internal fun DuyBoxUltraHome(
         }
     }
 
-    val tiles = remember(picturePreset, soundPreset, telemetry, usbTetherOn, usbTetherBusy, externalTv, micRoute, platform, activeTargetIp, activeTargetName, activeTvLive, continuousWifiVoice, wifiVoiceAuto) {
-        val isWifiRemoteMode = VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(activeTargetIp, wifiVoiceAuto)
-        val micSubtitle = when {
-            isWifiRemoteMode && continuousWifiVoice -> "🟢 ĐANG TỰ NGHE WI-FI → $activeTargetName (0 nhiễu)"
-            isWifiRemoteMode -> "🟢 Đã bật Giọng Nói Wi-Fi → $activeTargetName (bấm để nói)"
-            else -> VoiceAntiNoiseBridge.evaluateAcousticRiskHint(micRoute, externalTv != null)
-        }
-        val wifiSubtitle = when {
-            isWifiRemoteMode && activeTvLive.title.isNotBlank() -> "▶ ${activeTvLive.title}"
-            isWifiRemoteMode -> "$activeTargetIp · Giọng nói Wi-Fi ĐANG BẬT"
-            else -> "Quét TV Wi-Fi · Smart View · DLNA · Bàn phím"
-        }
+    val isWifiRemoteMode = VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(activeTargetIp, wifiVoiceAuto)
+
+    // 6 Ô Cốt Lõi Gọn Gàng, Siêu Trực Quan (thay cho 12 ô rối mắt — dễ bấm cả Cảm ứng lẫn Remote D-Pad!)
+    val tiles = remember(telemetry, usbTetherOn, usbTetherBusy, externalTv, platform, activeTargetIp, activeTargetName, activeTvLive, wakeName, nextPowerToggleOn) {
+        val castSub = if (activeTvLive.title.isNotBlank()) "▶ ${activeTvLive.title}" else "Link 4K · YT 4K/8K · Ảnh/Video · Smart View"
         listOf(
-            BoxTile("duytv", "📺", "DuyTV 4K Live", "Mở ngay kênh #${DuyBoxHardwareCore.getLastChannelNumber(context)} · In-Place 0ms", Color(0xFFE50914)),
-            BoxTile("wifi_cast", "📡", if (isWifiRemoteMode) "Wi-Fi: $activeTargetName" else "Truyền Wi-Fi / Chọn TV", wifiSubtitle, Color(0xFF06B6D4)),
-            BoxTile("voice_cmd", "🎙️", if (isWifiRemoteMode) "Mic Wi-Fi: BẬT" else "Giọng Nói (${micRoute.badge})", micSubtitle, if (isWifiRemoteMode) Color(0xFF22C55E) else Color(0xFFA855F7)),
+            BoxTile("wifi_cast", "🎬", "Chiếu 4K & YouTube 4K/8K", castSub, Color(0xFF06B6D4)),
+            BoxTile("ai", "🧠", "\"$wakeName ơi\" · Đổi Tên AI", "Nói \"$wakeName ơi đổi tên thành...\" & Ghi nhớ", Color(0xFF9333EA)),
             BoxTile(
                 "tv_out",
                 "🖥️",
                 if (externalTv != null) "Phóng TV ${externalTv!!.resolutionLabel()}" else "OLED Trackpad / VFD",
-                if (externalTv != null) "Đẩy TV 16:9 chuẩn DPI · Máy làm Trackpad" else "${platform.shortBadge} · Touchpad mù & Đồng hồ",
+                if (externalTv != null) "Đẩy TV 16:9 chuẩn DPI · Máy làm Trackpad" else "${platform.shortBadge} · Nền đen chống burn-in",
                 Color(0xFF10B981)
             ),
+            BoxTile("cec_toggle", "⚡", if (nextPowerToggleOn) "Bật Tivi (CEC/IP)" else "Tắt Tivi (CEC/IP)", "Bấm 1 chạm Bật / Standby TV thông minh", if (nextPowerToggleOn) Color(0xFF22C55E) else Color(0xFF6366F1)),
             BoxTile(
                 "usb_tether",
                 if (usbTetherOn) "🌐" else "🔌",
@@ -293,13 +313,7 @@ internal fun DuyBoxUltraHome(
                 if (usbTetherOn) "Bấm tắt tạm (giữ ADB & mặc định)" else "Bấm bật chia sẻ mạng qua cáp USB",
                 if (usbTetherOn) Color(0xFF0284C7) else Color(0xFF475569)
             ),
-            BoxTile("last_ch", "↩️", "Quay Lại Kênh Trước", "Phím Last Channel kiểu Sharp TV", Color(0xFF0EA5E9)),
-            BoxTile("cec_on", "⚡", "Bật Tivi (CEC/IP)", "Bật nguồn + nhảy cổng HDMI tự động", Color(0xFF22C55E)),
-            BoxTile("cec_off", "🌙", "Tắt Tivi (CEC/IP)", "Standby TV qua ESP32-CEC / Sharp IP", Color(0xFF6366F1)),
-            BoxTile("ai", "🧠", "DuyAI \"Lâm Ơi\"", "Ghi nhớ việc gia đình & lệnh thông minh", Color(0xFF9333EA)),
-            BoxTile("picture", "🎨", "Ảnh: ${picturePreset.label}", "Chuyển nhanh chế độ hình kiểu Sharp", Color(0xFFF59E0B)),
-            BoxTile("sound", "🔊", "Tiếng: ${soundPreset.label}", "Rõ thoại / Passthrough / DRC Đêm", Color(0xFF14B8A6)),
-            BoxTile("settings", "⚙️", "TV · Mic · Quạt · Pin", "DPI · Passthrough · CEC · Tìm Remote", Color(0xFF64748B))
+            BoxTile("settings", "⚙️", "Cài Đặt · Quạt · Remote", "Đổi tên AI · Ảnh/Tiếng · Quạt · Tìm Remote", Color(0xFF64748B))
         )
     }
 
@@ -359,9 +373,93 @@ internal fun DuyBoxUltraHome(
                 )
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Main Tile Grid (adapts cleanly from 3.4" Cover Screen to 16:9 4K TV)
+            // ZONE A: 3 Nút Chính Khổng Lồ Siêu Trực Quan (Gọi "Lâm ơi" | Mở DuyTV | Chọn TV Wi-Fi/HDMI)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HeroActionBtn(
+                    modifier = Modifier.weight(1.15f),
+                    icon = "🎙️",
+                    title = "Gọi \"$wakeName ơi\"",
+                    subtitle = if (isWifiRemoteMode) {
+                        if (continuousWifiVoice) "🟢 Đang tự nghe → $activeTargetName" else "🟢 Mic Wi-Fi BẬT → $activeTargetName"
+                    } else {
+                        micRoute.badge
+                    },
+                    accent = if (isWifiRemoteMode) Color(0xFF16A34A) else Color(0xFF9333EA),
+                    onClick = startVoiceCommand
+                )
+                HeroActionBtn(
+                    modifier = Modifier.weight(1f),
+                    icon = "📺",
+                    title = "Mở DuyTV 4K",
+                    subtitle = "Kênh #${DuyBoxHardwareCore.getLastChannelNumber(context)} · Phim 4K",
+                    accent = Color(0xFFE50914),
+                    onClick = {
+                        val ok = CecAndTvControlBridge.launchDuyTvApp(context)
+                        statusBanner = if (ok) "📺 Đang mở DuyTV 4K trên màn hình TV..." else "⚠️ Chưa cài DuyTV (com.duytv.app)"
+                    }
+                )
+                HeroActionBtn(
+                    modifier = Modifier.weight(1f),
+                    icon = "📡",
+                    title = if (isWifiRemoteMode) activeTargetName else "Chọn TV Wi-Fi",
+                    subtitle = if (isWifiRemoteMode) "$activeTargetIp · Bấm đổi TV" else "Quét SHIELD / Sharp / DLNA",
+                    accent = Color(0xFF0284C7),
+                    onClick = { showWirelessPanel = true }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // ZONE B: Thanh Remote Phòng Khách 1 Chạm (Hỗ trợ đầy đủ cả Cảm ứng lẫn Remote D-Pad!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "⏮️ Kênh-" to "kênh trước",
+                    "⏯️ Phát/Dừng" to "tạm dừng",
+                    "⏭️ Kênh+" to "kênh tiếp theo",
+                    "🔉 Tiếng-" to "giảm âm lượng",
+                    "🔊 Tiếng+" to "tăng âm lượng",
+                    "📺 VTV1" to "mở kênh vtv1",
+                    "📺 VTV3" to "mở kênh vtv3",
+                    "⚽ Bóng Đá" to "mở bóng đá"
+                ).forEach { (label, cmd) ->
+                    SmallBtn(label) {
+                        scope.launch {
+                            val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, cmd)
+                            statusBanner = msg
+                        }
+                    }
+                }
+                SmallBtn("▶️ YT 4K") {
+                    scope.launch {
+                        val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                            context, "https://www.youtube.com/watch?v=LXb3EKWsInQ", "YouTube 4K 60fps HDR", usePhoneProxy = false
+                        )
+                        statusBanner = msg
+                    }
+                }
+                SmallBtn("▶️ YT 8K") {
+                    scope.launch {
+                        val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                            context, "https://www.youtube.com/watch?v=ChOhcHD8fBA", "YouTube 8K 60fps HDR", usePhoneProxy = false
+                        )
+                        statusBanner = msg
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // ZONE C: 6 Ô Cốt Lõi Gọn Gàng (2×3)
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 175.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -373,22 +471,17 @@ internal fun DuyBoxUltraHome(
                     val foc by inter.collectIsFocusedAsState()
                     Column(
                         modifier = Modifier
-                            .height(106.dp)
+                            .height(102.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (foc) tile.accent else Color(0xFF151C2C))
                             .border(
-                                width = if (foc) 2.5.dp else 1.dp,
-                                color = if (foc) Color.White else tile.accent.copy(alpha = 0.45f),
+                                width = if (foc) 3.dp else 1.dp,
+                                color = if (foc) Color.White else tile.accent.copy(alpha = 0.5f),
                                 shape = RoundedCornerShape(14.dp)
                             )
                             .clickable(interactionSource = inter, indication = null) {
                                 when (tile.id) {
-                                    "duytv" -> {
-                                        val ok = CecAndTvControlBridge.launchDuyTvApp(context)
-                                        statusBanner = if (ok) "📺 Đang mở DuyTV 4K trên màn hình TV..." else "⚠️ Chưa cài DuyTV (com.duytv.app)"
-                                    }
                                     "wifi_cast" -> showWirelessPanel = true
-                                    "voice_cmd" -> startVoiceCommand()
                                     "tv_out" -> {
                                         val ext = externalTv
                                         if (ext != null && !isExternalTvWindow) {
@@ -413,42 +506,22 @@ internal fun DuyBoxUltraHome(
                                             usbTetherBusy = false
                                         }
                                     }
-                                    "last_ch" -> {
-                                        val prev = DuyBoxHardwareCore.swapToPreviousChannel(context)
-                                        scope.launch {
-                                            CecAndTvControlBridge.sendCommandToLocalDuyTv(context, "mở kênh $prev")
-                                            statusBanner = "↩️ Đã quay lại kênh #$prev"
-                                        }
+                                    "cec_toggle" -> {
+                                        val turnOn = nextPowerToggleOn
+                                        nextPowerToggleOn = !turnOn
+                                        scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, turnOn) }
                                     }
-                                    "cec_on" -> scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, true) }
-                                    "cec_off" -> scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, false) }
                                     "ai" -> showAiPanel = true
-                                    "picture" -> {
-                                        val all = DuyBoxHardwareCore.PicturePreset.entries
-                                        picturePreset = all[(all.indexOf(picturePreset) + 1) % all.size]
-                                        DuyBoxHardwareCore.setPicturePreset(context, picturePreset)
-                                        statusBanner = "🎨 Chế độ hình ảnh: ${picturePreset.label}"
-                                    }
-                                    "sound" -> {
-                                        val all = DuyBoxHardwareCore.SoundPreset.entries
-                                        soundPreset = all[(all.indexOf(soundPreset) + 1) % all.size]
-                                        DuyBoxHardwareCore.setSoundPreset(context, soundPreset)
-                                        statusBanner = "🔊 Chế độ âm thanh: ${soundPreset.label}"
-                                    }
-                                    "locator" -> {
-                                        CecAndTvControlBridge.playRemoteLocatorChime()
-                                        statusBanner = "🔔 Đang phát chuông định vị Remote..."
-                                    }
                                     "settings" -> showSettingsPanel = true
                                 }
                             }
-                            .padding(14.dp),
+                            .padding(12.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(tile.icon, fontSize = 24.sp)
+                        Text(tile.icon, fontSize = 22.sp)
                         Column {
-                            Text(tile.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                            Text(tile.subtitle, color = if (foc) Color.White else Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                            Text(tile.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            Text(tile.subtitle, color = if (foc) Color.White else Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1)
                         }
                     }
                 }
@@ -474,10 +547,15 @@ internal fun DuyBoxUltraHome(
             }
         }
 
-        // Settings Panel (Overscan + ESP32-CEC IP + Sharp IP + Fan PWM)
+        // Settings Panel (Overscan + ESP32-CEC IP + Sharp IP + Fan PWM + Wake Name)
         if (showSettingsPanel) {
             DuyBoxSettingsOverlay(
                 initialOverscan = overscan,
+                initialWakeName = wakeName,
+                onSaveWakeName = { saved ->
+                    wakeName = saved
+                    statusBanner = "✅ Đã đổi tên trợ lý thành \"$saved ơi\"!"
+                },
                 onSaveOverscan = { overscan = DuyBoxHardwareCore.saveOverscan(context, it) },
                 onClose = { showSettingsPanel = false }
             )
@@ -486,7 +564,12 @@ internal fun DuyBoxUltraHome(
         // DuyAI Family Memory & Command Panel
         if (showAiPanel) {
             DuyAiMemoryOverlay(
-                onDispatchResult = { msg -> statusBanner = msg },
+                currentWakeName = wakeName,
+                onWakeNameChanged = { saved -> wakeName = saved },
+                onDispatchResult = { msg ->
+                    statusBanner = msg
+                    wakeName = DuyAiBrainEngine.getWakeName(context)
+                },
                 onClose = { showAiPanel = false }
             )
         }
@@ -749,11 +832,14 @@ private fun WirelessTvCompanionOverlay(
 @Composable
 private fun DuyBoxSettingsOverlay(
     initialOverscan: DuyBoxHardwareCore.OverscanInsets,
+    initialWakeName: String,
+    onSaveWakeName: (String) -> Unit,
     onSaveOverscan: (DuyBoxHardwareCore.OverscanInsets) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var wakeNameInput by remember { mutableStateOf(initialWakeName) }
     var esp32Ip by remember { mutableStateOf(CecAndTvControlBridge.getEsp32Ip(context)) }
     var sharpIp by remember { mutableStateOf(CecAndTvControlBridge.getSharpTvIp(context)) }
     var wolMac by remember { mutableStateOf(CecAndTvControlBridge.getWolMac(context)) }
@@ -779,8 +865,24 @@ private fun DuyBoxSettingsOverlay(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("⚙️ CÀI ĐẶT DUYBOX ULTRA (OVERSCAN · CEC · QUẠT)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text("⚙️ CÀI ĐẶT DUYBOX ULTRA (TÊN AI · OVERSCAN · CEC · QUẠT)", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
                 SmallBtn("✕ ĐÓNG", onClose)
+            }
+
+            OutlinedTextField(
+                value = wakeNameInput,
+                onValueChange = { wakeNameInput = it },
+                label = { Text("Tên Gọi Trợ Lý Giọng Nói (vd: Lâm, Minh, Jarvis — gọi \"<Tên> ơi + lệnh\")") },
+                colors = darkTextFieldColors(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallBtn("🔔 Tìm Remote") { CecAndTvControlBridge.playRemoteLocatorChime() }
+                SmallBtn("💾 Lưu Tên AI") {
+                    val saved = DuyAiBrainEngine.setWakeName(context, wakeNameInput)
+                    wakeNameInput = saved
+                    onSaveWakeName(saved)
+                }
             }
 
             Text("📐 Căn Lề Overscan TV (tránh cắt cạnh): Trên=${curOverscan.topDp} · Dưới=${curOverscan.bottomDp} · Trái=${curOverscan.leftDp} · Phải=${curOverscan.rightDp}dp", color = Color(0xFFCBD5E1), fontSize = 12.sp)
@@ -836,7 +938,9 @@ private fun DuyBoxSettingsOverlay(
                 }
             }
 
-            SmallBtn("💾 LƯU CẤU HÌNH CEC & IP") {
+            SmallBtn("💾 LƯU CẤU HÌNH CEC & TÊN AI") {
+                val saved = DuyAiBrainEngine.setWakeName(context, wakeNameInput)
+                onSaveWakeName(saved)
                 CecAndTvControlBridge.setEsp32Ip(context, esp32Ip)
                 CecAndTvControlBridge.setSharpTvIp(context, sharpIp)
                 CecAndTvControlBridge.setWolMac(context, wolMac)
@@ -848,6 +952,8 @@ private fun DuyBoxSettingsOverlay(
 
 @Composable
 private fun DuyAiMemoryOverlay(
+    currentWakeName: String,
+    onWakeNameChanged: (String) -> Unit,
     onDispatchResult: (String) -> Unit,
     onClose: () -> Unit
 ) {
@@ -855,6 +961,7 @@ private fun DuyAiMemoryOverlay(
     val scope = rememberCoroutineScope()
     var inputCmd by remember { mutableStateOf("") }
     var memories by remember { mutableStateOf(DuyAiBrainEngine.loadMemories(context)) }
+    var activeName by remember { mutableStateOf(currentWakeName) }
 
     Box(
         modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).padding(24.dp),
@@ -870,13 +977,13 @@ private fun DuyAiMemoryOverlay(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("🧠 DUYAI \"LÂM ƠI\" — LỆNH THÔNG MINH & GHI NHỚ", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text("🧠 DUYAI \"${activeName.uppercase(Locale.ROOT)} ƠI\" — ĐỔI TÊN & GHI NHỚ", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
                 SmallBtn("✕ ĐÓNG", onClose)
             }
             OutlinedTextField(
                 value = inputCmd,
                 onValueChange = { inputCmd = it },
-                label = { Text("Nhập lệnh (vd: Lâm ơi nhắc anh 8h xem C1 / mở vtv3 / tắt tivi)") },
+                label = { Text("Gọi: \"$activeName ơi mở VTV3\" / \"$activeName ơi đổi tên thành Minh\" / \"mở YouTube 4K\"") },
                 colors = darkTextFieldColors(),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -888,6 +995,11 @@ private fun DuyAiMemoryOverlay(
                     scope.launch {
                         val reply = VoiceAntiNoiseBridge.executeNaturalCommand(context, txt)
                         memories = DuyAiBrainEngine.loadMemories(context)
+                        val updated = DuyAiBrainEngine.getWakeName(context)
+                        if (updated != activeName) {
+                            activeName = updated
+                            onWakeNameChanged(updated)
+                        }
                         onDispatchResult(reply)
                     }
                 }
@@ -916,13 +1028,45 @@ private fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
+private fun HeroActionBtn(
+    modifier: Modifier = Modifier,
+    icon: String,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    val inter = remember { MutableInteractionSource() }
+    val foc by inter.collectIsFocusedAsState()
+    Row(
+        modifier = modifier
+            .height(64.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (foc) accent else accent.copy(alpha = 0.24f))
+            .border(if (foc) 3.dp else 1.5.dp, if (foc) Color.White else accent, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = inter, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(icon, fontSize = 22.sp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            Text(subtitle, color = if (foc) Color.White else Color(0xFFCBD5E1), fontSize = 10.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 private fun SmallBtn(text: String, onClick: () -> Unit) {
+    val inter = remember { MutableInteractionSource() }
+    val foc by inter.collectIsFocusedAsState()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF1E293B))
-            .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (foc) Color(0xFF0284C7) else Color(0xFF1E293B))
+            .border(if (foc) 2.dp else 1.dp, if (foc) Color.White else Color(0x5538BDF8), RoundedCornerShape(9.dp))
+            .clickable(interactionSource = inter, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
