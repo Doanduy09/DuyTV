@@ -62,10 +62,18 @@ object WirelessTvCastEngine {
     private val bgBeamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
+    private val cachedProfilesByIp = ConcurrentHashMap<String, WirelessTvDevice>()
+
     private val fastProbeClient = OkHttpClient.Builder()
         .connectTimeout(420, TimeUnit.MILLISECONDS)
         .readTimeout(700, TimeUnit.MILLISECONDS)
         .callTimeout(950, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val duyTvFastLanClient = OkHttpClient.Builder()
+        .connectTimeout(900, TimeUnit.MILLISECONDS)
+        .readTimeout(3500, TimeUnit.MILLISECONDS)
+        .callTimeout(4500, TimeUnit.MILLISECONDS)
         .build()
 
     private val actionClient = OkHttpClient.Builder()
@@ -95,7 +103,7 @@ object WirelessTvCastEngine {
             duyTvOnline -> "DuyTV Wi-Fi :8888"
             hasDlna && googleCastReady -> "Zero-App DLNA + Cast"
             hasDlna -> "Zero-App Smart TV (DLNA)"
-            googleCastReady -> "Google Cast :8008"
+            googleCastReady -> "Zero-App Google Cast (:8009)"
             else -> "Wi-Fi TV"
         }
     }
@@ -169,7 +177,13 @@ object WirelessTvCastEngine {
         val rawStatuses = coroutineScope {
             ips.mapNotNull { ip ->
                 async {
-                    val probed = probeSingleHost(ip)
+                    val fresh = probeSingleHost(ip)
+                    val probed = if (fresh != null) {
+                        mergeWithCachedProfile(ip, fresh)
+                    } else {
+                        cachedProfilesByIp[ip]?.takeIf { it.hasDlna }
+                    }
+                    if (probed != null) cachedProfilesByIp[ip] = probed
                     if (probed != null && isAudioOnlyCastDevice(probed.name)) {
                         return@async null
                     }
@@ -229,18 +243,51 @@ object WirelessTvCastEngine {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val remembered = getRememberedIps(context).toMutableSet()
         if (cleanIp != LOCAL_HOST_IP) remembered.add(cleanIp)
+        val cached = cachedProfilesByIp[cleanIp]
+        val effDlna = dlnaControlUrl ?: cached?.dlnaControlUrl
+        val effUdn = udn ?: cached?.udn?.takeIf { it.isNotBlank() }
+        val effDial = dialAppBaseUrl ?: cached?.dialAppBaseUrl
         val editor = prefs.edit()
             .putString(KEY_TARGET_IP, cleanIp)
-            .putString(KEY_TARGET_NAME, name.trim().ifBlank { cleanIp })
+            .putString(KEY_TARGET_NAME, name.trim().ifBlank { cached?.name ?: cleanIp })
             .putStringSet(KEY_REMEMBERED_IPS, remembered)
-        if (dlnaControlUrl != null) editor.putString(KEY_TARGET_DLNA_URL, dlnaControlUrl.trim())
-        if (udn != null) editor.putString(KEY_TARGET_UDN, udn.trim())
-        if (dialAppBaseUrl != null) editor.putString(KEY_TARGET_DIAL_URL, dialAppBaseUrl.trim())
+        if (effDlna != null) editor.putString(KEY_TARGET_DLNA_URL, effDlna.trim())
+        if (effUdn != null) editor.putString(KEY_TARGET_UDN, effUdn.trim())
+        if (effDial != null) editor.putString(KEY_TARGET_DIAL_URL, effDial.trim())
         editor.apply()
         if (lockCurrentSession) {
             sessionLocked.set(true)
         }
+        if (cleanIp != LOCAL_HOST_IP && cached == null) {
+            bgBeamScope.launch {
+                probeSingleHost(cleanIp)?.let { fresh ->
+                    cachedProfilesByIp[cleanIp] = mergeWithCachedProfile(cleanIp, fresh)
+                }
+            }
+        }
         com.duytv.duybox.DuyBoxCastSessionService.syncWithActiveSession(context)
+    }
+
+    internal fun mergeWithCachedProfile(ip: String, fresh: WirelessTvDevice): WirelessTvDevice =
+        mergeProfileData(ip, cachedProfilesByIp[ip], fresh)
+
+    internal fun mergeProfileData(
+        ip: String,
+        prev: WirelessTvDevice?,
+        fresh: WirelessTvDevice
+    ): WirelessTvDevice {
+        if (prev == null) return fresh
+        val keepPrevDlna = prev.dlnaControlUrl?.takeIf { fresh.duyTvOnline || !it.contains(":8888/") }
+        val resolvedDlna = fresh.dlnaControlUrl ?: keepPrevDlna
+            ?: if (fresh.duyTvOnline && !fresh.isLocal) "http://$ip:8888/upnp/control/AVTransport" else null
+        val freshNameGeneric = fresh.name.startsWith("DuyTV (") || fresh.name.startsWith("Tivi (")
+        val prevNameSpecific = prev.name.isNotBlank() && !prev.name.startsWith("DuyTV (") && !prev.name.startsWith("Tivi (")
+        return fresh.copy(
+            name = if (freshNameGeneric && prevNameSpecific) prev.name else fresh.name,
+            dlnaControlUrl = resolvedDlna,
+            udn = fresh.udn.ifBlank { prev.udn },
+            dialAppBaseUrl = fresh.dialAppBaseUrl ?: prev.dialAppBaseUrl
+        )
     }
 
     // [VERIFIED-GOLDEN: persistent-cast-session-and-auto-reconnect | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
@@ -330,12 +377,16 @@ object WirelessTvCastEngine {
                 anySuccess = true
             }
 
-            // Tivi Android 8.0 (SDK 26 như Tivi SHARP AQUOS) hoặc TV đang mở YouTube/ngoài DuyTV: bắn trực tiếp KEYCODE_SLEEP (223) qua ADB TCP :5555!
+            // Tivi Android 8.0+ đã từng cấp quyền ADB trước đó: tắt ngầm 15ms (allowInteractivePairing=false -> 0 bao giờ bật popup hỏi quyền!)
             if (!sleepSent) {
-                if (AdbLanPowerClient.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP)) {
+                if (AdbLanPowerClient.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP, allowInteractivePairing = false)) {
                     sleepSent = true
                     anySuccess = true
                 }
+            }
+            // Nếu Tivi không cài DuyTV, dừng ngay phiên phát trên Google Cast v2 (:8009)
+            if (!sleepSent && GoogleCastV2Client.sendMediaControlViaCastV2(cleanIp, "STOP")) {
+                anySuccess = true
             }
 
             if (!sleepSent) {
@@ -386,7 +437,7 @@ object WirelessTvCastEngine {
                                 }
                                 if (!compSlept) {
                                     try {
-                                        if (AdbLanPowerClient.sendKeyEvent(context, compIp, android.view.KeyEvent.KEYCODE_SLEEP, pairingWaitMs = 1500)) {
+                                        if (AdbLanPowerClient.sendKeyEvent(context, compIp, android.view.KeyEvent.KEYCODE_SLEEP, allowInteractivePairing = false)) {
                                             compSlept = true
                                         }
                                     } catch (_: Exception) {}
@@ -491,29 +542,44 @@ object WirelessTvCastEngine {
         reconnectMutex.withLock {
             if (!isAutoConnectTvEnabled(context)) return@withLock null
             val savedIp = getActiveTargetIp(context)
-            if (savedIp == LOCAL_HOST_IP) return@withLock null
             val savedName = getActiveTargetName(context)
             val savedUdn = getActiveTargetUdn(context)
 
             // Bước 1: Fast-probe IP đã lưu (<450ms)
-            probeSingleHost(savedIp)?.let { fastHit ->
-                val dlnaUrl = getActiveTargetDlnaUrl(context)
-                    ?: if (fastHit.duyTvOnline) "http://$savedIp:8888/upnp/control/AVTransport" else null
-                val merged = fastHit.copy(dlnaControlUrl = dlnaUrl)
-                setActiveTarget(
-                    context = context,
-                    ip = merged.ip,
-                    name = merged.name,
-                    dlnaControlUrl = merged.dlnaControlUrl,
-                    lockCurrentSession = true
-                )
-                return@withLock merged
+            if (savedIp != LOCAL_HOST_IP) {
+                probeSingleHost(savedIp)?.let { fastHit ->
+                    val savedDlna = getActiveTargetDlnaUrl(context)?.takeIf { fastHit.duyTvOnline || !it.contains(":8888/") }
+                    val merged = mergeWithCachedProfile(
+                        savedIp,
+                        fastHit.copy(
+                            dlnaControlUrl = savedDlna ?: if (fastHit.duyTvOnline) "http://$savedIp:8888/upnp/control/AVTransport" else null,
+                            udn = savedUdn,
+                            dialAppBaseUrl = getActiveTargetDialUrl(context)
+                        )
+                    )
+                    cachedProfilesByIp[merged.ip] = merged
+                    setActiveTarget(
+                        context = context,
+                        ip = merged.ip,
+                        name = merged.name,
+                        dlnaControlUrl = merged.dlnaControlUrl,
+                        lockCurrentSession = true
+                    )
+                    return@withLock merged
+                }
             }
 
-            // Bước 2: Quét toàn mạng LAN (mDNS + SSDP DLNA/DIAL + Subnet :8888) phòng trường hợp TV đổi IP sau khi khởi động lại
+            // Bước 2: Quét toàn mạng LAN (mDNS + SSDP DLNA/DIAL + Cast :8009 + Subnet :8888)
             val discovered = discoverWirelessTvs(context)
-            val relocated = relocateSavedTvOnLan(savedIp, savedName, savedUdn, discovered)
+            val relocated = if (savedIp != LOCAL_HOST_IP) {
+                relocateSavedTvOnLan(savedIp, savedName, savedUdn, discovered)
+            } else {
+                // Nếu lần đầu tiên bấm Truyền mà trong mạng Wi-Fi có đúng 1 Tivi/TV Box đang bật -> tự nhận diện & kết nối thẳng luôn!
+                val wifiTvs = discovered.filter { !it.isLocal && !isAudioOnlyCastDevice(it.name) }
+                if (wifiTvs.size == 1) wifiTvs.first() else null
+            }
             if (relocated != null) {
+                cachedProfilesByIp[relocated.ip] = relocated
                 setActiveTarget(
                     context = context,
                     ip = relocated.ip,
@@ -687,6 +753,15 @@ object WirelessTvCastEngine {
                     }
                 }
             } catch (_: Exception) {}
+            if (!castReady) {
+                // Hỗ trợ cả Google TV 14 / Chromecast đời mới khóa cổng HTTP :8008 nhưng luôn mở cổng Cast v2 TLS :8009!
+                try {
+                    java.net.Socket().use { s ->
+                        s.connect(java.net.InetSocketAddress(ip, GoogleCastV2Client.CAST_PORT), 380)
+                        castReady = true
+                    }
+                } catch (_: Exception) {}
+            }
         }
 
         if (!duyOnline && !castReady) return null
@@ -718,6 +793,7 @@ object WirelessTvCastEngine {
         discoveredIps.addAll(getRememberedIps(context).filter { it != phoneIp })
 
         // 1. Chạy song song mDNS Google Cast + SSDP UPnP/DLNA (tìm cả TV Samsung/LG/Sony chưa cài app!)
+        val mdnsNamesByIp = ConcurrentHashMap<String, String>()
         val dlnaByIp = ConcurrentHashMap<String, ZeroAppTvCasterEngine.DlnaRendererDevice>()
         coroutineScope {
             val ssdpJob = async {
@@ -743,7 +819,13 @@ object WirelessTvCastEngine {
                                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                                     @Suppress("DEPRECATION")
                                     val host = serviceInfo.host?.hostAddress
-                                    if (!host.isNullOrBlank()) discoveredIps.add(host)
+                                    if (!host.isNullOrBlank()) {
+                                        discoveredIps.add(host)
+                                        val fn = serviceInfo.attributes["fn"]?.let { String(it, Charsets.UTF_8).trim() }.orEmpty()
+                                        val md = serviceInfo.attributes["md"]?.let { String(it, Charsets.UTF_8).trim() }.orEmpty()
+                                        val bestMdnsName = fn.ifBlank { md }
+                                        if (bestMdnsName.isNotBlank()) mdnsNamesByIp[host] = bestMdnsName
+                                    }
                                 }
                             })
                         } catch (_: Exception) {}
@@ -771,7 +853,11 @@ object WirelessTvCastEngine {
         val initialFound = coroutineScope {
             discoveredIps.map { ip ->
                 async {
-                    val probed = probeSingleHost(ip)
+                    val rawProbed = probeSingleHost(ip)
+                    val mdnsFriendly = mdnsNamesByIp[ip]?.let { friendlyTvName(ip, it) }
+                    val probed = if (rawProbed != null && mdnsFriendly != null && rawProbed.name.startsWith("DuyTV (")) {
+                        rawProbed.copy(name = mdnsFriendly)
+                    } else rawProbed
                     val dlna = dlnaByIp[ip]
                     when {
                         probed != null && dlna != null -> probed.copy(
@@ -821,6 +907,7 @@ object WirelessTvCastEngine {
             .sortedWith(compareByDescending<WirelessTvDevice> { !it.isLocal && it.duyTvOnline }
                 .thenByDescending { it.duyTvOnline }
                 .thenByDescending { it.googleCastReady })
+        merged.filter { !it.isLocal }.forEach { cachedProfilesByIp[it.ip] = it }
         rememberDiscoveredIps(context, merged.filter { !it.isLocal }.map { it.ip })
         merged
     }
@@ -851,6 +938,21 @@ object WirelessTvCastEngine {
                     )
                 }
             } catch (_: Exception) {
+                // Dự phòng cho Tivi / TV Box KHÔNG cài DuyTV (Zero-App Cast :8009 / DLNA): vẫn báo kết nối Xanh Online & tiêu đề đang phát!
+                if (ip != LOCAL_HOST_IP) {
+                    val zeroReady = cachedProfilesByIp[ip]?.let { it.googleCastReady || it.hasDlna } == true ||
+                        (probeSingleHost(ip)?.also { cachedProfilesByIp[ip] = mergeWithCachedProfile(ip, it) } != null)
+                    if (zeroReady) {
+                        val zs = ZeroAppTvCasterEngine.currentZeroAppState()
+                        val hasMedia = zs.mediaUrl.isNotBlank()
+                        return@withContext CecAndTvControlBridge.DuyTvLiveStatus(
+                            online = true,
+                            playing = hasMedia,
+                            title = if (hasMedia) zs.title else "Zero-App Cast sẵn sàng",
+                            screen = "Zero-App"
+                        )
+                    }
+                }
                 CecAndTvControlBridge.DuyTvLiveStatus()
             }
         }
@@ -869,7 +971,7 @@ object WirelessTvCastEngine {
                 context = context,
                 hostIp = ip,
                 keyCode = android.view.KeyEvent.KEYCODE_WAKEUP,
-                pairingWaitMs = 2500
+                allowInteractivePairing = false
             )
         } catch (_: Exception) {}
         val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context)
@@ -918,16 +1020,39 @@ object WirelessTvCastEngine {
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         try {
             val req = Request.Builder().url("http://$ip:8888/api/open_app").post(body).build()
-            val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+            val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
             if (ok) {
                 return@withContext true to "📺 Đã mở $appLabel trực tiếp trên $tvName!"
             }
         } catch (_: Exception) {}
 
-        // Chỉ khi cổng :8888 tắt sâu mới bắn gói đánh thức nguồn phần cứng POWR1
+        // Chỉ khi cổng :8888 tắt sâu mới bắn gói đánh thức nguồn phần cứng (0 popup ADB!)
         tryWakeTargetTvIfNeeded(context, ip)
 
-        // 2. Dự phòng cho Tivi chạy DuyTV bản cũ qua /api/command ("mở ứng dụng ...")
+        // 2. Dự phòng Zero-App cho Tivi / TV Box KHÔNG cài DuyTV khi mở YouTube:
+        //    Ưu tiên Google Cast v2 (:8009 LAUNCH 233637DE — tự đánh thức Tivi & vào thẳng Trang Chủ YouTube TV!) -> AtvRemoteV2 (:6466) -> DIAL (:8008/:8080)
+        if (norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)) {
+            if (GoogleCastV2Client.launchYouTubeHomeViaCastV2(ip)) {
+                return@withContext true to "📺 Đã mở thẳng Trang Chủ YouTube TV (Zero-App Cast) trên $tvName!"
+            }
+            if (AtvRemoteV2Client.launchAppLink(context, ip, "https://www.youtube.com")) {
+                return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (:6466) trên $tvName!"
+            }
+            if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
+                return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (DIAL) trên $tvName!"
+            }
+        }
+
+        // 2b. Dự phòng Zero-App khi Tivi / TV Box KHÔNG cài DuyTV mà người dùng bấm "XEM TV NGAY" hoặc biểu tượng "DuyTV":
+        //     Truyền thẳng kênh VTV1 HD qua Google Cast v2 (:8009) / DLNA ngay trong lần bấm đầu tiên!
+        if (norm == "duytv" || norm == "com.duytv.app") {
+            val (castOk, castMsg) = sendCommandToActiveTv(context, "mở vtv1")
+            if (castOk) {
+                return@withContext true to "📡 $tvName chưa cài DuyTV — $castMsg"
+            }
+        }
+
+        // 3. Dự phòng cho Tivi chạy DuyTV bản cũ qua /api/command ("mở ứng dụng ...")
         val fallbackCmd = if (norm == "duytv" || norm == "com.duytv.app") {
             "mở ứng dụng duytv"
         } else {
@@ -937,18 +1062,11 @@ object WirelessTvCastEngine {
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         try {
             val req = Request.Builder().url("http://$ip:8888/api/command").post(cmdBody).build()
-            val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+            val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
             if (ok) {
                 return@withContext true to "📺 Đã mở $appLabel trên $tvName!"
             }
         } catch (_: Exception) {}
-
-        // 3. Dự phòng cho Smart TV / Google TV không cài DuyTV khi mở YouTube (DIAL body rỗng mở thẳng Trang Chủ YouTube TV, KHÔNG mở video cũ cố định!)
-        if (norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)) {
-            if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
-                return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (DIAL) trên $tvName!"
-            }
-        }
 
         false to "⚠️ Chưa mở được $appLabel trên $tvName ($ip) — hãy kiểm tra Tivi đã bật chưa."
     }
@@ -1096,7 +1214,7 @@ object WirelessTvCastEngine {
                 if (hwKeyCode != null && AtvRemoteV2Client.sendKeyEvent(context, ip, hwKeyCode)) {
                     return@withContext true to "🎮 Đã điều khiển Google TV [:6466 $norm] trên $tvName"
                 }
-                if (hwKeyCode != null && AdbLanPowerClient.sendKeyEvent(context, ip, hwKeyCode)) {
+                if (hwKeyCode != null && AdbLanPowerClient.sendKeyEvent(context, ip, hwKeyCode, allowInteractivePairing = false)) {
                     return@withContext true to "🎮 Đã bấm phím [$norm] toàn hệ thống trên $tvName"
                 }
             }
@@ -1111,7 +1229,12 @@ object WirelessTvCastEngine {
         }
     // [/VERIFIED-GOLDEN]
 
-    suspend fun sendCommandToActiveTv(context: Context, command: String): Pair<Boolean, String> =
+    suspend fun sendCommandToActiveTv(
+        context: Context,
+        command: String,
+        directFallbackStreamUrl: String? = null,
+        directFallbackTitle: String? = null
+    ): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val ip = getActiveTargetIp(context)
             val name = getActiveTargetName(context)
@@ -1119,31 +1242,75 @@ object WirelessTvCastEngine {
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             try {
                 val req = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
-                val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+                val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
                 if (ok) {
                     return@withContext true to "📡 Đã gửi sang $name: \"$command\""
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Wi-Fi command to $ip failed: ${e.message}")
+                Log.w(TAG, "Wi-Fi command to $ip (:8888) unavailable, switching to Zero-App Cast/DLNA: ${e.message}")
             }
             tryWakeTargetTvIfNeeded(context, ip)
             if (ip == LOCAL_HOST_IP) {
                 val launched = CecAndTvControlBridge.launchDuyTvApp(context)
                 return@withContext launched to if (launched) "📺 Đang mở DuyTV cục bộ..." else "⚠️ Chưa cài DuyTV cục bộ"
             }
-            // Retry :8888/api/command 1 lần sau khi đánh thức TV (tránh hụt lệnh đầu tiên lúc TV vừa thoát Standby)
-            try {
-                delay(650L)
-                val retryReq = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
-                val retryOk = actionClient.newCall(retryReq).execute().use { it.isSuccessful }
-                if (retryOk) {
-                    return@withContext true to "📡 Đã đánh thức & gửi sang $name: \"$command\""
-                }
-            } catch (_: Exception) {}
 
-            // Dự phòng Zero-App cho Tivi KHÔNG cài DuyTV: tự chuyển lệnh mở kênh sang luồng HLS DLNA Proxy :8899 + Web /tv!
-            val dlnaCtrl = getActiveTargetDlnaUrl(context)
+            // Chỉ retry :8888 nếu Tivi này trước đó vừa được xác nhận có cài DuyTV (:8888), tránh chờ thừa 3s trên Tivi Zero-App!
+            if (cachedProfilesByIp[ip]?.duyTvOnline == true) {
+                try {
+                    delay(450L)
+                    val retryReq = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
+                    val retryOk = duyTvFastLanClient.newCall(retryReq).execute().use { it.isSuccessful }
+                    if (retryOk) {
+                        return@withContext true to "📡 Đã đánh thức & gửi sang $name: \"$command\""
+                    }
+                } catch (_: Exception) {}
+            }
+
             val lowerCmd = command.trim().lowercase()
+            // 1. Điều khiển Âm lượng & Phát/Dừng Zero-App trực tiếp qua Google Cast v2 (:8009) không cần cài DuyTV, không cần PIN!
+            val absVolMatch = Regex("""(?:âm lượng|am luong|mức|muc)\s+(\d{1,3})""").find(lowerCmd)
+            when {
+                absVolMatch != null -> {
+                    val pct = (absVolMatch.groupValues[1].toIntOrNull() ?: 50).coerceIn(0, 100)
+                    if (GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, absoluteLevel = pct / 100f)) {
+                        return@withContext true to "🔊 Đã đặt âm lượng $pct% (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd.contains("tăng âm lượng") || lowerCmd.contains("to tiếng") -> {
+                    if (GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, delta = +0.10f)) {
+                        return@withContext true to "🔊 Đã tăng âm lượng (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd.contains("giảm âm lượng") || lowerCmd.contains("nhỏ tiếng") -> {
+                    if (GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, delta = -0.10f)) {
+                        return@withContext true to "🔉 Đã giảm âm lượng (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd.contains("tắt tiếng") || lowerCmd.contains("câm tiếng") -> {
+                    if (GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, mute = true)) {
+                        return@withContext true to "🔇 Đã tắt tiếng (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd.contains("tạm dừng") || lowerCmd == "pause" || lowerCmd == "dừng lại" -> {
+                    if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "PAUSE")) {
+                        return@withContext true to "⏸️ Đã tạm dừng (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd.contains("tiếp tục") || lowerCmd == "play" || lowerCmd.contains("phát tiếp") -> {
+                    if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "PLAY")) {
+                        return@withContext true to "▶️ Đã phát tiếp (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd == "dừng" || lowerCmd == "stop" || lowerCmd == "thoát ra" -> {
+                    if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "STOP")) {
+                        return@withContext true to "⏹️ Đã dừng phát (Zero-App Cast) trên $name!"
+                    }
+                }
+            }
+
+            // 2. Dự phòng điều khiển Transport cho Smart TV DLNA (Samsung Tizen / LG webOS)
+            val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
             if (!dlnaCtrl.isNullOrBlank()) {
                 val dlnaAction = when {
                     lowerCmd.contains("tạm dừng") || lowerCmd == "pause" -> "Pause"
@@ -1155,13 +1322,25 @@ object WirelessTvCastEngine {
                     return@withContext true to "📡 Đã điều khiển Zero-App DLNA ($dlnaAction) trên $name!"
                 }
             }
+
+            // 3. Nếu người dùng bấm thẻ Kênh/Phim có sẵn link trực tiếp hoặc gọi giọng nói mở kênh TV -> phát thẳng qua Zero-App Cast (:8009) / DLNA!
+            if (!directFallbackStreamUrl.isNullOrBlank()) {
+                return@withContext castVideoUrlToActiveTv(
+                    context = context,
+                    mediaUrl = directFallbackStreamUrl,
+                    title = directFallbackTitle?.takeIf { it.isNotBlank() } ?: command,
+                    usePhoneProxy = true,
+                    isLiveStreamHint = true
+                )
+            }
             val zeroAppStream = ZeroAppTvCasterEngine.resolveZeroAppStreamForCommand(command)
             if (zeroAppStream != null) {
                 return@withContext castVideoUrlToActiveTv(
                     context = context,
                     mediaUrl = zeroAppStream.streamUrl,
                     title = zeroAppStream.title,
-                    usePhoneProxy = true
+                    usePhoneProxy = true,
+                    isLiveStreamHint = true
                 )
             }
 
@@ -1182,17 +1361,23 @@ object WirelessTvCastEngine {
         mediaUrl: String,
         title: String = "Video từ Điện Thoại",
         referer: String = "",
-        usePhoneProxy: Boolean = true
+        usePhoneProxy: Boolean = true,
+        isLiveStreamHint: Boolean = false
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanUrl = mediaUrl.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return@withContext false to "⚠️ Link video phải bắt đầu bằng http:// hoặc https://"
         }
         val isYt = isYouTubeUrl(cleanUrl)
+        val effectiveReferer = when {
+            referer.isNotBlank() -> referer
+            cleanUrl.contains("khoga", ignoreCase = true) -> "https://khoga1.live/"
+            else -> ""
+        }
         ZeroAppTvCasterEngine.ensureServerRunning(context)
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
         val effectiveUrl = if (!isYt && usePhoneProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
-            ZeroAppTvCasterEngine.buildProxyUrl(phoneIp, cleanUrl, referer = referer)
+            ZeroAppTvCasterEngine.buildProxyUrl(phoneIp, cleanUrl, referer = effectiveReferer)
         } else {
             cleanUrl
         }
@@ -1200,7 +1385,7 @@ object WirelessTvCastEngine {
 
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
-        val dlnaCtrl = getActiveTargetDlnaUrl(context)
+        val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
 
         if (ip == LOCAL_HOST_IP && isYt) {
             try {
@@ -1212,7 +1397,7 @@ object WirelessTvCastEngine {
             } catch (_: Exception) {}
         }
 
-        // 1. Ưu tiên DuyTV :8888/api/cast_video (tự đánh thức TV qua Android PowerManager + bật YouTube 4K/8K gốc hoặc Media3 4K trên TV!)
+        // 1. Ưu tiên DuyTV :8888/api/cast_video nếu Tivi có cài DuyTV
         val payload = JSONObject()
             .put("url", effectiveUrl)
             .put("title", title)
@@ -1220,7 +1405,7 @@ object WirelessTvCastEngine {
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         try {
             val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
-            val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
+            val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
             if (ok) {
                 val via = when {
                     isYt -> " (YouTube 4K/8K gốc)"
@@ -1233,8 +1418,16 @@ object WirelessTvCastEngine {
 
         tryWakeTargetTvIfNeeded(context, ip)
 
-        // 2. Nếu là link YouTube 4K/8K mà Tivi KHÔNG cài DuyTV -> gọi thẳng app YouTube gốc trên Smart TV qua chuẩn DIAL (:8008 / :8080)!
+        // 2. Nếu là link YouTube 4K/8K mà Tivi KHÔNG cài DuyTV:
+        //    Ưu tiên Google Cast v2 (:8009) + YouTube Lounge API (phát thẳng video 4K/8K lên mọi Android TV / Google TV / SHIELD / Sharp 0 cần app, 0 cần PIN!)
+        //    -> Dự phòng AtvRemoteV2 (:6466) -> DIAL (:8008 / :8080)
         if (isYt) {
+            if (GoogleCastV2Client.playYouTubeVideoViaCastV2AndLounge(ip, cleanUrl)) {
+                return@withContext true to "▶️ Đã phát YouTube 4K không cần cài app (Google Cast) trên $name!"
+            }
+            if (AtvRemoteV2Client.launchAppLink(context, ip, cleanUrl)) {
+                return@withContext true to "▶️ Đã phát YouTube 4K (:6466) trên $name!"
+            }
             val dialBase = getActiveTargetDialUrl(context)
             if (ZeroAppTvCasterEngine.launchYouTubeViaDial(ip, cleanUrl, dialBase)) {
                 return@withContext true to "▶️ Đã mở YouTube 4K không cần cài app (DIAL) trên $name!"
@@ -1249,10 +1442,23 @@ object WirelessTvCastEngine {
             }
         }
 
-        // 3. Zero-App DLNA UPnP AVTransport (SetAVTransportURI + DIDL-Lite + Play) cho mọi TV Samsung/LG/Sony chưa cài app!
+        // 3. Nếu là Kênh Truyền Hình HLS (.m3u8) / Phim 4K / Bóng Đá Trực Tiếp mà Tivi KHÔNG cài DuyTV:
+        //    (a) Ưu tiên Google Cast v2 (:8009 Default Media Receiver CC1AD845) cho mọi Android TV / Google TV / SHIELD / Sharp / Chromecast!
+        //    (b) Dự phòng Zero-App DLNA UPnP AVTransport cho Smart TV Samsung Tizen / LG webOS / Linux!
         if (!isYt) {
-            val targetDlnaUrl = dlnaCtrl ?: "http://$ip:8888/upnp/control/AVTransport"
-            if (ZeroAppTvCasterEngine.castToDlnaRenderer(targetDlnaUrl, effectiveUrl, title, isPhoto = false)) {
+            val isLive = isLiveStreamHint || cleanUrl.contains("live", ignoreCase = true) || cleanUrl.contains("vtvdigital", ignoreCase = true)
+            if (GoogleCastV2Client.castMediaViaDefaultReceiver(
+                    hostIp = ip,
+                    mediaUrl = effectiveUrl,
+                    title = title,
+                    isLiveStream = isLive
+                )
+            ) {
+                return@withContext true to "🎬 Đã phát không cần cài app (Google Cast :8009) lên $name!"
+            }
+            if (!dlnaCtrl.isNullOrBlank() &&
+                ZeroAppTvCasterEngine.castToDlnaRenderer(dlnaCtrl, effectiveUrl, title, isPhoto = false)
+            ) {
                 return@withContext true to "📡 Đã chiếu Zero-App DLNA (Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}) sang $name!"
             }
         }
@@ -1279,25 +1485,38 @@ object WirelessTvCastEngine {
 
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
-        val dlnaCtrl = getActiveTargetDlnaUrl(context)
+        val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
         tryWakeTargetTvIfNeeded(context, ip)
 
-        // 1. Nếu chiếu lên DuyTV (:8888)
+        // 1. Nếu Tivi có cài DuyTV (:8888)
         if (!isPhoto) {
             val payload = JSONObject().put("url", localUrl).put("title", title).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             try {
                 val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
-                if (actionClient.newCall(req).execute().use { it.isSuccessful }) {
+                if (duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }) {
                     return@withContext true to "🎥 Đã chiếu video từ điện thoại sang $name!"
                 }
             } catch (_: Exception) {}
         }
 
-        // 2. Zero-App DLNA UPnP AVTransport (hỗ trợ cả Ảnh JPEG/PNG & Video MP4 trên TV Samsung/LG/Sony/SHIELD/Sharp!)
-        val targetDlnaUrl = dlnaCtrl ?: "http://$ip:8888/upnp/control/AVTransport"
-        if (ZeroAppTvCasterEngine.castToDlnaRenderer(targetDlnaUrl, localUrl, title, isPhoto = isPhoto)) {
-            val icon = if (isPhoto) "🖼️" else "🎥"
+        // 2. Zero-App Google Cast v2 (:8009 CC1AD845 — chiếu thẳng cả Ảnh JPEG/PNG lẫn Video 4K từ máy lên mọi Android TV / SHIELD / Sharp 0 cần app!)
+        val icon = if (isPhoto) "🖼️" else "🎥"
+        if (GoogleCastV2Client.castMediaViaDefaultReceiver(
+                hostIp = ip,
+                mediaUrl = localUrl,
+                title = title,
+                explicitMimeType = entry.mimeType,
+                isLiveStream = false
+            )
+        ) {
+            return@withContext true to "$icon Đã chiếu không cần cài app (Google Cast) sang $name!"
+        }
+
+        // 3. Zero-App DLNA UPnP AVTransport cho Smart TV Samsung Tizen / LG webOS / Linux!
+        if (!dlnaCtrl.isNullOrBlank() &&
+            ZeroAppTvCasterEngine.castToDlnaRenderer(dlnaCtrl, localUrl, title, isPhoto = isPhoto)
+        ) {
             return@withContext true to "$icon Đã chiếu Zero-App DLNA từ máy sang $name!"
         }
 

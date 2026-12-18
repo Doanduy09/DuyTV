@@ -95,6 +95,8 @@ object ZeroAppTvCasterEngine {
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var webState = WebReceiverState()
 
+    fun currentZeroAppState(): WebReceiverState = webState
+
     // --- Pure Helpers (100% Unit Testable) ---
 
     fun isPrivateOrLoopbackHost(host: String?): Boolean {
@@ -205,30 +207,46 @@ object ZeroAppTvCasterEngine {
     }
 
     fun matchStreamFromCatalog(commandRaw: String, catalog: List<ZeroAppResolvedStream>): ZeroAppResolvedStream? {
-        val cmd = commandRaw.trim().lowercase(Locale.ROOT)
-        if (cmd.isEmpty()) return null
-        val key = when {
-            cmd.contains("vtv1") -> "vtv1"
-            cmd.contains("vtv2") -> "vtv2"
-            cmd.contains("vtv3") -> "vtv3"
-            cmd.contains("vtv4") -> "vtv4"
-            cmd.contains("vtv5") || cmd.contains("bóng đá") || cmd.contains("bong da") -> "vtv5"
-            cmd.contains("vtv7") -> "vtv7"
-            cmd.contains("vtv8") -> "vtv8"
-            cmd.contains("vtv9") -> "vtv9"
-            cmd.contains("htv7") || cmd.contains("htv9") || cmd.contains("htv") -> "htv"
-            cmd.contains("thvl1") || cmd.contains("vĩnh long") -> "thvl1"
-            cmd.contains("phim") || cmd.contains("sctv") -> "sctv"
-            cmd.contains("qpvn") -> "qpvn"
-            cmd.contains("hà nội") || cmd.contains("hanoi") -> "hà nội"
-            cmd.contains("cần thơ") -> "cần thơ"
-            else -> return null
+        val foldedCmd = DuyAiBrainEngine.foldVietnamese(DuyAiBrainEngine.normalizePoliteTvCommand(commandRaw))
+        if (foldedCmd.isEmpty()) return null
+
+        // 1. Khớp thông minh trên toàn bộ danh bạ kênh (hỗ trợ cả VTV1..9, HTV7/9, Vĩnh Long THVL1..4, Đồng Tháp THĐT, Cần Thơ, SCTV1..22, ANTV, QPVN...)
+        val strippedTarget = foldedCmd
+            .replace(Regex("""^(?:mo|bat|chuyen(?:\s+sang|\s+qua)?|xem|coi|chieu|phat)\s+"""), "")
+            .replace(Regex("""^(?:kenh|dai)\s+"""), "")
+            .trim()
+
+        val aliasTokens = when {
+            strippedTarget.contains("vinh long 2") || strippedTarget.contains("thvl2") -> listOf("thvl2", "vinh long 2")
+            strippedTarget.contains("vinh long 3") || strippedTarget.contains("thvl3") -> listOf("thvl3", "vinh long 3")
+            strippedTarget.contains("vinh long 4") || strippedTarget.contains("thvl4") -> listOf("thvl4", "vinh long 4")
+            strippedTarget.contains("vinh long") || strippedTarget.contains("thvl") -> listOf("thvl1", "vinh long 1", "vinh long")
+            strippedTarget.contains("dong thap") || strippedTarget.contains("thdt") -> listOf("dong thap", "thdt")
+            strippedTarget.contains("can tho") -> listOf("can tho", "thtpct")
+            strippedTarget.contains("ha noi") || strippedTarget.contains("hanoi") -> listOf("ha noi", "hanoitv")
+            strippedTarget.contains("an ninh") || strippedTarget.contains("antv") -> listOf("antv", "an ninh")
+            strippedTarget.contains("quoc phong") || strippedTarget.contains("qpvn") -> listOf("qpvn", "quoc phong")
+            strippedTarget.contains("bong da") || strippedTarget.contains("the thao") -> listOf("htv the thao", "vtv5", "the thao", "on football")
+            strippedTarget.contains("thoi su") -> listOf("vtv1")
+            else -> listOf(strippedTarget).filter { it.length >= 2 }
         }
-        return catalog.firstOrNull {
-            !it.title.contains("Dự Phòng", ignoreCase = true) && it.title.lowercase(Locale.ROOT).contains(key)
-        } ?: catalog.firstOrNull {
-            it.title.lowercase(Locale.ROOT).contains(key)
+
+        for (tok in aliasTokens) {
+            val exactOrWord = catalog.firstOrNull { entry ->
+                val t = DuyAiBrainEngine.foldVietnamese(entry.title)
+                !t.contains("du phong") && (t == tok || Regex("""(?<!\p{L}|\d)${Regex.escape(tok)}(?!\p{L}|\d)""").containsMatchIn(t))
+            }
+            if (exactOrWord != null) return exactOrWord
+
+            val containsHit = catalog.firstOrNull { entry ->
+                val t = DuyAiBrainEngine.foldVietnamese(entry.title)
+                !t.contains("du phong") && t.contains(tok)
+            } ?: catalog.firstOrNull { entry ->
+                DuyAiBrainEngine.foldVietnamese(entry.title).contains(tok)
+            }
+            if (containsHit != null) return containsHit
         }
+        return null
     }
 
     suspend fun resolveZeroAppStreamForCommand(commandRaw: String): ZeroAppResolvedStream? = withContext(Dispatchers.IO) {
@@ -248,6 +266,13 @@ object ZeroAppTvCasterEngine {
             } catch (_: Exception) {}
         }
         matchStreamFromCatalog(commandRaw, cachedM3uEntries)
+            ?: run {
+                val richCatalog = try {
+                    YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
+                        .map { ZeroAppResolvedStream(it.title, it.streamUrl) }
+                } catch (_: Exception) { emptyList() }
+                matchStreamFromCatalog(commandRaw, richCatalog)
+            }
             ?: matchStreamFromCatalog(commandRaw, builtInFallbackStreams)
     }
     // [/VERIFIED-GOLDEN]
@@ -293,6 +318,8 @@ object ZeroAppTvCasterEngine {
      * Viết lại playlist HLS (.m3u8) để các phân đoạn .ts/.m3u8 con đi xuyên qua Proxy :8899 của điện thoại
      * và tự giữ nguyên Referer / User-Agent cho TV Samsung/LG/Sony.
      */
+    private val REGEX_HLS_TAG_URI = Regex("""URI="([^"]+)"""")
+
     fun rewriteHlsPlaylistForProxy(
         playlistBody: String,
         playlistUpstreamUrl: String,
@@ -305,11 +332,23 @@ object ZeroAppTvCasterEngine {
         val uaParam = if (userAgent.isNotBlank()) "&ua=${URLEncoder.encode(userAgent, "UTF-8")}" else ""
         return playlistBody.lineSequence().joinToString("\n") { line ->
             val trimmed = line.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                line
-            } else {
-                val abs = try { baseUri.resolve(trimmed).toString() } catch (_: Exception) { trimmed }
-                "$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam"
+            when {
+                trimmed.isEmpty() -> line
+                trimmed.startsWith("#") -> {
+                    if (trimmed.contains("URI=\"")) {
+                        REGEX_HLS_TAG_URI.replace(line) { m ->
+                            val rawTagUri = m.groupValues[1]
+                            val abs = try { baseUri.resolve(rawTagUri).toString() } catch (_: Exception) { rawTagUri }
+                            "URI=\"$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam\""
+                        }
+                    } else {
+                        line
+                    }
+                }
+                else -> {
+                    val abs = try { baseUri.resolve(trimmed).toString() } catch (_: Exception) { trimmed }
+                    "$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam"
+                }
             }
         }
     }
@@ -635,6 +674,15 @@ object ZeroAppTvCasterEngine {
                 if (idx > 0) reqHeaders[lines[i].substring(0, idx).trim().lowercase(Locale.ROOT)] = lines[i].substring(idx + 1).trim()
             }
 
+            if (method == "OPTIONS") {
+                val corsPreflight = "HTTP/1.1 204 No Content\r\n" +
+                    CORS_AND_PNA_HEADERS +
+                    "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                out.write(corsPreflight.toByteArray(Charsets.US_ASCII))
+                out.flush()
+                return
+            }
+
             when {
                 method == "GET" && rawPath == "/status" -> {
                     val json = JSONObject()
@@ -743,7 +791,7 @@ object ZeroAppTvCasterEngine {
                 hdr.append("Accept-Ranges: bytes\r\n")
                 hdr.append("transferMode.dlna.org: Streaming\r\n")
                 hdr.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n")
-                hdr.append("Access-Control-Allow-Origin: *\r\n")
+                hdr.append(CORS_AND_PNA_HEADERS)
                 hdr.append("Connection: close\r\n\r\n")
                 out.write(hdr.toString().toByteArray(Charsets.US_ASCII))
                 if (!headOnly) {
@@ -789,6 +837,7 @@ object ZeroAppTvCasterEngine {
                     "Accept-Ranges: bytes\r\n" +
                     "transferMode.dlna.org: Streaming\r\n" +
                     "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
+                    CORS_AND_PNA_HEADERS +
                     "Connection: close\r\n\r\n"
                 out.write(hdr.toByteArray(Charsets.US_ASCII))
                 if (!headOnly) {
@@ -819,6 +868,7 @@ object ZeroAppTvCasterEngine {
                 .append("Accept-Ranges: bytes\r\n")
                 .append("transferMode.dlna.org: Streaming\r\n")
                 .append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n")
+                .append(CORS_AND_PNA_HEADERS)
                 .append("Connection: close\r\n\r\n")
                 .toString()
             out.write(hdr.toByteArray(Charsets.US_ASCII))
@@ -853,13 +903,21 @@ object ZeroAppTvCasterEngine {
         return null
     }
 
+    private const val CORS_AND_PNA_HEADERS =
+        "Access-Control-Allow-Origin: *\r\n" +
+        "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+        "Access-Control-Allow-Headers: Range, Content-Type, Origin, Accept\r\n" +
+        "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n" +
+        "Access-Control-Allow-Private-Network: true\r\n"
+
     private fun writeSimpleHttp(out: OutputStream, code: Int, contentType: String, body: ByteArray) {
         val dlnaHeaders = if (contentType.contains("mpegurl", ignoreCase = true)) {
             "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n"
         } else ""
         val hdr = "HTTP/1.1 $code OK\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\n" +
             dlnaHeaders +
-            "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+            CORS_AND_PNA_HEADERS +
+            "Connection: close\r\n\r\n"
         out.write(hdr.toByteArray(Charsets.US_ASCII))
         out.write(body)
         out.flush()
