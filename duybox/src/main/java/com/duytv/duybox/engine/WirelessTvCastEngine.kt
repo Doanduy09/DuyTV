@@ -111,21 +111,33 @@ object WirelessTvCastEngine {
         return friendlyTvName(ip, raw)
     }
 
+    internal fun isAudioOnlyCastDevice(rawName: String): Boolean {
+        val lower = rawName.trim().lowercase()
+        return lower.contains("soundbar") || lower.contains("bose") ||
+            lower.contains("nest audio") || lower.contains("home mini") || lower.contains("nest mini")
+    }
+
     /**
      * Đổi mã kỹ thuật khó hiểu (vd: AQUOS-4KTVX17) sang tên tiếng Việt thân thiện dễ nhận biết ngay lập tức.
+     * Tuyệt đối KHÔNG gán nhầm IP cũ cho Loa Soundbar (vd: Bose Smart Ultra Soundbar nhận IP DHCP .170).
      */
     fun friendlyTvName(ip: String, rawName: String): String {
         val cleanIp = ip.trim()
         val cleanRaw = rawName.trim()
         if (cleanIp == LOCAL_HOST_IP) return "Máy này"
-        if (cleanRaw.contains("AQUOS", ignoreCase = true) ||
-            cleanRaw.contains("SHARP", ignoreCase = true) ||
-            cleanIp == "192.168.1.170"
-        ) {
+        if (isAudioOnlyCastDevice(cleanRaw)) return cleanRaw
+        if (cleanRaw.contains("AQUOS", ignoreCase = true) || cleanRaw.contains("SHARP", ignoreCase = true)) {
             return "Tivi SHARP"
         }
-        if (cleanRaw.contains("SHIELD", ignoreCase = true) || cleanIp == "192.168.1.218") {
+        if (cleanRaw.contains("SHIELD", ignoreCase = true)) {
             return "SHIELD TV"
+        }
+        val isGenericName = cleanRaw.isEmpty() ||
+            cleanRaw.startsWith("DuyTV (", ignoreCase = true) ||
+            cleanRaw.startsWith("Tivi (", ignoreCase = true)
+        if (isGenericName) {
+            if (cleanIp == "192.168.1.218") return "SHIELD TV"
+            if (cleanIp == "192.168.1.169" || cleanIp == "192.168.1.170") return "Tivi SHARP"
         }
         return cleanRaw.ifBlank { "Tivi ($cleanIp)" }
     }
@@ -145,20 +157,28 @@ object WirelessTvCastEngine {
     suspend fun pollKnownTvsQuickStatus(context: Context): List<LinkedTvQuickStatus> = withContext(Dispatchers.IO) {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)?.trim().orEmpty()
         val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context).trim()
-        val ips = linkedSetOf("192.168.1.218")
-        if (configuredSharp.isNotEmpty()) ips.add(configuredSharp) else ips.add("192.168.1.170")
+        val ips = linkedSetOf("192.168.1.218", "192.168.1.169")
+        if (configuredSharp.isNotEmpty()) ips.add(configuredSharp)
         ips.addAll(getRememberedIps(context).filter { it != LOCAL_HOST_IP && it != phoneIp })
         val activeIp = getActiveTargetIp(context)
+        val savedRawName = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TARGET_NAME, "").orEmpty()
         if (activeIp != LOCAL_HOST_IP && activeIp != phoneIp) ips.add(activeIp)
         ips.remove(phoneIp)
 
         val rawStatuses = coroutineScope {
-            ips.map { ip ->
+            ips.mapNotNull { ip ->
                 async {
                     val probed = probeSingleHost(ip)
+                    if (probed != null && isAudioOnlyCastDevice(probed.name)) {
+                        return@async null
+                    }
                     val friendly = friendlyTvName(ip, probed?.name.orEmpty())
                     if (probed != null && friendly == "Tivi SHARP") {
                         CecAndTvControlBridge.setSharpTvIp(context, ip)
+                        if (savedRawName.contains("SHARP", ignoreCase = true) && activeIp != ip) {
+                            setActiveTarget(context, ip, "Tivi SHARP", lockCurrentSession = isSessionLocked())
+                        }
                     }
                     LinkedTvQuickStatus(
                         ip = ip,
@@ -169,13 +189,13 @@ object WirelessTvCastEngine {
                         nowPlayingTitle = probed?.nowPlayingTitle.orEmpty()
                     )
                 }
-            }.awaitAll()
+            }.awaitAll().filterNotNull()
         }
 
-        // Gộp trùng tên thân thiện (vd: Tivi SHARP đổi IP DHCP từ .170 sang .169 -> giữ bản đang online!)
+        // Gộp trùng tên thân thiện (ưu tiên Tivi có DuyTV :8888 online -> đang thức -> đang chọn)
         rawStatuses
             .sortedWith(
-                compareByDescending<LinkedTvQuickStatus> { it.ip == activeIp && it.reachable }
+                compareByDescending<LinkedTvQuickStatus> { it.duyTvOnline }
                     .thenByDescending { it.reachable }
                     .thenByDescending { it.ip == activeIp }
             )
@@ -459,7 +479,7 @@ object WirelessTvCastEngine {
     fun getRememberedIps(context: Context): Set<String> {
         val saved = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_REMEMBERED_IPS, emptySet()).orEmpty()
-        return saved + setOf("192.168.1.218", "192.168.1.170")
+        return saved + setOf("192.168.1.218", "192.168.1.169")
     }
 
     fun rememberDiscoveredIps(context: Context, ips: Collection<String>) {
@@ -568,6 +588,7 @@ object WirelessTvCastEngine {
 
     private fun probeSingleHost(ip: String): WirelessTvDevice? {
         var duyOnline = false
+        var duyDeviceName = ""
         var title = ""
         var playing = false
         val servers = mutableListOf<String>()
@@ -581,6 +602,7 @@ object WirelessTvCastEngine {
                     val j = JSONObject(res.body?.string().orEmpty())
                     if (j.optString("status") == "ok") {
                         duyOnline = true
+                        duyDeviceName = j.optString("device_name", "").trim()
                         title = j.optString("title", "")
                         playing = j.optBoolean("playing", false)
                         val arr = j.optJSONArray("available_servers")
@@ -608,11 +630,12 @@ object WirelessTvCastEngine {
         }
 
         if (!duyOnline && !castReady) return null
-        val displayName = when {
-            ip == LOCAL_HOST_IP -> "Máy này"
-            !castName.isNullOrBlank() -> friendlyTvName(ip, castName!!)
-            else -> friendlyTvName(ip, "DuyTV ($ip)")
+        val rawIdentifiedName = when {
+            !castName.isNullOrBlank() -> castName!!
+            duyDeviceName.isNotBlank() -> duyDeviceName
+            else -> "DuyTV ($ip)"
         }
+        val displayName = if (ip == LOCAL_HOST_IP) "Máy này" else friendlyTvName(ip, rawIdentifiedName)
         return WirelessTvDevice(
             ip = ip,
             name = displayName,
