@@ -420,6 +420,7 @@ object WirelessTvCastEngine {
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         disconnectSession()
+        VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(context)
         com.duytv.duybox.DuyBoxCastSessionService.stop(context)
         ZeroAppTvCasterEngine.updateWebReceiverMedia("", isPhoto = false, title = "Đã ngắt đường truyền")
 
@@ -900,6 +901,13 @@ object WirelessTvCastEngine {
                 InstalledTvAppsCatalog.launchInstalledApp(context, targetPkgOrName)
             }
             return@withContext ok to if (ok) "📱 Đang mở $appLabel trên máy này..." else "⚠️ Không mở được $appLabel trên máy này"
+        }
+
+        // 0. Nếu người dùng yêu cầu mở YouTube / Màn hình chính YouTube TV: ưu tiên đưa thẳng vào Trang Chủ Đề Xuất (0 dính "Who's watching?", 0 kẹt trang tìm kiếm cũ!)
+        if (norm == "youtube" || norm == "youtube_home") {
+            if (AdbLanPowerClient.launchYouTubeMainHomeIfAuthorized(context, ip, forceFreshHome = true)) {
+                return@withContext true to "📺 Đã mở thẳng Màn hình chính YouTube TV trên $tvName!"
+            }
         }
 
         // 1. Gọi endpoint chuyên biệt /api/open_app của DuyTV v2.16.4+ trên Tivi trước (đánh thức màn hình qua Android PowerManager, tránh lệnh POWR1 của Sharp tự nhảy sang trình TV ăng-ten!)

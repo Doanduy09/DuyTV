@@ -105,9 +105,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
         ZeroAppTvCasterEngine.ensureServerRunning(this)
         VoiceAntiNoiseBridge.warmUpTts(this)
+        if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(this)) {
+            // Bật app lên là tự kích hoạt chạy cùng app & trực 24/24 chờ gọi "Lâm ơi" kể cả khi tắt màn hình!
+            VoiceAntiNoiseBridge.setStandby24x7Armed(this, true)
+        }
+        if (WirelessTvCastEngine.isAutoConnectTvEnabled(this) &&
+            WirelessTvCastEngine.getActiveTargetIp(this) != WirelessTvCastEngine.LOCAL_HOST_IP
+        ) {
+            WirelessTvCastEngine.lockSession()
+        }
+        DuyBoxCastSessionService.syncWithActiveSession(this)
         VoiceAntiNoiseBridge.onRequestExitApp = {
             runOnUiThread { closeDuyBoxAppCleanly() }
         }
@@ -152,6 +167,9 @@ class MainActivity : ComponentActivity() {
     private fun closeDuyBoxAppCleanly() {
         try {
             VoiceAntiNoiseBridge.onRequestExitApp = null
+            VoiceAntiNoiseBridge.setStandby24x7Armed(this, false)
+            VoiceAntiNoiseBridge.stopGlobalContinuousVoiceLoop()
+            DuyBoxCastSessionService.stop(this)
             finishAndRemoveTask()
         } catch (_: Exception) {
             finish()
@@ -319,10 +337,32 @@ internal fun DuyBoxUltraHome(
 
     var lastAutoLaunchedDisplayId by remember { mutableIntStateOf(-1) }
     var cancelVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var continuousStopRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var isManualVoiceActive by remember { mutableStateOf(false) }
     val voiceOverlayState by VoiceAntiNoiseBridge.liveOverlayState.collectAsState()
+    val globalVoiceBanner by VoiceAntiNoiseBridge.globalVoiceStatusFlow.collectAsState()
+    val globalVoiceExecutedTick by VoiceAntiNoiseBridge.globalVoiceExecutedTick.collectAsState()
     val geminiSuggestions by PhoneGeminiBridgeEngine.pendingGeminiSuggestions.collectAsState()
+
+    LaunchedEffect(globalVoiceBanner) {
+        if (globalVoiceBanner.isNotBlank() && !isManualVoiceActive) {
+            statusBanner = globalVoiceBanner
+        }
+    }
+    LaunchedEffect(globalVoiceExecutedTick) {
+        if (globalVoiceExecutedTick > 0L) {
+            wakeName = DuyAiBrainEngine.getWakeName(context)
+        }
+    }
+    // Khi truyền qua Tivi Wi-Fi: KHÔNG ép điện thoại sáng màn hình 24/24 (cho phép tắt màn hình nghỉ OLED mà giọng nói vẫn sống ngầm!)
+    LaunchedEffect(activeTargetIp, externalTv) {
+        val act = context as? android.app.Activity ?: return@LaunchedEffect
+        val needScreenAlwaysOn = isExternalTvWindow || externalTv != null || activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
+        if (needScreenAlwaysOn) {
+            act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
     var hasAudioPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -399,11 +439,23 @@ internal fun DuyBoxUltraHome(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                Lifecycle.Event.ON_START -> {
+                    VoiceAntiNoiseBridge.setUiForegroundState(context, true)
+                }
                 Lifecycle.Event.ON_RESUME -> {
                     VoiceAntiNoiseBridge.clearExternalAiMicHold()
                     isActivityResumed = true
+                    if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) {
+                        VoiceAntiNoiseBridge.setStandby24x7Armed(context, true)
+                    }
+                    VoiceAntiNoiseBridge.setUiForegroundState(context, true)
+                    DuyBoxCastSessionService.syncWithActiveSession(context)
                 }
                 Lifecycle.Event.ON_PAUSE -> isActivityResumed = false
+                Lifecycle.Event.ON_STOP -> {
+                    // Khi tắt màn hình điện thoại: UI lùi về nền nhưng nếu đang nối Tivi Wi-Fi thì vòng nghe giọng nói VẪN SỐNG 100% trong DuyBoxCastSessionService!
+                    VoiceAntiNoiseBridge.setUiForegroundState(context, false)
+                }
                 else -> {}
             }
         }
@@ -415,10 +467,9 @@ internal fun DuyBoxUltraHome(
         if (!hasAudioPerm) {
             audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
-            val hadLoop = continuousStopRef != null
+            val hadLoop = VoiceAntiNoiseBridge.isGlobalContinuousVoiceRunning()
             isManualVoiceActive = true
-            continuousStopRef?.invoke()
-            continuousStopRef = null
+            VoiceAntiNoiseBridge.setManualVoiceCaptureActive(context, true)
             cancelVoice?.invoke()
             scope.launch {
                 if (hadLoop) delay(180L)
@@ -440,15 +491,20 @@ internal fun DuyBoxUltraHome(
                             if (outcome.spokenReply.isNotBlank()) {
                                 VoiceAntiNoiseBridge.speakVietnamese(context, outcome.spokenReply) {
                                     isManualVoiceActive = false
+                                    VoiceAntiNoiseBridge.setManualVoiceCaptureActive(context, false)
                                     if (outcome.requestExitApp) onExitApp()
                                 }
                             } else {
                                 isManualVoiceActive = false
+                                VoiceAntiNoiseBridge.setManualVoiceCaptureActive(context, false)
                                 if (outcome.requestExitApp) onExitApp()
                             }
                         }
                     },
-                    onErrorCode = { isManualVoiceActive = false }
+                    onErrorCode = {
+                        isManualVoiceActive = false
+                        VoiceAntiNoiseBridge.setManualVoiceCaptureActive(context, false)
+                    }
                 )
             }
         }
@@ -460,27 +516,11 @@ internal fun DuyBoxUltraHome(
         continuousEnabled = continuousWifiVoice
     )
 
-    // Tự động bật vòng nghe giọng nói rảnh tay "<Tên> ơi + lệnh" khi mở app ở Foreground
-    DisposableEffect(activeTargetIp, canAutoListenNow, externalTv, isActivityResumed, isManualVoiceActive, hasAudioPerm, wakeName) {
-        val stopLoop = if (canAutoListenNow && isActivityResumed && !isManualVoiceActive && hasAudioPerm) {
-            VoiceAntiNoiseBridge.startWifiSofaContinuousLoop(
-                context = context,
-                scope = scope,
-                hasExternalHdmiTv = externalTv != null,
-                onStatus = { s -> statusBanner = s },
-                onCommandExecuted = { msg ->
-                    statusBanner = msg
-                    wakeName = DuyAiBrainEngine.getWakeName(context)
-                }
-            )
-        } else {
-            null
-        }
-        continuousStopRef = stopLoop
-        onDispose {
-            stopLoop?.invoke()
-            if (continuousStopRef == stopLoop) continuousStopRef = null
-        }
+    // Đồng bộ vòng nghe giọng nói toàn cục 24/7 (KHÔNG phụ thuộc isActivityResumed để tắt màn hình điện thoại vẫn nghe lệnh 100%!)
+    LaunchedEffect(activeTargetIp, canAutoListenNow, externalTv, isManualVoiceActive, hasAudioPerm, continuousWifiVoice, sessionLocked, wakeName) {
+        VoiceAntiNoiseBridge.setManualVoiceCaptureActive(context, isManualVoiceActive)
+        DuyBoxCastSessionService.syncWithActiveSession(context)
+        VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(context)
     }
 
     // Cắm nóng HDMI / DeX tự phóng TvBoxDisplayActivity 16:9 lên TV ngoài
@@ -660,8 +700,7 @@ internal fun DuyBoxUltraHome(
         if (!powerExitBusy) {
             powerExitBusy = true
             if (exitApp) {
-                continuousStopRef?.invoke()
-                continuousStopRef = null
+                VoiceAntiNoiseBridge.stopGlobalContinuousVoiceLoop()
                 cancelVoice?.invoke()
             }
             scope.launch {
@@ -1435,7 +1474,10 @@ internal fun DuyBoxUltraHome(
                 onToggleContinuousVoice = { enabled ->
                     continuousWifiVoice = enabled
                     VoiceAntiNoiseBridge.setContinuousWifiVoiceEnabled(context, enabled)
-                    val msg = if (enabled) "🤫 Đã BẬT chế độ êm lặng chờ \"$wakeName ơi\" (0 tiếng típ)!" else "⏸️ Đã TẮT chờ đánh thức ngầm"
+                    VoiceAntiNoiseBridge.setStandby24x7Armed(context, enabled)
+                    DuyBoxCastSessionService.syncWithActiveSession(context)
+                    VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(context)
+                    val msg = if (enabled) "🤫 Đã BẬT trực 24/24 chờ gọi \"$wakeName ơi\" (kể cả khi tắt màn hình)!" else "⏸️ Đã TẮT trực 24/24 chờ đánh thức ngầm"
                     statusBanner = msg
                     settingsFeedbackBanner = msg
                 },
@@ -1502,7 +1544,10 @@ internal fun DuyBoxUltraHome(
                 onToggleContinuousVoice = { enabled ->
                     continuousWifiVoice = enabled
                     VoiceAntiNoiseBridge.setContinuousWifiVoiceEnabled(context, enabled)
-                    statusBanner = if (enabled) "🟢 Đã bật Tự Nghe \"$wakeName ơi\"" else "⏸️ Đã tắt Tự Nghe liên tục"
+                    VoiceAntiNoiseBridge.setStandby24x7Armed(context, enabled)
+                    DuyBoxCastSessionService.syncWithActiveSession(context)
+                    VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(context)
+                    statusBanner = if (enabled) "🟢 Đã bật Trực 24/24 \"$wakeName ơi\" (kể cả khi tắt màn hình)" else "⏸️ Đã tắt Trực 24/24 liên tục"
                 },
                 onTriggerVoiceNow = startVoiceCommand,
                 onSelectTarget = { ip, name, dlnaUrl ->

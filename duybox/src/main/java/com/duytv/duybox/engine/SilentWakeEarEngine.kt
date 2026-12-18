@@ -46,10 +46,11 @@ object SilentWakeEarEngine {
     internal const val SAMPLE_RATE = 16000
     internal const val FRAME_SAMPLES = 320 // 20ms @ 16kHz
     private const val PRE_ROLL_FRAMES = 50
-    private const val SPEECH_TRIGGER_FRAMES = 2 // 40ms bắt ngay âm đầu giọng nói!
+    private const val SPEECH_TRIGGER_FRAMES = 1 // 20ms bắt tức thì âm đầu ("Mở...") kết hợp SpeechRecognizer giữ ấm 0ms bind!
 
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val sessionSeq = AtomicLong(0L)
+    private val loopGenerationSeq = AtomicLong(0L)
 
     internal fun acquireSilentEarconGate(context: Context) = SilentEarconGate.acquire(context)
     internal fun releaseSilentEarconGate(context: Context) = SilentEarconGate.release(context)
@@ -59,12 +60,15 @@ object SilentWakeEarEngine {
         private var savedNotifVol = -1
         private var savedSysVol = -1
         private var pendingRestoreRunnable: Runnable? = null
+        private var safetyWatchdogRunnable: Runnable? = null
 
         @Synchronized
         fun acquire(context: Context) {
             pendingRestoreRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingRestoreRunnable = null
-            val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            safetyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            val appCtx = context.applicationContext
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             if (activeCount == 0) {
                 try {
                     savedNotifVol = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
@@ -84,25 +88,42 @@ object SilentWakeEarEngine {
                 }
             }
             activeCount++
+            // Bảo hiểm cứng 8s: dù Binder OEM gặp sự cố bất thường cũng tự khôi phục âm lượng thông báo 100%
+            val safetyTask = Runnable {
+                synchronized(this) {
+                    if (activeCount > 0) {
+                        activeCount = 0
+                        restoreVolumesLocked(appCtx)
+                    }
+                }
+            }
+            safetyWatchdogRunnable = safetyTask
+            mainHandler.postDelayed(safetyTask, 8000L)
+        }
+
+        private fun restoreVolumesLocked(appCtx: Context) {
+            val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (savedNotifVol > 0) {
+                try { am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVol, 0) } catch (_: Exception) {}
+            }
+            if (savedSysVol > 0) {
+                try { am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSysVol, 0) } catch (_: Exception) {}
+            }
+            savedNotifVol = -1
+            savedSysVol = -1
         }
 
         @Synchronized
         fun release(context: Context) {
             if (activeCount > 0) activeCount--
             if (activeCount > 0) return
+            safetyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            safetyWatchdogRunnable = null
             val appCtx = context.applicationContext
             val restoreTask = Runnable {
                 synchronized(this) {
                     if (activeCount > 0) return@synchronized
-                    val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@synchronized
-                    if (savedNotifVol > 0) {
-                        try { am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVol, 0) } catch (_: Exception) {}
-                    }
-                    if (savedSysVol > 0) {
-                        try { am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSysVol, 0) } catch (_: Exception) {}
-                    }
-                    savedNotifVol = -1
-                    savedSysVol = -1
+                    restoreVolumesLocked(appCtx)
                 }
             }
             pendingRestoreRunnable = restoreTask
@@ -217,13 +238,35 @@ object SilentWakeEarEngine {
 
         VoiceAntiNoiseBridge.warmUpTts(appCtx)
 
+        val myLoopGen = loopGenerationSeq.incrementAndGet()
         val stopped = AtomicBoolean(false)
         val recognizerOrTtsBusy = AtomicBoolean(false)
         val followUpWindowUntilMs = AtomicLong(0L)
+        val vadCooldownUntilMs = AtomicLong(0L)
+        var warmRecognizer: SpeechRecognizer? = null
         var activeRecognizerCancel: (() -> Unit)? = null
+
+        fun ensureWarmRecognizerOnMain(): SpeechRecognizer? {
+            if (stopped.get() || myLoopGen != loopGenerationSeq.get()) return null
+            warmRecognizer?.let { return it }
+            return try {
+                SpeechRecognizer.createSpeechRecognizer(appCtx).also { warmRecognizer = it }
+            } catch (e: Exception) {
+                Log.w(TAG, "Warm SpeechRecognizer init failed: ${e.message}")
+                null
+            }
+        }
+
+        // Khởi động ấm (pre-bind) GoogleTTSRecognitionService ngay từ đầu để triệt tiêu 350ms độ trễ IPC gây nuốt chữ "Mở"!
+        mainHandler.post { ensureWarmRecognizerOnMain() }
+
         VoiceAntiNoiseBridge.onReleaseMicForExternalAi = {
             followUpWindowUntilMs.set(0L)
-            mainHandler.post { activeRecognizerCancel?.invoke() }
+            mainHandler.post {
+                activeRecognizerCancel?.invoke()
+                try { warmRecognizer?.cancel(); warmRecognizer?.destroy() } catch (_: Exception) {}
+                warmRecognizer = null
+            }
         }
 
         fun publishIdleStandbyBanner() {
@@ -243,12 +286,12 @@ object SilentWakeEarEngine {
         }
 
         fun launchLiveSilentRecognition(allowAudioErrorRetry: Boolean = true) {
-            if (stopped.get()) {
+            if (stopped.get() || myLoopGen != loopGenerationSeq.get()) {
                 recognizerOrTtsBusy.set(false)
                 return
             }
             mainHandler.post {
-                if (stopped.get()) {
+                if (stopped.get() || myLoopGen != loopGenerationSeq.get()) {
                     recognizerOrTtsBusy.set(false)
                     return@post
                 }
@@ -264,21 +307,33 @@ object SilentWakeEarEngine {
                 }
 
                 SilentEarconGate.acquire(appCtx)
-                val recognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
+                val recognizer = ensureWarmRecognizerOnMain()
+                if (recognizer == null) {
+                    SilentEarconGate.release(appCtx)
+                    recognizerOrTtsBusy.set(false)
+                    return@post
+                }
                 var cleaned = false
-                val cleanup = {
+                val cleanup: (Boolean) -> Unit = { destroyInstance ->
                     if (!cleaned) {
                         cleaned = true
                         earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
                         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-                        try { recognizer.destroy() } catch (_: Exception) {}
+                        vadCooldownUntilMs.set(System.currentTimeMillis() + 260L)
+                        if (destroyInstance) {
+                            try { recognizer.destroy() } catch (_: Exception) {}
+                            if (warmRecognizer === recognizer) warmRecognizer = null
+                            if (!stopped.get() && myLoopGen == loopGenerationSeq.get()) {
+                                mainHandler.postDelayed({ ensureWarmRecognizerOnMain() }, 180L)
+                            }
+                        }
                         SilentEarconGate.release(appCtx)
                     }
                 }
 
                 fun finishAndProcessTranscript(spokenRaw: String) {
                     val spoken = spokenRaw.trim()
-                    if (spoken.isEmpty() || stopped.get()) {
+                    if (spoken.isEmpty() || stopped.get() || myLoopGen != loopGenerationSeq.get()) {
                         if (System.currentTimeMillis() >= followUpWindowUntilMs.get()) {
                             VoiceAntiNoiseBridge.dismissLiveOverlay()
                         }
@@ -288,14 +343,54 @@ object SilentWakeEarEngine {
                     }
                     val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
                     val inFollowUp = sessionInFollowUp || System.currentTimeMillis() < followUpWindowUntilMs.get()
+                    val isScreenInteractive = try {
+                        (appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+                    } catch (_: Exception) { true }
+
+                    // Nếu màn hình đang bật và Anh Duy nói ngắt nhịp câu dẫn lịch sự ("Em hãy..." -> tạm nghỉ lấy hơi -> "...mở YouTube cho anh"),
+                    // giữ mở cửa sổ nghe nối tiếp 6.5 giây êm lặng (0 phát TTS cắt ngang lời anh!)
+                    if ((isScreenInteractive || inFollowUp) && DuyAiBrainEngine.isBarePoliteLeadIn(spoken, wakeName)) {
+                        Log.i(TAG, "SilentEar polite lead-in continuation ('$spoken') -> extending listen 6.5s")
+                        followUpWindowUntilMs.set(System.currentTimeMillis() + 6500L)
+                        VoiceAntiNoiseBridge.publishOverlayListening(appCtx, "$spoken ...", isFollowUp = true)
+                        onStatus("🟢 Đang nghe tiếp lệnh của anh: \"$spoken ...\"")
+                        mainHandler.postDelayed({
+                            if (!stopped.get() && myLoopGen == loopGenerationSeq.get()) {
+                                launchLiveSilentRecognition(allowAudioErrorRetry = true)
+                            } else {
+                                recognizerOrTtsBusy.set(false)
+                            }
+                        }, 60L)
+                        return
+                    }
+
+                    // Chặn mảnh từ cụt ('đài') hoặc tiếng dội đếm ngược ('còn 33') lọt vào cửa sổ follow-up -> 0 bao giờ bắn rác sang Tivi!
+                    if (DuyAiBrainEngine.isDanglingOrEchoFragment(spoken, wakeName)) {
+                        Log.i(TAG, "SilentEar ignored dangling/echo fragment='$spoken' inFollowUp=$inFollowUp")
+                        recognizerOrTtsBusy.set(false)
+                        publishIdleStandbyBanner()
+                        return
+                    }
+
                     val hasWake = DuyAiBrainEngine.containsWakeWord(spoken, wakeName)
                     val isDirectTv = DuyAiBrainEngine.isDirectTvVoiceIntent(spoken, wakeName)
-                    Log.i(TAG, "SilentEar live decoded='$spoken' inFollowUp=$inFollowUp hasWake=$hasWake isDirectTv=$isDirectTv")
+                    val accepted = DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                        raw = spoken,
+                        customWakeName = wakeName,
+                        isScreenInteractive = isScreenInteractive,
+                        inFollowUp = inFollowUp
+                    )
+                    Log.i(TAG, "SilentEar live decoded='$spoken' screenOn=$isScreenInteractive inFollowUp=$inFollowUp hasWake=$hasWake isDirectTv=$isDirectTv accepted=$accepted")
 
-                    if (!inFollowUp && !hasWake && !isDirectTv) {
-                        // Tiếng nói chuyện nền không phải lệnh TV -> bỏ qua hoàn toàn êm lặng!
+                    if (!accepted) {
+                        // Khi tắt màn hình (24/24) mà không gọi đúng tên "Lâm ơi", hoặc tiếng nói chuyện nền -> bỏ qua êm lặng 100%!
                         recognizerOrTtsBusy.set(false)
                         return
+                    }
+
+                    if (!isScreenInteractive && hasWake) {
+                        // Đánh thức ngay màn hình điện thoại trong 10s khi gọi đúng tên "Lâm ơi" lúc máy đang tắt màn hình!
+                        VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(appCtx)
                     }
 
                     VoiceAntiNoiseBridge.triggerVoiceHapticTick(appCtx)
@@ -313,7 +408,7 @@ object SilentWakeEarEngine {
                             followUpWindowUntilMs.set(0L)
                         }
 
-                        if (!stopped.get()) {
+                        if (!stopped.get() && myLoopGen == loopGenerationSeq.get()) {
                             onWakeCommandExecuted(outcome.uiBanner)
                             VoiceAntiNoiseBridge.publishOverlayResult(
                                 heardText = spoken,
@@ -322,21 +417,22 @@ object SilentWakeEarEngine {
                             )
                             if (outcome.spokenReply.isNotBlank()) {
                                 VoiceAntiNoiseBridge.speakVietnamese(appCtx, outcome.spokenReply) {
+                                    vadCooldownUntilMs.set(System.currentTimeMillis() + 280L)
                                     if (outcome.requestExitApp) {
                                         VoiceAntiNoiseBridge.onRequestExitApp?.invoke()
                                         return@speakVietnamese
                                     }
-                                    if (outcome.openFollowUpWindow && !stopped.get()) {
-                                        // Neo đúng 15 giây tính từ thời điểm TTS đọc XONG câu chào + nghỉ 160ms Half-Duplex chống vọng âm!
+                                    if (outcome.openFollowUpWindow && !stopped.get() && myLoopGen == loopGenerationSeq.get()) {
+                                        // Neo đúng 15 giây tính từ thời điểm TTS đọc XONG (đã kèm 240ms chống vọng âm loa!)
                                         followUpWindowUntilMs.set(System.currentTimeMillis() + 15_000L)
                                         publishIdleStandbyBanner()
                                         mainHandler.postDelayed({
-                                            if (!stopped.get()) {
+                                            if (!stopped.get() && myLoopGen == loopGenerationSeq.get()) {
                                                 launchLiveSilentRecognition(allowAudioErrorRetry = true)
                                             } else {
                                                 recognizerOrTtsBusy.set(false)
                                             }
-                                        }, 160L)
+                                        }, 120L)
                                     } else {
                                         recognizerOrTtsBusy.set(false)
                                         publishIdleStandbyBanner()
@@ -356,7 +452,7 @@ object SilentWakeEarEngine {
                     if (mySessionId == sessionSeq.get() && isCommitted.compareAndSet(false, true)) {
                         val snap = latestPartial
                         try { recognizer.cancel() } catch (_: Exception) {}
-                        cleanup()
+                        cleanup(false)
                         finishAndProcessTranscript(snap)
                     }
                 }
@@ -365,7 +461,7 @@ object SilentWakeEarEngine {
                 activeRecognizerCancel = {
                     if (isCommitted.compareAndSet(false, true)) {
                         try { recognizer.cancel() } catch (_: Exception) {}
-                        cleanup()
+                        cleanup(false)
                         recognizerOrTtsBusy.set(false)
                     }
                 }
@@ -397,17 +493,30 @@ object SilentWakeEarEngine {
                             followUpWindowUntilMs.set(System.currentTimeMillis() + 10_000L)
                         }
                         val inFollowUp = sessionInFollowUp
-                        if (inFollowUp || DuyAiBrainEngine.isDirectTvVoiceIntent(part, wakeName)) {
+                        val isScreenInteractive = try {
+                            (appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+                        } catch (_: Exception) { true }
+                        val canPreviewOrCommit = if (isScreenInteractive || inFollowUp) {
+                            inFollowUp || DuyAiBrainEngine.isDirectTvVoiceIntent(part, wakeName) || DuyAiBrainEngine.isBarePoliteLeadIn(part, wakeName)
+                        } else {
+                            // Khi màn hình tắt: chỉ bắt sớm khi nghe đúng tên đánh thức "Lâm ơi"!
+                            DuyAiBrainEngine.containsWakeWord(part, wakeName)
+                        }
+                        if (canPreviewOrCommit) {
                             onStatus("👂 Nghe thấy: \"$part\"")
                             VoiceAntiNoiseBridge.publishOverlayListening(appCtx, part, isFollowUp = inFollowUp)
                         }
-                        val commitDelay = computePartialEarlyCommitDelayMs(part, wakeName, inFollowUp)
+                        val commitDelay = if (!isScreenInteractive && !inFollowUp && !DuyAiBrainEngine.containsWakeWord(part, wakeName)) {
+                            -1L
+                        } else {
+                            computePartialEarlyCommitDelayMs(part, wakeName, inFollowUp)
+                        }
                         if (commitDelay > 0L) {
                             val task = Runnable {
                                 if (mySessionId == sessionSeq.get() && isCommitted.compareAndSet(false, true)) {
                                     Log.i(TAG, "SilentEar fast partial commit (${commitDelay}ms): '$part'")
                                     try { recognizer.cancel() } catch (_: Exception) {}
-                                    cleanup()
+                                    cleanup(false)
                                     finishAndProcessTranscript(part)
                                 }
                             }
@@ -418,11 +527,22 @@ object SilentWakeEarEngine {
 
                     override fun onError(error: Int) {
                         if (mySessionId != sessionSeq.get() || !isCommitted.compareAndSet(false, true)) return
-                        cleanup()
-                        if (error == SpeechRecognizer.ERROR_AUDIO && allowAudioErrorRetry && !stopped.get()) {
+                        val shouldRecreate = error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                            error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_SERVER ||
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                            error == 11 // ERROR_SERVER_DISCONNECTED
+                        cleanup(shouldRecreate)
+                        val isScreenOff = try {
+                            (appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive == false
+                        } catch (_: Exception) { false }
+                        if (isScreenOff && (error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || error == SpeechRecognizer.ERROR_CLIENT || error == 11)) {
+                            vadCooldownUntilMs.set(System.currentTimeMillis() + 1200L)
+                        }
+                        if ((error == SpeechRecognizer.ERROR_AUDIO || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) && allowAudioErrorRetry && !stopped.get()) {
                             mainHandler.postDelayed({
                                 launchLiveSilentRecognition(allowAudioErrorRetry = false)
-                            }, 65L)
+                            }, 85L)
                             return
                         }
                         if (latestPartial.isNotBlank()) {
@@ -440,7 +560,7 @@ object SilentWakeEarEngine {
                         if (mySessionId != sessionSeq.get() || !isCommitted.compareAndSet(false, true)) return
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull().orEmpty().ifBlank { latestPartial }
-                        cleanup()
+                        cleanup(false)
                         finishAndProcessTranscript(text)
                     }
                 })
@@ -461,7 +581,7 @@ object SilentWakeEarEngine {
                 } catch (e: Exception) {
                     Log.w(TAG, "Live silent startListening failed: ${e.message}")
                     if (isCommitted.compareAndSet(false, true)) {
-                        cleanup()
+                        cleanup(true)
                         recognizerOrTtsBusy.set(false)
                     }
                 }
@@ -539,6 +659,10 @@ object SilentWakeEarEngine {
                             delay(15L)
                             continue
                         }
+                        if (VoiceAntiNoiseBridge.isTtsCurrentlyActive() || System.currentTimeMillis() < vadCooldownUntilMs.get()) {
+                            speechStreak = 0
+                            continue
+                        }
                         val rms = computeFrameRms(frameShorts, read)
                         val zcr = computeZeroCrossingRate(frameShorts, read)
                         if (isLikelyHumanSpeechFrame(rms, zcr, noiseFloor)) {
@@ -568,11 +692,17 @@ object SilentWakeEarEngine {
 
         return {
             stopped.set(true)
+            loopGenerationSeq.incrementAndGet()
             VoiceAntiNoiseBridge.onReleaseMicForExternalAi = null
             audioJob.cancel()
             mainHandler.post {
                 activeRecognizerCancel?.invoke()
                 activeRecognizerCancel = null
+                try {
+                    warmRecognizer?.cancel()
+                    warmRecognizer?.destroy()
+                } catch (_: Exception) {}
+                warmRecognizer = null
             }
         }
     }

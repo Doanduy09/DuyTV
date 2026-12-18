@@ -211,18 +211,58 @@ object AdbLanPowerClient {
         keyCode: Int,
         port: Int = 5555,
         pairingWaitMs: Int = 12_000
+    ): Boolean = executeShellCommand(
+        context = context,
+        hostIp = hostIp,
+        shellCommand = "input keyevent $keyCode",
+        port = port,
+        pairingWaitMs = pairingWaitMs,
+        allowInteractivePairing = pairingWaitMs > 0
+    )
+
+    /**
+     * Mở thẳng Màn hình chính YouTube TV (`🏠 Đề xuất`) trên Android TV đã ghép ADB LAN:
+     * - Bỏ qua 100% màn hình chọn tài khoản "Who's watching?" của Cobalt bằng `ACTION_VIEW https://www.youtube.com`.
+     * - Nếu `forceFreshHome = true`, reset luôn trạng thái kẹt ở trang tìm kiếm/video cũ của YouTube TV (chờ 0.4s sau force-stop để ActivityManager dọn sạch).
+     * - `allowInteractivePairing = false` để tuyệt đối KHÔNG bao giờ bật hộp thoại hỏi quyền ADB đè lên màn hình Tivi chưa ghép.
+     */
+    fun launchYouTubeMainHomeIfAuthorized(
+        context: Context,
+        hostIp: String,
+        forceFreshHome: Boolean = true
+    ): Boolean {
+        val cmd = if (forceFreshHome) {
+            "pm path com.google.android.youtube.tv >/dev/null 2>&1 && (input keyevent 224; am force-stop com.google.android.youtube.tv; sleep 0.4; am start -a android.intent.action.VIEW -d https://www.youtube.com com.google.android.youtube.tv)"
+        } else {
+            "pm path com.google.android.youtube.tv >/dev/null 2>&1 && (input keyevent 224; am start -a android.intent.action.VIEW -d https://www.youtube.com com.google.android.youtube.tv)"
+        }
+        return executeShellCommand(
+            context = context,
+            hostIp = hostIp,
+            shellCommand = cmd,
+            allowInteractivePairing = false
+        )
+    }
+
+    internal fun executeShellCommand(
+        context: Context,
+        hostIp: String,
+        shellCommand: String,
+        port: Int = 5555,
+        pairingWaitMs: Int = 12_000,
+        allowInteractivePairing: Boolean = true
     ): Boolean {
         val cleanIp = hostIp.trim()
-        if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return false
+        if (cleanIp.isEmpty() || cleanIp == "127.0.0.1" || shellCommand.isBlank()) return false
         val kp = try { getOrCreateKeyPair(context) } catch (_: Exception) { return false }
         val priv = kp.private as? RSAPrivateKey ?: return false
         val pub = kp.public as? RSAPublicKey ?: return false
 
         return try {
             Socket().use { sock ->
-                sock.connect(InetSocketAddress(cleanIp, port), 1600)
+                sock.connect(InetSocketAddress(cleanIp, port), 1400)
                 sock.tcpNoDelay = true
-                sock.soTimeout = 2500
+                sock.soTimeout = 2800
                 val out = sock.getOutputStream()
                 val dis = DataInputStream(sock.getInputStream())
 
@@ -234,23 +274,24 @@ object AdbLanPowerClient {
                     writePacket(out, A_AUTH, AUTH_SIGNATURE, 0, sig)
                     pkt = readPacket(dis)
                     if (pkt.cmd == A_AUTH && pkt.arg0 == AUTH_TOKEN) {
+                        if (!allowInteractivePairing) return false
                         val pubB64 = encodeBase64NoWrap(encodeAndroidRsaPublicKeyBytes(pub))
                         val pubPayload = "$pubB64 duybox@tv\u0000".toByteArray(Charsets.US_ASCII)
                         sock.soTimeout = pairingWaitMs
                         writePacket(out, A_AUTH, AUTH_RSAPUBLICKEY, 0, pubPayload)
                         pkt = readPacket(dis)
-                        sock.soTimeout = 2500
+                        sock.soTimeout = 2800
                     }
                 }
 
                 if (pkt.cmd != A_CNXN) return false
 
                 val localId = 1
-                val openCmd = "shell:input keyevent $keyCode\u0000".toByteArray(Charsets.US_ASCII)
+                val openCmd = "shell:$shellCommand\u0000".toByteArray(Charsets.US_ASCII)
                 writePacket(out, A_OPEN, localId, 0, openCmd)
 
                 var remoteId = 0
-                for (step in 0 until 8) {
+                for (step in 0 until 12) {
                     val reply = try { readPacket(dis) } catch (_: Exception) { break }
                     when (reply.cmd) {
                         A_OKAY -> if (reply.arg0 != 0) remoteId = reply.arg0

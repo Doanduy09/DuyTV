@@ -755,5 +755,139 @@ class DuyBoxUltraTest {
         )
         assertTrue(DuyAiBrainEngine.containsWakeWord("Lâm mở VTV3", "Lâm"))
         assertEquals("mở VTV3", DuyAiBrainEngine.stripWakeWord("Lâm mở VTV3", "Lâm"))
+
+        // 10. v4.2.2: Toàn bộ 6 ca thực tế từ logcat 22:23–22:29 của Anh Duy:
+        // (a) "mở màn hình chính YouTube" / "trang chủ YouTube" -> OpenTvApp("youtube") (0 bị nhầm sang SystemAction HOME!)
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("mở màn hình chính YouTube", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("vào trang chủ YouTube", "Lâm"))
+        val ytHome1 = DuyAiBrainEngine.classifyIntent("mở màn hình chính YouTube", emptyList(), "Lâm")
+        assertTrue(ytHome1 is DuyAiBrainEngine.AiDispatchResult.OpenTvApp && ytHome1.target == "youtube")
+        val ytHome2 = DuyAiBrainEngine.classifyIntent("Lâm ơi vào trang chủ YouTube cho anh", emptyList(), "Lâm")
+        assertTrue(ytHome2 is DuyAiBrainEngine.AiDispatchResult.OpenTvApp && ytHome2.target == "youtube")
+
+        // (b) Khôi phục chữ "mở" bị nuốt khi có hậu tố cầu khiến rõ ràng ("YouTube cho anh", "đài Đồng Tháp cho anh", "HTV9 cho anh"),
+        // nhưng TUYỆT ĐỐI KHÔNG tự chèn "mở" vào câu lệnh "tắt" hoặc câu thoại nền TV!
+        assertEquals("mở youtube", DuyAiBrainEngine.normalizePoliteTvCommand("YouTube cho anh", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("YouTube cho anh", "Lâm"))
+        val ytRecovered = DuyAiBrainEngine.classifyIntent("YouTube cho anh", emptyList(), "Lâm")
+        assertTrue(ytRecovered is DuyAiBrainEngine.AiDispatchResult.OpenTvApp && ytRecovered.target == "youtube")
+        assertEquals("mở đài đồng tháp", DuyAiBrainEngine.normalizePoliteTvCommand("đài Đồng Tháp cho anh", "Lâm"))
+        assertEquals("mở htv9", DuyAiBrainEngine.normalizePoliteTvCommand("HTV9 cho anh", "Lâm"))
+        assertEquals("tắt tivi", DuyAiBrainEngine.normalizePoliteTvCommand("tắt tivi cho anh", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.isDirectTvVoiceIntent("còn nhớ lúc trước không cho", "Lâm"))
+
+        // (c) Câu dẫn ngắt nhịp ("Em hãy", "Lâm ơi hãy") & chống cắt cụt hư từ cuối ("Em hãy mở đài Vĩnh Long cho") + mảnh cụt ("đài", "còn 33")
+        assertTrue(DuyAiBrainEngine.isBarePoliteLeadIn("Em hãy", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isBarePoliteLeadIn("Lâm ơi hãy", "Lâm"))
+        assertEquals(1400L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Em hãy", "Lâm", inFollowUpWindow = false))
+        assertEquals("mở đài vĩnh long", DuyAiBrainEngine.normalizePoliteTvCommand("Em hãy mở đài Vĩnh Long cho", "Lâm"))
+        assertEquals(1150L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("Em hãy mở đài Vĩnh Long cho", "Lâm", inFollowUpWindow = false))
+        assertEquals(1150L, SilentWakeEarEngine.computePartialEarlyCommitDelayMs("đài", "Lâm", inFollowUpWindow = true))
+        assertTrue(DuyAiBrainEngine.isDanglingOrEchoFragment("đài", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDanglingOrEchoFragment("còn 33", "Lâm"))
+        assertTrue(!DuyAiBrainEngine.isDanglingOrEchoFragment("Mở VTV3", "Lâm"))
+
+        // (d) Câu hỏi bóng đá tự nhiên không có chữ "trận" ("Hôm nay có bóng đá gì không", "Hôm nay có đá banh không") vs lệnh "Mở bóng đá"
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Hôm nay có bóng đá gì không", "Lâm"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("Hôm nay có đá banh không", "Lâm"))
+        val fbNatural1 = DuyAiBrainEngine.classifyIntent("Hôm nay có bóng đá gì không", emptyList(), "Lâm")
+        assertTrue(fbNatural1 is DuyAiBrainEngine.AiDispatchResult.LiveFootballAdvisor && !fbNatural1.autoPlayLive)
+        val fbNatural2 = DuyAiBrainEngine.classifyIntent("Hôm nay có đá banh không", emptyList(), "Lâm")
+        assertTrue(fbNatural2 is DuyAiBrainEngine.AiDispatchResult.LiveFootballAdvisor && !fbNatural2.autoPlayLive)
+        val openFb = DuyAiBrainEngine.classifyIntent("Mở bóng đá", emptyList(), "Lâm")
+        assertTrue(openFb is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv)
+
+        // (e) TTS tự làm sạch Emoji & tính timeout động cho câu trả lời dài (>6s) để 0 bao giờ mở mic sớm tự thu giọng của chính mình
+        val cleanTts = VoiceAntiNoiseBridge.sanitizeTextForTts("Al Ain gặp Al-Sadd (⏳ CÒN 33:15); 🔴 LIVE H1")
+        assertTrue(!cleanTts.contains("⏳") && !cleanTts.contains("🔴"))
+        val longTimeout = VoiceAntiNoiseBridge.computeTtsSafetyTimeoutMs(
+            "Dạ, hôm nay có 7 trận: Al Taawon gặp Al-Faisaly (đang đá hiệp 1); Al Ain gặp Al-Sadd (còn 33:15); Kasimpasa gặp Fenerbahce (còn 01h 33p). Anh nói mở trận đang đá để em chiếu lên SHIELD TV nhé."
+        )
+        assertTrue(longTimeout >= 18_000L)
+
+        // (f) Điều khiển giọng nói 24/7 ngay cả khi TẮT MÀN HÌNH điện thoại (`isUiForeground = false`) miễn đang giữ phiên Tivi Wi-Fi (`isWifiSessionActive = true`),
+        // và tự nhả 100% Micro khi đã ngắt Tivi + rời app (`isUiForeground = false, isWifiSessionActive = false`)!
+        assertTrue(
+            VoiceAntiNoiseBridge.shouldKeepGlobalVoiceLoopRunning(
+                hasRecordPermission = true,
+                isManualCaptureActive = false,
+                canRunContinuousWake = true,
+                isUiForeground = false, // Đã tắt màn hình điện thoại!
+                isWifiSessionActive = true // Đang truyền / nối Tivi Wi-Fi!
+            )
+        )
+        assertTrue(
+            !VoiceAntiNoiseBridge.shouldKeepGlobalVoiceLoopRunning(
+                hasRecordPermission = true,
+                isManualCaptureActive = false,
+                canRunContinuousWake = true,
+                isUiForeground = false, // Tắt màn hình
+                isWifiSessionActive = false, // Đã ngắt đường truyền Tivi
+                is24x7StandbyArmed = false // Đã đóng app / tắt trực 24/24 -> nhả sạch Mic 100%!
+            )
+        )
+        assertTrue(
+            VoiceAntiNoiseBridge.shouldKeepGlobalVoiceLoopRunning(
+                hasRecordPermission = true,
+                isManualCaptureActive = false,
+                canRunContinuousWake = true,
+                isUiForeground = false, // Tắt màn hình điện thoại
+                isWifiSessionActive = false, // Tivi đang tắt Standby
+                is24x7StandbyArmed = true // Bật app trực 24/24 chờ Anh Duy gọi "Lâm ơi bật tivi"!
+            )
+        )
+        assertTrue(
+            !VoiceAntiNoiseBridge.shouldKeepGlobalVoiceLoopRunning(
+                hasRecordPermission = true,
+                isManualCaptureActive = true, // Đang bấm nút Mic thủ công -> nhường Mic 100%!
+                canRunContinuousWake = true,
+                isUiForeground = true,
+                isWifiSessionActive = true,
+                is24x7StandbyArmed = true
+            )
+        )
+
+        // (g) Khi màn hình điện thoại ĐANG TẮT (`isScreenInteractive = false`), BẮT BUỘC phải gọi đúng tên "Lâm ơi" mới đánh thức
+        // (chặn 100% câu không có tên "Lâm ơi" trong suốt 24/24), sau khi đã thưa "Dạ, Lâm nghe ạ!" (`inFollowUp = true`) thì nói tự do!
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "Lâm ơi",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false
+            )
+        )
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "Lâm ơi mở đài Vĩnh Long cho anh",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false
+            )
+        )
+        assertTrue(
+            !DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "Em hãy mở đài Vĩnh Long cho anh",
+                customWakeName = "Lâm",
+                isScreenInteractive = false, // Tắt máy mà không gọi đúng tên "Lâm ơi" -> không tự nhảy!
+                inFollowUp = false
+            )
+        )
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "Em hãy mở đài Vĩnh Long cho anh",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = true // Ngay sau khi đã gọi "Lâm ơi" đánh thức -> nhận lệnh nối tiếp mượt 100%!
+            )
+        )
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "Em hãy mở đài Vĩnh Long cho anh",
+                customWakeName = "Lâm",
+                isScreenInteractive = true, // Khi mở màn hình app -> nói trực tiếp không cần gọi "Lâm ơi"
+                inFollowUp = false
+            )
+        )
     }
 }

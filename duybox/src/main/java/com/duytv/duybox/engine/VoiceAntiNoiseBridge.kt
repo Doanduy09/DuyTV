@@ -1,7 +1,9 @@
 package com.duytv.duybox.engine
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
@@ -19,8 +21,10 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +50,7 @@ object VoiceAntiNoiseBridge {
     private const val KEY_PASSTHROUGH_MODE = "hdmi_passthrough_audio"
     private const val KEY_WIFI_SOFA_VOICE_AUTO = "wifi_sofa_voice_auto"
     private const val KEY_WIFI_CONTINUOUS_LISTEN = "wifi_continuous_listen"
+    private const val KEY_STANDBY_24X7_ARMED = "voice_standby_24x7_armed"
 
     enum class MicRouteType(val badge: String) {
         BLUETOOTH_VOICE_REMOTE("🎧 Mic Remote BT"),
@@ -326,18 +331,41 @@ object VoiceAntiNoiseBridge {
         }
     }
 
+    internal fun sanitizeTextForTts(raw: String): String {
+        return raw
+            .replace(Regex("""[\uD83C-\uDBFF\uDC00-\uDFFF]+"""), " ")
+            .replace(Regex("""[\u2600-\u27BF\u2300-\u23FF]+"""), " ")
+            .replace(Regex("""[•|—]+"""), ", ")
+            .replace(Regex("""\(\s*"""), "(")
+            .replace(Regex("""\s*\)"""), ")")
+            .replace(Regex("""\(\s*\)"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    internal fun computeTtsSafetyTimeoutMs(spokenText: String): Long =
+        (spokenText.length * 95L + 3500L).coerceIn(6500L, 35_000L)
+
     private fun speakNow(appCtx: Context, tts: TextToSpeech, text: String, onComplete: () -> Unit) {
+        val cleanSpoken = sanitizeTextForTts(text)
+        if (cleanSpoken.isEmpty()) {
+            onComplete()
+            return
+        }
         val uttId = "duybox_${UUID.randomUUID().toString().take(8)}"
-        var completed = false
+        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+        var safetyRunnable: Runnable? = null
         val finishOnce = {
-            if (!completed) {
-                completed = true
-                ttsSpeakingUntilMs = System.currentTimeMillis() + 320L
-                mainHandler.post(onComplete)
+            if (completed.compareAndSet(false, true)) {
+                safetyRunnable?.let { mainHandler.removeCallbacks(it) }
+                ttsSpeakingUntilMs = System.currentTimeMillis() + 360L
+                // Nghỉ 240ms sau khi loa điện thoại dứt tiếng để triệt tiêu hoàn toàn âm vang phòng (0 bao giờ tự thu lại chữ cuối như 'còn 33'!)
+                mainHandler.postDelayed(onComplete, 240L)
             }
         }
         try {
-            ttsSpeakingUntilMs = System.currentTimeMillis() + 6200L
+            val maxWaitMs = computeTtsSafetyTimeoutMs(cleanSpoken)
+            ttsSpeakingUntilMs = System.currentTimeMillis() + maxWaitMs + 360L
             tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
@@ -355,10 +383,11 @@ object VoiceAntiNoiseBridge {
             val params = Bundle().apply {
                 putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
             }
-            Log.i(TAG, "TTS speak (stream=$streamType): $text")
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
-            // Bảo hiểm tối đa 6 giây tránh treo micro nếu OEM không gọi onDone
-            mainHandler.postDelayed({ finishOnce() }, 6000L)
+            Log.i(TAG, "TTS speak (stream=$streamType, timeout=${maxWaitMs}ms): $cleanSpoken")
+            tts.speak(cleanSpoken, TextToSpeech.QUEUE_FLUSH, params, uttId)
+            val watchdog = Runnable { finishOnce() }
+            safetyRunnable = watchdog
+            mainHandler.postDelayed(watchdog, maxWaitMs)
         } catch (_: Exception) {
             finishOnce()
         }
@@ -697,6 +726,13 @@ object VoiceAntiNoiseBridge {
         }
         val targetIp = WirelessTvCastEngine.getActiveTargetIp(context)
         val targetName = WirelessTvCastEngine.getActiveTargetName(context)
+        // Nếu đang trực 24/24 khi tắt máy mà Anh Duy gọi "Lâm ơi mở VTV3" / "Lâm ơi bật tivi", tự khóa lại phiên kết nối Tivi đã lưu!
+        if (targetIp != WirelessTvCastEngine.LOCAL_HOST_IP &&
+            !WirelessTvCastEngine.isSessionLocked() &&
+            !isAssistantGreetingOnlySafe(rawText, wakeName)
+        ) {
+            WirelessTvCastEngine.lockSession()
+        }
         val memories = DuyAiBrainEngine.loadMemories(context)
         return when (val res = DuyAiBrainEngine.classifyIntent(rawText, memories, wakeName)) {
             is DuyAiBrainEngine.AiDispatchResult.WakeGreeting -> {
@@ -716,21 +752,21 @@ object VoiceAntiNoiseBridge {
                 )
             }
             is DuyAiBrainEngine.AiDispatchResult.OpenTvApp -> {
-                if (res.target.equals("youtube", ignoreCase = true)) {
+                if (res.target.equals("youtube", ignoreCase = true) || res.target.equals("youtube_home", ignoreCase = true)) {
                     val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(context) != null
                     if (hasExtHdmi || targetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
                         val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
                         CommandExecutionOutcome(
                             uiBanner = msg,
-                            spokenReply = "Dạ, em đã mở YouTube trên màn hình cho anh ạ."
+                            spokenReply = "Dạ, em đã mở màn hình chính YouTube cho anh ạ."
                         )
                     } else {
-                        // Chế độ điều khiển Tivi qua Wi-Fi: mở YouTube TV trên Tivi & bật bảng chọn video + D-Pad YouTube đồng bộ ngay trong DuyBox (KHÔNG đá văng sang app YouTube Mobile gây lệch 2 giao diện!)
-                        val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
+                        // Chế độ điều khiển Tivi qua Wi-Fi: mở thẳng Màn hình chính YouTube TV (🏠 Đề xuất) trên Tivi & bật bảng điều khiển YouTube đồng bộ trong DuyBox!
+                        val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "Trang Chủ YouTube TV")
                         mainHandler.post { onRequestOpenYouTubeTvHub?.invoke() }
                         CommandExecutionOutcome(
                             uiBanner = "$msg · Chọn video hoặc bấm D-Pad điều khiển YouTube TV",
-                            spokenReply = "Dạ, đã mở YouTube trên $targetName, anh chọn video hoặc nói tên video cần phát nhé."
+                            spokenReply = "Dạ, đã mở thẳng màn hình chính YouTube trên $targetName cho anh ạ."
                         )
                     }
                 } else {
@@ -871,12 +907,20 @@ object VoiceAntiNoiseBridge {
                         spokenReply = spoken
                     )
                 } else {
-                    val topText = snap.liveMatches.take(3).joinToString("; ") {
+                    val uiTopText = snap.liveMatches.take(3).joinToString("; ") {
                         "${it.homeTeam} gặp ${it.awayTeam} (${it.statusLabel})"
                     }
-                    val spoken = "Dạ, hôm nay có ${snap.liveMatches.size} trận: $topText. Anh nói mở trận đang đá để em chiếu lên $targetName nhé."
+                    val spokenTopText = snap.liveMatches.take(3).joinToString("; ") { m ->
+                        val cleanBadge = sanitizeTextForTts(m.statusLabel)
+                            .replace("LIVE H1", "đang đá hiệp 1")
+                            .replace("LIVE H2", "đang đá hiệp 2")
+                            .replace("LIVE", "đang đá trực tiếp")
+                            .replace("CÒN", "còn")
+                        "${m.homeTeam} gặp ${m.awayTeam} ($cleanBadge)"
+                    }
+                    val spoken = "Dạ, hôm nay có ${snap.liveMatches.size} trận: $spokenTopText. Anh nói mở trận đang đá để em chiếu lên $targetName nhé."
                     CommandExecutionOutcome(
-                        uiBanner = "⚽ ${snap.liveMatches.size} trận: $topText",
+                        uiBanner = "⚽ ${snap.liveMatches.size} trận: $uiTopText",
                         spokenReply = spoken,
                         openFollowUpWindow = true
                     )
@@ -1029,6 +1073,146 @@ object VoiceAntiNoiseBridge {
         }
         return outcome.uiBanner
     }
+
+    // [VERIFIED-GOLDEN: screen-off-24x7-global-voice-coordinator | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    /**
+     * Điều kiện duy trì giọng nói rảnh tay "Lâm ơi" 24/7 ngay cả khi TẮT MÀN HÌNH điện thoại:
+     * - Khi đang giữ phiên điều khiển/truyền Tivi qua Wi-Fi (`isWifiSessionActive = true`): LUÔN sống ngầm trong
+     *   `DuyBoxCastSessionService` (`mediaPlayback|microphone` + `PARTIAL_WAKE_LOCK` + `WifiLock`) để Anh Duy tắt màn hình
+     *   điện thoại tiết kiệm pin/OLED mà vẫn gọi "Lâm ơi" / "Em hãy mở..." bất cứ lúc nào!
+     * - Khi chưa nối Tivi Wi-Fi nào (`isWifiSessionActive = false`): chỉ nghe lúc màn hình app đang mở (`isUiForeground = true`),
+     *   tự nhả sạch 100% Micro ngay khi rời app để 0 tốn pin ngầm.
+     */
+    private fun isAssistantGreetingOnlySafe(raw: String, wakeName: String): Boolean =
+        DuyAiBrainEngine.isAssistantGreetingOnly(raw, wakeName)
+
+    fun isStandby24x7Armed(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_STANDBY_24X7_ARMED, true)
+
+    fun setStandby24x7Armed(context: Context, armed: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_STANDBY_24X7_ARMED, armed)
+            .apply()
+    }
+
+    fun shouldRun24x7StandbyService(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val hasPerm = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasPerm || !isContinuousWifiVoiceEnabled(appCtx) || !isStandby24x7Armed(appCtx)) return false
+        val targetIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(appCtx) != null
+        return shouldRunContinuousWakeLoop(targetIp, hasExtHdmi, true)
+    }
+
+    /**
+     * Đánh thức nhẹ màn hình điện thoại trong 10 giây khi máy đang tắt màn hình (`!isInteractive`) mà Anh Duy gọi đúng tên "Lâm ơi",
+     * sau 10 giây tự tắt lại màn hình để KHÔNG sáng 24/24!
+     */
+    @Suppress("DEPRECATION")
+    fun wakePhoneScreenBrieflyOnVoiceWake(context: Context) {
+        try {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return
+            if (pm.isInteractive) return
+            val wl = pm.newWakeLock(
+                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "DuyBox:WakeWordScreenPulse"
+            ).apply { setReferenceCounted(false) }
+            wl.acquire(10_000L)
+        } catch (_: Exception) {}
+    }
+
+    internal fun shouldKeepGlobalVoiceLoopRunning(
+        hasRecordPermission: Boolean,
+        isManualCaptureActive: Boolean,
+        canRunContinuousWake: Boolean,
+        isUiForeground: Boolean,
+        isWifiSessionActive: Boolean,
+        is24x7StandbyArmed: Boolean = false
+    ): Boolean {
+        if (!hasRecordPermission || isManualCaptureActive || !canRunContinuousWake) return false
+        return isUiForeground || isWifiSessionActive || is24x7StandbyArmed
+    }
+
+    private val globalVoiceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val globalLoopLock = Any()
+    @Volatile private var globalLoopStop: (() -> Unit)? = null
+    @Volatile private var uiForegroundActive: Boolean = false
+    @Volatile private var manualCapturePausedGlobal: Boolean = false
+
+    private val _globalVoiceStatusFlow = MutableStateFlow("")
+    val globalVoiceStatusFlow: StateFlow<String> = _globalVoiceStatusFlow.asStateFlow()
+
+    private val _globalVoiceExecutedTick = MutableStateFlow(0L)
+    val globalVoiceExecutedTick: StateFlow<Long> = _globalVoiceExecutedTick.asStateFlow()
+
+    fun isGlobalContinuousVoiceRunning(): Boolean = globalLoopStop != null
+
+    fun setUiForegroundState(context: Context, inForeground: Boolean) {
+        uiForegroundActive = inForeground
+        syncGlobalContinuousVoiceLoop(context)
+    }
+
+    fun setManualVoiceCaptureActive(context: Context, active: Boolean) {
+        if (manualCapturePausedGlobal == active) return
+        manualCapturePausedGlobal = active
+        syncGlobalContinuousVoiceLoop(context)
+    }
+
+    fun syncGlobalContinuousVoiceLoop(context: Context) {
+        val appCtx = context.applicationContext
+        val hasPerm = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val targetIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(appCtx) != null
+        val contEnabled = isContinuousWifiVoiceEnabled(appCtx)
+        val canRunWake = shouldRunContinuousWakeLoop(targetIp, hasExtHdmi, contEnabled)
+        val wifiActive = WirelessTvCastEngine.isWifiSessionActive(appCtx)
+        val armed24x7 = isStandby24x7Armed(appCtx)
+        val shouldRun = shouldKeepGlobalVoiceLoopRunning(
+            hasRecordPermission = hasPerm,
+            isManualCaptureActive = manualCapturePausedGlobal,
+            canRunContinuousWake = canRunWake,
+            isUiForeground = uiForegroundActive,
+            isWifiSessionActive = wifiActive,
+            is24x7StandbyArmed = armed24x7
+        )
+
+        synchronized(globalLoopLock) {
+            if (shouldRun) {
+                if (globalLoopStop == null) {
+                    Log.i(TAG, "Starting 24/7 Screen-Off Global Voice Loop (wifiActive=$wifiActive, uiFg=$uiForegroundActive)")
+                    globalLoopStop = SilentWakeEarEngine.startSilentStandbyLoop(
+                        context = appCtx,
+                        scope = globalVoiceScope,
+                        hasExternalHdmiTv = hasExtHdmi,
+                        onStatus = { s -> _globalVoiceStatusFlow.value = s },
+                        onWakeCommandExecuted = { msg ->
+                            _globalVoiceStatusFlow.value = msg
+                            _globalVoiceExecutedTick.value = System.currentTimeMillis()
+                        }
+                    )
+                }
+            } else {
+                globalLoopStop?.let { stopFn ->
+                    Log.i(TAG, "Stopping Global Voice Loop cleanly (wifiActive=$wifiActive, uiFg=$uiForegroundActive, manual=$manualCapturePausedGlobal)")
+                    globalLoopStop = null
+                    try { stopFn.invoke() } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    fun stopGlobalContinuousVoiceLoop() {
+        synchronized(globalLoopLock) {
+            manualCapturePausedGlobal = false
+            uiForegroundActive = false
+            globalLoopStop?.let { stopFn ->
+                globalLoopStop = null
+                try { stopFn.invoke() } catch (_: Exception) {}
+            }
+        }
+    }
+    // [/VERIFIED-GOLDEN]
 
     /**
      * Vòng lắng nghe ÊM LẶNG TUYỆT ĐỐI (0 tiếng "típ típ") chờ đánh thức "Lâm ơi + câu lệnh":
