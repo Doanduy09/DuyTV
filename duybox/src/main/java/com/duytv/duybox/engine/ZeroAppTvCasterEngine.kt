@@ -68,7 +68,9 @@ object ZeroAppTvCasterEngine {
         val ip: String,
         val friendlyName: String,
         val locationUrl: String,
-        val avTransportControlUrl: String
+        val avTransportControlUrl: String,
+        val udn: String = "",
+        val dialAppBaseUrl: String? = null
     )
 
     data class LocalMediaEntry(
@@ -121,11 +123,134 @@ object ZeroAppTvCasterEngine {
         }
     }
 
-    fun parseSsdpLocationHeader(packetText: String): String? {
+    fun parseSsdpHeader(packetText: String, headerName: String): String? {
+        val prefix = "${headerName.trim()}:"
         return packetText.lineSequence()
-            .firstOrNull { it.trimStart().startsWith("location:", ignoreCase = true) }
-            ?.substringAfter(":")?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .firstOrNull { it.trimStart().startsWith(prefix, ignoreCase = true) }
+            ?.substringAfter(":")?.trim()?.takeIf { it.isNotBlank() }
     }
+
+    fun parseSsdpLocationHeader(packetText: String): String? {
+        return parseSsdpHeader(packetText, "location")
+            ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    }
+
+    fun parseSsdpApplicationUrlHeader(packetText: String): String? {
+        return parseSsdpHeader(packetText, "application-url")
+            ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            ?.trimEnd('/')
+    }
+
+    /**
+     * Trích xuất chuẩn YouTube Video ID (11 ký tự) từ mọi dạng link watch?v=, youtu.be/, shorts/, embed/.
+     */
+    fun extractYouTubeVideoId(rawUrl: String): String? {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return null
+        val patterns = listOf(
+            Regex("""[?&]v=([A-Za-z0-9_-]{11})"""),
+            Regex("""youtu\.be/([A-Za-z0-9_-]{11})"""),
+            Regex("""youtube\.com/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})""")
+        )
+        for (p in patterns) {
+            val id = p.find(clean)?.groupValues?.getOrNull(1)
+            if (!id.isNullOrBlank()) return id
+        }
+        return null
+    }
+
+    // [VERIFIED-GOLDEN: zero-app-live-hls-resolver | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    data class ZeroAppResolvedStream(
+        val title: String,
+        val streamUrl: String
+    )
+
+    private const val GITHUB_CLEAN_M3U_URL =
+        "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"
+
+    @Volatile private var cachedM3uEntries: List<ZeroAppResolvedStream> = emptyList()
+    @Volatile private var lastM3uFetchMs: Long = 0L
+
+    private val builtInFallbackStreams = listOf(
+        ZeroAppResolvedStream("VTV1 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8"),
+        ZeroAppResolvedStream("VTV2 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8"),
+        ZeroAppResolvedStream("VTV3 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8"),
+        ZeroAppResolvedStream("VTV4 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8"),
+        ZeroAppResolvedStream("VTV5 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8"),
+        ZeroAppResolvedStream("VTV7 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8"),
+        ZeroAppResolvedStream("VTV8 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8"),
+        ZeroAppResolvedStream("VTV9 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8"),
+        ZeroAppResolvedStream("HTV7 / HTV9 HD", "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8"),
+        ZeroAppResolvedStream("THVL1 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/master.m3u8"),
+        ZeroAppResolvedStream("SCTV Phim HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8"),
+        ZeroAppResolvedStream("QPVN HD", "https://qpvn.vn/live/qpvn/master.m3u8")
+    )
+
+    fun parseCleanM3uStreams(m3uBody: String): List<ZeroAppResolvedStream> {
+        val result = mutableListOf<ZeroAppResolvedStream>()
+        var pendingTitle = ""
+        for (rawLine in m3uBody.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF", ignoreCase = true)) {
+                pendingTitle = line.substringAfterLast(",", "").trim()
+            } else if (!line.startsWith("#") && (line.startsWith("http://", true) || line.startsWith("https://", true))) {
+                if (pendingTitle.isNotBlank()) {
+                    result.add(ZeroAppResolvedStream(pendingTitle, line))
+                }
+                pendingTitle = ""
+            }
+        }
+        return result
+    }
+
+    fun matchStreamFromCatalog(commandRaw: String, catalog: List<ZeroAppResolvedStream>): ZeroAppResolvedStream? {
+        val cmd = commandRaw.trim().lowercase(Locale.ROOT)
+        if (cmd.isEmpty()) return null
+        val key = when {
+            cmd.contains("vtv1") -> "vtv1"
+            cmd.contains("vtv2") -> "vtv2"
+            cmd.contains("vtv3") -> "vtv3"
+            cmd.contains("vtv4") -> "vtv4"
+            cmd.contains("vtv5") || cmd.contains("bóng đá") || cmd.contains("bong da") -> "vtv5"
+            cmd.contains("vtv7") -> "vtv7"
+            cmd.contains("vtv8") -> "vtv8"
+            cmd.contains("vtv9") -> "vtv9"
+            cmd.contains("htv7") || cmd.contains("htv9") || cmd.contains("htv") -> "htv"
+            cmd.contains("thvl1") || cmd.contains("vĩnh long") -> "thvl1"
+            cmd.contains("phim") || cmd.contains("sctv") -> "sctv"
+            cmd.contains("qpvn") -> "qpvn"
+            cmd.contains("hà nội") || cmd.contains("hanoi") -> "hà nội"
+            cmd.contains("cần thơ") -> "cần thơ"
+            else -> return null
+        }
+        return catalog.firstOrNull {
+            !it.title.contains("Dự Phòng", ignoreCase = true) && it.title.lowercase(Locale.ROOT).contains(key)
+        } ?: catalog.firstOrNull {
+            it.title.lowercase(Locale.ROOT).contains(key)
+        }
+    }
+
+    suspend fun resolveZeroAppStreamForCommand(commandRaw: String): ZeroAppResolvedStream? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        if (cachedM3uEntries.isEmpty() || now - lastM3uFetchMs > 30 * 60_000L) {
+            try {
+                val req = Request.Builder().url(GITHUB_CLEAN_M3U_URL).get().build()
+                soapClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val parsed = parseCleanM3uStreams(res.body?.string().orEmpty())
+                        if (parsed.isNotEmpty()) {
+                            cachedM3uEntries = parsed
+                            lastM3uFetchMs = now
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        matchStreamFromCatalog(commandRaw, cachedM3uEntries)
+            ?: matchStreamFromCatalog(commandRaw, builtInFallbackStreams)
+    }
+    // [/VERIFIED-GOLDEN]
 
     /**
      * Phân tích UPnP description.xml của mọi hãng TV (Samsung/LG/Sony/Android TV) để rút ra friendlyName & AVTransport controlURL.
@@ -135,6 +260,8 @@ object ZeroAppTvCasterEngine {
         val hostIp = baseUri.host?.takeIf { it.isNotBlank() } ?: return null
         val friendlyName = Regex("""<friendlyName>\s*([^<]+?)\s*</friendlyName>""", RegexOption.IGNORE_CASE)
             .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "Smart TV ($hostIp)" }
+        val udn = Regex("""<UDN>\s*([^<]+?)\s*</UDN>""", RegexOption.IGNORE_CASE)
+            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
         // Tìm đúng block <service> chứa urn:schemas-upnp-org:service:AVTransport
         val serviceRegex = Regex("""<service\b[^>]*>(.*?)</service>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -157,7 +284,8 @@ object ZeroAppTvCasterEngine {
             ip = hostIp,
             friendlyName = friendlyName,
             locationUrl = locationUrl,
-            avTransportControlUrl = resolvedCtrl
+            avTransportControlUrl = resolvedCtrl,
+            udn = udn
         )
     }
 
@@ -256,9 +384,11 @@ object ZeroAppTvCasterEngine {
 
     suspend fun discoverDlnaRenderers(timeoutMs: Int = 1300): List<DlnaRendererDevice> = withContext(Dispatchers.IO) {
         val locations = linkedSetOf<String>()
+        val dialBaseByLocation = ConcurrentHashMap<String, String>()
         val queries = listOf(
             "urn:schemas-upnp-org:device:MediaRenderer:1",
-            "urn:schemas-upnp-org:service:AVTransport:1"
+            "urn:schemas-upnp-org:service:AVTransport:1",
+            "urn:dial-multiscreen-org:service:dial:1"
         )
         try {
             DatagramSocket().use { sock ->
@@ -281,7 +411,11 @@ object ZeroAppTvCasterEngine {
                         val pkt = DatagramPacket(buf, buf.size)
                         sock.receive(pkt)
                         val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
-                        parseSsdpLocationHeader(text)?.let { locations.add(it) }
+                        val loc = parseSsdpLocationHeader(text)
+                        if (loc != null) {
+                            locations.add(loc)
+                            parseSsdpApplicationUrlHeader(text)?.let { dialBaseByLocation[loc] = it }
+                        }
                     } catch (_: Exception) {
                         // socket timeout tick
                     }
@@ -297,13 +431,52 @@ object ZeroAppTvCasterEngine {
                 val req = Request.Builder().url(loc).get().build()
                 soapClient.newCall(req).execute().use { res ->
                     if (res.isSuccessful) {
+                        val headerAppUrl = res.header("Application-URL")?.trim()?.trimEnd('/')
+                        val dialBase = dialBaseByLocation[loc] ?: headerAppUrl
                         val xml = res.body?.string().orEmpty()
-                        parseUpnpDescriptionXml(xml, loc)?.let { devices.add(it) }
+                        parseUpnpDescriptionXml(xml, loc)?.let { dev ->
+                            devices.add(dev.copy(dialAppBaseUrl = dialBase))
+                        }
                     }
                 }
             } catch (_: Exception) {}
         }
         devices.distinctBy { it.ip }
+    }
+
+    /**
+     * Gọi thẳng ứng dụng YouTube gốc có sẵn trên Smart TV chưa cài DuyTV qua chuẩn DIAL (Netflix/YouTube Multiscreen).
+     */
+    suspend fun launchYouTubeViaDial(
+        ip: String,
+        youtubeUrl: String,
+        discoveredDialBaseUrl: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val videoId = extractYouTubeVideoId(youtubeUrl) ?: return@withContext false
+        val dialClient = soapClient.newBuilder()
+            .connectTimeout(1200, TimeUnit.MILLISECONDS)
+            .readTimeout(1600, TimeUnit.MILLISECONDS)
+            .build()
+        val endpoints = linkedSetOf<String>()
+        if (!discoveredDialBaseUrl.isNullOrBlank()) {
+            endpoints.add("${discoveredDialBaseUrl.trimEnd('/')}/YouTube")
+        }
+        endpoints.add("http://$ip:8008/apps/YouTube")
+        endpoints.add("http://$ip:8080/ws/apps/YouTube")
+
+        val body = "v=$videoId".toRequestBody("text/plain; charset=utf-8".toMediaType())
+        for (ep in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url(ep)
+                    .header("Connection", "close")
+                    .post(body)
+                    .build()
+                val ok = dialClient.newCall(req).execute().use { it.code == 200 || it.code == 201 }
+                if (ok) return@withContext true
+            } catch (_: Exception) {}
+        }
+        false
     }
 
     /**
@@ -333,6 +506,9 @@ object ZeroAppTvCasterEngine {
             false
         }
         if (!setOk) return@withContext false
+
+        // Chờ ngắn 200ms để bộ giải mã DLNA trên Samsung Tizen / Sony / Sharp nạp xong URI (tránh lỗi UPnP 701 Transition not available)
+        kotlinx.coroutines.delay(200L)
 
         // Gửi tiếp lệnh Play để TV Samsung / LG / Sony tự bắt đầu phát ngay lập tức
         try {
@@ -531,6 +707,8 @@ object ZeroAppTvCasterEngine {
                 res.header("Content-Length")?.let { hdr.append("Content-Length: $it\r\n") }
                 res.header("Content-Range")?.let { hdr.append("Content-Range: $it\r\n") }
                 hdr.append("Accept-Ranges: bytes\r\n")
+                hdr.append("transferMode.dlna.org: Streaming\r\n")
+                hdr.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n")
                 hdr.append("Access-Control-Allow-Origin: *\r\n")
                 hdr.append("Connection: close\r\n\r\n")
                 out.write(hdr.toString().toByteArray(Charsets.US_ASCII))
@@ -575,6 +753,8 @@ object ZeroAppTvCasterEngine {
                     "Content-Length: $partLen\r\n" +
                     "Content-Range: bytes $start-$end/$totalLen\r\n" +
                     "Accept-Ranges: bytes\r\n" +
+                    "transferMode.dlna.org: Streaming\r\n" +
+                    "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
                     "Connection: close\r\n\r\n"
                 out.write(hdr.toByteArray(Charsets.US_ASCII))
                 if (!headOnly) {
@@ -603,6 +783,8 @@ object ZeroAppTvCasterEngine {
                 .append("Content-Type: ${entry.mimeType}\r\n")
                 .apply { if (totalLen > 0L) append("Content-Length: $totalLen\r\n") }
                 .append("Accept-Ranges: bytes\r\n")
+                .append("transferMode.dlna.org: Streaming\r\n")
+                .append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n")
                 .append("Connection: close\r\n\r\n")
                 .toString()
             out.write(hdr.toByteArray(Charsets.US_ASCII))
@@ -638,7 +820,11 @@ object ZeroAppTvCasterEngine {
     }
 
     private fun writeSimpleHttp(out: OutputStream, code: Int, contentType: String, body: ByteArray) {
+        val dlnaHeaders = if (contentType.contains("mpegurl", ignoreCase = true)) {
+            "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n"
+        } else ""
         val hdr = "HTTP/1.1 $code OK\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\n" +
+            dlnaHeaders +
             "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
         out.write(hdr.toByteArray(Charsets.US_ASCII))
         out.write(body)

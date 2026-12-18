@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
     private var onDigitKey: ((Int) -> Unit)? = null
     private var onVoiceKey: (() -> Unit)? = null
     private var onMediaActionKey: ((String) -> Unit)? = null
+    private var lastHwVolStepMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,6 +108,21 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Phím cứng Âm lượng điện thoại điều khiển thẳng Tivi đang giữ kết nối Wi-Fi (Throttle 150ms, nhường TTS "Lâm ơi")
+        if ((event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            WirelessTvCastEngine.isWifiSessionActive(this) &&
+            !VoiceAntiNoiseBridge.isTtsCurrentlyActive()
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val now = System.currentTimeMillis()
+                if (now - lastHwVolStepMs >= 150L) {
+                    lastHwVolStepMs = now
+                    val cmd = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) "tăng âm lượng" else "giảm âm lượng"
+                    onMediaActionKey?.invoke(cmd)
+                }
+            }
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             if (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
                 onVoiceKey?.invoke()
@@ -209,7 +225,8 @@ internal fun DuyBoxUltraHome(
         )
     }
     var continuousWifiVoice by remember { mutableStateOf(VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) }
-    var askTvBeforeCast by remember { mutableStateOf(WirelessTvCastEngine.isAskTvBeforeCastEnabled(context)) }
+    var autoConnectTv by remember { mutableStateOf(WirelessTvCastEngine.isAutoConnectTvEnabled(context)) }
+    var sessionLocked by remember { mutableStateOf(WirelessTvCastEngine.isSessionLocked()) }
     var autoScanningLan by remember { mutableStateOf(false) }
     var pendingCastRequest by remember { mutableStateOf<PendingCastRequest?>(null) }
     var installedApps by remember { mutableStateOf<List<InstalledTvAppsCatalog.TvAppEntry>>(emptyList()) }
@@ -241,10 +258,19 @@ internal fun DuyBoxUltraHome(
     LaunchedEffect(Unit) {
         if (!hasAudioPerm) audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         installedApps = withContext(Dispatchers.IO) { InstalledTvAppsCatalog.loadInstalledApps(context) }
-        // Tự động dò tìm ngầm toàn bộ Tivi cùng mạng Wi-Fi (mDNS Google Cast + SSDP DLNA + DuyTV :8888) ngay khi mở app!
+        // Tự động tìm & kết nối lại Tivi/Box lần trước (nếu bật Tự nối) + quét toàn mạng Wi-Fi (mDNS + SSDP DLNA/DIAL + :8888)
         autoScanningLan = true
-        withContext(Dispatchers.IO) { WirelessTvCastEngine.discoverWirelessTvs(context) }
+        val reconnected = WirelessTvCastEngine.tryAutoReconnectSavedTv(context)
+        if (reconnected != null) {
+            activeTargetIp = reconnected.ip
+            activeTargetName = WirelessTvCastEngine.friendlyTvName(reconnected.ip, reconnected.name)
+            sessionLocked = true
+            statusBanner = "🟢 Đã tự tìm & giữ kết nối $activeTargetName (${reconnected.ip})!"
+        } else {
+            withContext(Dispatchers.IO) { WirelessTvCastEngine.discoverWirelessTvs(context) }
+        }
         knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+        activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
         autoScanningLan = false
     }
 
@@ -389,9 +415,10 @@ internal fun DuyBoxUltraHome(
         }
     }
 
-    // Đồng hồ + Trạng thái kết nối thực tế của từng Tivi + Quạt PWM mỗi 5s
+    // Đồng hồ + Heartbeat giữ kết nối thông minh mỗi 5s khi app đang mở (tự nối lại khi Tivi vừa bật nguồn)
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT+7") } }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isActivityResumed) {
+        if (!isActivityResumed) return@LaunchedEffect
         var tick = 0
         while (true) {
             clockStr = timeFmt.format(Date())
@@ -401,8 +428,19 @@ internal fun DuyBoxUltraHome(
             activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
             activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
             wakeName = DuyAiBrainEngine.getWakeName(context)
-            knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+            knownTvsStatus = polled
             activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
+            if (autoConnectTv && !WirelessTvCastEngine.isSessionLocked() && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                val savedOnline = polled.firstOrNull { it.ip == activeTargetIp }?.reachable == true || activeTvLive.online
+                if (savedOnline) {
+                    WirelessTvCastEngine.lockSession()
+                    sessionLocked = true
+                    statusBanner = "🟢 Đã tự kết nối lại $activeTargetName ($activeTargetIp)!"
+                }
+            } else {
+                sessionLocked = WirelessTvCastEngine.isSessionLocked()
+            }
             if (tick % 3 == 0) {
                 CecAndTvControlBridge.syncFanPwmToEsp32(context, telemetry.recommendedFanDutyPct)
             }
@@ -436,6 +474,25 @@ internal fun DuyBoxUltraHome(
             statusBanner = if (ok) "📺 Đang mở DuyTV 4K..." else "⚠️ Chưa cài DuyTV"
         } else {
             runRemoteCmd("mở kênh vtv1")
+        }
+    }
+
+    val toggleAutoConnectTv: (Boolean) -> Unit = { enabled ->
+        autoConnectTv = enabled
+        WirelessTvCastEngine.setAutoConnectTvEnabled(context, enabled)
+        if (enabled) {
+            statusBanner = "🔄 Đã BẬT Tự nối — tự tìm & giữ kết nối Tivi ngay cả sau khi khởi động lại!"
+            scope.launch {
+                val hit = WirelessTvCastEngine.tryAutoReconnectSavedTv(context)
+                if (hit != null) {
+                    activeTargetIp = hit.ip
+                    activeTargetName = WirelessTvCastEngine.friendlyTvName(hit.ip, hit.name)
+                    sessionLocked = true
+                    statusBanner = "🟢 Tự nối thành công: $activeTargetName (${hit.ip})!"
+                }
+            }
+        } else {
+            statusBanner = "⚪ Đã TẮT Tự nối khi khởi động — vẫn giữ kết nối phiên hiện tại!"
         }
     }
 
@@ -559,38 +616,37 @@ internal fun DuyBoxUltraHome(
                 modifier = Modifier.padding(top = 3.dp, bottom = 5.dp)
             )
 
-            // ================= THANH LIÊN KẾT & CHỌN TIVI TRUYỀN (LUÔN HIỆN RÕ RÀNG 1 CHẠM!) =================
+            // ================= THANH LIÊN KẾT & GIỮ KẾT NỐI TIVI (CHỌN 1 LẦN · TỰ NỐI BẬT/TẮT 1 CHẠM!) =================
             val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
-                WirelessTvCastEngine.setActiveTarget(context, ip, friendly)
+                WirelessTvCastEngine.setActiveTarget(context, ip, friendly, lockCurrentSession = true)
                 activeTargetIp = ip
                 activeTargetName = WirelessTvCastEngine.friendlyTvName(ip, friendly)
+                sessionLocked = true
                 scope.launch {
                     knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
                     activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
                 }
                 statusBanner = if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                    "📱 Đã chọn phát trực tiếp trên máy này"
+                    "📱 Đã khóa phiên phát trực tiếp trên máy này"
                 } else {
-                    "🟢 Đã liên kết với ${WirelessTvCastEngine.friendlyTvName(ip, friendly)} ($ip) — bấm kênh/phim là truyền ngay!"
+                    "🟢 Đã giữ kết nối ${WirelessTvCastEngine.friendlyTvName(ip, friendly)} ($ip) — bấm mọi kênh/phim truyền ngay không hỏi lại!"
                 }
             }
 
             LinkedTvSelectorStrip(
                 activeTargetIp = activeTargetIp,
                 knownTvs = knownTvsStatus,
-                askTvBeforeCast = askTvBeforeCast,
+                autoConnectTv = autoConnectTv,
+                sessionLocked = sessionLocked,
                 autoScanningLan = autoScanningLan,
                 nextPowerToggleOn = nextPowerToggleOn,
                 showPowerBtn = mode == DuyBoxMode.REMOTE,
                 onSelectTarget = selectTvTarget,
-                onToggleAskBeforeCast = {
-                    askTvBeforeCast = !askTvBeforeCast
-                    WirelessTvCastEngine.setAskTvBeforeCastEnabled(context, askTvBeforeCast)
-                    statusBanner = if (askTvBeforeCast) {
-                        "❓ Đã BẬT chế độ: Bấm vào kênh/phim sẽ hỏi muốn truyền vào Tivi nào!"
-                    } else {
-                        "📌 Đã GHIM Tivi $activeTargetName — bấm là truyền thẳng!"
-                    }
+                onToggleAutoConnect = { toggleAutoConnectTv(!autoConnectTv) },
+                onDisconnectSession = {
+                    WirelessTvCastEngine.disconnectSession()
+                    sessionLocked = false
+                    statusBanner = "🔌 Đã ngắt giữ kết nối — lần bấm nội dung tiếp theo sẽ cho chọn lại Tivi!"
                 },
                 onScanMore = { showWirelessPanel = true },
                 onTogglePower = {
@@ -607,18 +663,39 @@ internal fun DuyBoxUltraHome(
                 activeWifiTvInfo?.reachable == true ||
                 activeTvLive.online
 
-            // Bộ điều phối thông minh: Nếu đang bật "Hỏi chọn Tivi" (hoặc Tivi cũ đang tắt), bật ngay bảng hỏi "Truyền vào Tivi nào?"
+            // Bộ điều phối thông minh: Chọn truyền 1 LẦN duy nhất -> giữ suốt phiên KHÔNG hỏi lại mỗi lần bấm!
             val dispatchWithTvChoice: (String, suspend (String, String) -> String) -> Unit = { contentTitle, runner ->
-                val needAsk = WirelessTvCastEngine.shouldShowTvPickerBeforeCast(
-                    askEveryTime = askTvBeforeCast,
-                    activeTargetIp = activeTargetIp,
-                    isActiveTargetReachable = isActiveTargetReachable
-                )
-                if (needAsk) {
-                    pendingCastRequest = PendingCastRequest(contentTitle, runner)
-                } else {
-                    scope.launch {
-                        statusBanner = runner(activeTargetIp, activeTargetName)
+                scope.launch {
+                    WirelessTvCastEngine.awaitReconnectProbeIfBusy()
+                    var lockedNow = WirelessTvCastEngine.isSessionLocked()
+                    var curIp = WirelessTvCastEngine.getActiveTargetIp(context)
+                    var curName = WirelessTvCastEngine.getActiveTargetName(context)
+                    var reachableNow = curIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
+                        knownTvsStatus.firstOrNull { it.ip == curIp }?.reachable == true ||
+                        activeTvLive.online
+
+                    if (!lockedNow && autoConnectTv && curIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val hit = WirelessTvCastEngine.tryAutoReconnectSavedTv(context)
+                        if (hit != null) {
+                            lockedNow = true
+                            curIp = hit.ip
+                            curName = WirelessTvCastEngine.friendlyTvName(hit.ip, hit.name)
+                            activeTargetIp = curIp
+                            activeTargetName = curName
+                            sessionLocked = true
+                            reachableNow = true
+                        }
+                    }
+
+                    val needAsk = WirelessTvCastEngine.shouldPromptTvPickerOnAction(
+                        isSessionLocked = lockedNow,
+                        activeTargetIp = curIp,
+                        isActiveTargetReachable = reachableNow
+                    )
+                    if (needAsk) {
+                        pendingCastRequest = PendingCastRequest(contentTitle, runner)
+                    } else {
+                        statusBanner = runner(curIp, curName)
                     }
                 }
             }
@@ -744,14 +821,14 @@ internal fun DuyBoxUltraHome(
             }
         }
 
-        // Hộp Thoại Hỏi "Truyền Vào Tivi Nào?" Tự Động Khi Bấm Nội Dung (chuẩn YouTube / Smart View!)
+        // Hộp Thoại Chọn Tivi 1 Lần Duy Nhất Khi Chưa Nối (chọn xong giữ kết nối suốt phiên đến khi tắt app!)
         val activePending = pendingCastRequest
         if (activePending != null) {
             AskWhichTvBeforeCastOverlay(
                 contentTitle = activePending.title,
                 knownTvs = knownTvsStatus,
                 currentActiveIp = activeTargetIp,
-                rememberChoiceDefault = !askTvBeforeCast,
+                autoConnectDefault = autoConnectTv,
                 isScanning = autoScanningLan,
                 onRescan = {
                     if (!autoScanningLan) {
@@ -763,14 +840,14 @@ internal fun DuyBoxUltraHome(
                         }
                     }
                 },
-                onPickTarget = { chosenIp, chosenName, rememberThisTv ->
+                onPickTarget = { chosenIp, chosenName, enableAutoConnectFuture ->
                     pendingCastRequest = null
-                    val askNextTime = !rememberThisTv
-                    askTvBeforeCast = askNextTime
-                    WirelessTvCastEngine.setAskTvBeforeCastEnabled(context, askNextTime)
-                    WirelessTvCastEngine.setActiveTarget(context, chosenIp, chosenName)
+                    autoConnectTv = enableAutoConnectFuture
+                    WirelessTvCastEngine.setAutoConnectTvEnabled(context, enableAutoConnectFuture)
+                    WirelessTvCastEngine.setActiveTarget(context, chosenIp, chosenName, lockCurrentSession = true)
                     activeTargetIp = chosenIp
                     activeTargetName = WirelessTvCastEngine.friendlyTvName(chosenIp, chosenName)
+                    sessionLocked = true
                     scope.launch {
                         statusBanner = activePending.action(chosenIp, activeTargetName)
                         knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
@@ -798,16 +875,18 @@ internal fun DuyBoxUltraHome(
             )
         }
 
-        // Cài Đặt TV Box Toàn Diện (gom toàn bộ Pin/Quạt/USB/OLED/CEC/AI)
+        // Cài Đặt TV Box Toàn Diện (gom toàn bộ Pin/Quạt/USB/OLED/CEC/AI + Tự nối TV)
         if (showSettingsPanel) {
             DuyBoxSettingsOverlay(
                 telemetryBadge = "${telemetry.summaryBadge()} · ${platform.shortBadge}",
+                autoConnectTvOn = autoConnectTv,
                 continuousVoiceOn = continuousWifiVoice,
                 usbTetherOn = usbTetherOn,
                 usbTetherBusy = usbTetherBusy,
                 hasExternalTv = externalTv != null,
                 initialOverscan = overscan,
                 initialWakeName = wakeName,
+                onToggleAutoConnectTv = toggleAutoConnectTv,
                 onToggleContinuousVoice = { enabled ->
                     continuousWifiVoice = enabled
                     VoiceAntiNoiseBridge.setContinuousWifiVoiceEnabled(context, enabled)
@@ -876,10 +955,11 @@ internal fun DuyBoxUltraHome(
                 },
                 onTriggerVoiceNow = startVoiceCommand,
                 onSelectTarget = { ip, name, dlnaUrl ->
-                    WirelessTvCastEngine.setActiveTarget(context, ip, name, dlnaUrl)
+                    WirelessTvCastEngine.setActiveTarget(context, ip, name, dlnaUrl, lockCurrentSession = true)
                     activeTargetIp = ip
-                    activeTargetName = name
-                    statusBanner = "📡 Đã chuyển sang $name ($ip)"
+                    activeTargetName = WirelessTvCastEngine.friendlyTvName(ip, name)
+                    sessionLocked = true
+                    statusBanner = "📡 Đã giữ kết nối $activeTargetName ($ip) — truyền thẳng không hỏi lại!"
                 },
                 onFeedback = { msg -> statusBanner = msg },
                 onClose = { showWirelessPanel = false }
@@ -892,12 +972,14 @@ internal fun DuyBoxUltraHome(
 private fun LinkedTvSelectorStrip(
     activeTargetIp: String,
     knownTvs: List<WirelessTvCastEngine.LinkedTvQuickStatus>,
-    askTvBeforeCast: Boolean,
+    autoConnectTv: Boolean,
+    sessionLocked: Boolean,
     autoScanningLan: Boolean,
     nextPowerToggleOn: Boolean,
     showPowerBtn: Boolean,
     onSelectTarget: (String, String) -> Unit,
-    onToggleAskBeforeCast: () -> Unit,
+    onToggleAutoConnect: () -> Unit,
+    onDisconnectSession: () -> Unit,
     onScanMore: () -> Unit,
     onTogglePower: () -> Unit
 ) {
@@ -908,16 +990,21 @@ private fun LinkedTvSelectorStrip(
         horizontalArrangement = Arrangement.spacedBy(7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // Nút Bật / Tắt Auto Kết Nối Tivi 1 chạm ngay đầu thanh điều khiển!
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (askTvBeforeCast) Color(0xFF1E3A8A) else Color(0xFF172033))
-                .border(1.dp, if (askTvBeforeCast) Color(0xFF60A5FA) else Color(0x4464748B), RoundedCornerShape(999.dp))
-                .clickable(onClick = onToggleAskBeforeCast)
+                .background(if (autoConnectTv) Color(0xFF0E7490) else Color(0xFF1E293B))
+                .border(1.dp, if (autoConnectTv) Color(0xFF38BDF8) else Color(0x5564748B), RoundedCornerShape(999.dp))
+                .clickable(onClick = onToggleAutoConnect)
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             Text(
-                text = if (autoScanningLan) "🔄 Đang dò TV..." else if (askTvBeforeCast) "❓ Hỏi TV khi bấm" else "📌 Đã ghim TV",
+                text = when {
+                    autoScanningLan -> "🔄 Đang tự tìm TV..."
+                    autoConnectTv -> "🔄 Tự nối: BẬT"
+                    else -> "⚪ Tự nối: TẮT"
+                },
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -925,11 +1012,13 @@ private fun LinkedTvSelectorStrip(
             )
         }
         knownTvs.forEach { tv ->
-            val selected = activeTargetIp == tv.ip
+            val selected = sessionLocked && activeTargetIp == tv.ip
+            val savedTarget = !sessionLocked && activeTargetIp == tv.ip
             val dot = if (tv.reachable) "🟢" else "⚪"
             val stateWord = when {
-                selected && tv.reachable -> "· Đã nối"
-                selected && !tv.reachable -> "· Tắt/Chờ"
+                selected && tv.reachable -> "· Đang giữ nối"
+                selected && !tv.reachable -> "· Chờ thức"
+                savedTarget -> "· Đã lưu"
                 else -> ""
             }
             val label = "${if (selected) "✓ " else ""}$dot ${tv.friendlyName} $stateWord".trim()
@@ -955,13 +1044,16 @@ private fun LinkedTvSelectorStrip(
                 Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
         }
-        val localSel = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
+        if (sessionLocked && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            TargetChip("✕ Ngắt", false, onDisconnectSession)
+        }
+        val localSel = sessionLocked && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
         TargetChip(
             label = if (localSel) "✓ 📱 Máy này" else "📱 Máy này",
             selected = localSel,
             onClick = { onSelectTarget(WirelessTvCastEngine.LOCAL_HOST_IP, "Máy này") }
         )
-        TargetChip("🔍 Quét TV", false, onScanMore)
+        TargetChip("🔍 Đổi / Quét TV", false, onScanMore)
         if (showPowerBtn) {
             Box(
                 modifier = Modifier
@@ -1487,14 +1579,14 @@ private fun AskWhichTvBeforeCastOverlay(
     contentTitle: String,
     knownTvs: List<WirelessTvCastEngine.LinkedTvQuickStatus>,
     currentActiveIp: String,
-    rememberChoiceDefault: Boolean,
+    autoConnectDefault: Boolean,
     isScanning: Boolean,
     onRescan: () -> Unit,
-    onPickTarget: (ip: String, name: String, rememberChoice: Boolean) -> Unit,
+    onPickTarget: (ip: String, name: String, enableAutoConnect: Boolean) -> Unit,
     onOpenSmartViewMirror: () -> Unit,
     onClose: () -> Unit
 ) {
-    var rememberThisTv by remember { mutableStateOf(rememberChoiceDefault) }
+    var autoConnectFuture by remember { mutableStateOf(autoConnectDefault) }
     val sortedTvs = remember(knownTvs) {
         knownTvs.sortedByDescending { it.reachable }
     }
@@ -1556,7 +1648,7 @@ private fun AskWhichTvBeforeCastOverlay(
                         .clip(RoundedCornerShape(14.dp))
                         .background(bg)
                         .border(if (tv.reachable) 1.5.dp else 1.dp, border, RoundedCornerShape(14.dp))
-                        .clickable { onPickTarget(tv.ip, tv.friendlyName, rememberThisTv) }
+                        .clickable { onPickTarget(tv.ip, tv.friendlyName, autoConnectFuture) }
                         .padding(horizontal = 14.dp, vertical = 11.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1602,7 +1694,7 @@ private fun AskWhichTvBeforeCastOverlay(
                     .background(Color(0xFF1E293B))
                     .border(1.dp, Color(0x6694A3B8), RoundedCornerShape(14.dp))
                     .clickable {
-                        onPickTarget(WirelessTvCastEngine.LOCAL_HOST_IP, "Máy này", rememberThisTv)
+                        onPickTarget(WirelessTvCastEngine.LOCAL_HOST_IP, "Máy này", autoConnectFuture)
                     }
                     .padding(horizontal = 14.dp, vertical = 11.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1634,20 +1726,20 @@ private fun AskWhichTvBeforeCastOverlay(
                 Text("MỞ →", color = Color(0xFF93C5FD), fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
 
-            // Công tắc Ghi nhớ Tivi hoặc Luôn hỏi
+            // Công tắc Tự động tìm & giữ kết nối cho các lần khởi động sau (trong phiên hiện tại LUÔN giữ nối 100%)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF111827))
-                    .clickable { rememberThisTv = !rememberThisTv }
+                    .clickable { autoConnectFuture = !autoConnectFuture }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(if (rememberThisTv) "☑️" else "⬜", fontSize = 15.sp)
+                Text(if (autoConnectFuture) "☑️" else "⬜", fontSize = 15.sp)
                 Text(
-                    text = "Ghi nhớ Tivi vừa chọn cho các lần bấm sau (bỏ chọn để luôn hỏi)",
+                    text = "Tự động tìm & kết nối lại Tivi này khi khởi động lại app/máy (trong phiên này chọn 1 lần là giữ suốt)",
                     color = Color(0xFFCBD5E1),
                     fontSize = 11.sp
                 )
@@ -1874,12 +1966,14 @@ private fun WirelessTvCompanionOverlay(
 @Composable
 private fun DuyBoxSettingsOverlay(
     telemetryBadge: String,
+    autoConnectTvOn: Boolean,
     continuousVoiceOn: Boolean,
     usbTetherOn: Boolean,
     usbTetherBusy: Boolean,
     hasExternalTv: Boolean,
     initialOverscan: DuyBoxHardwareCore.OverscanInsets,
     initialWakeName: String,
+    onToggleAutoConnectTv: (Boolean) -> Unit,
     onToggleContinuousVoice: (Boolean) -> Unit,
     onToggleUsbTether: () -> Unit,
     onLaunchTvOrVfd: () -> Unit,
@@ -1923,8 +2017,11 @@ private fun DuyBoxSettingsOverlay(
             // Thông số phần cứng gom gọn trong Cài đặt
             Text("⚡ Phần cứng: $telemetryBadge", color = Color(0xFF4ADE80), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
 
-            // Các công tắc nhanh (Tự nghe giọng nói · USB Internet · OLED Trackpad · Ghi nhớ AI)
+            // Các công tắc nhanh (Tự nối TV · Tự nghe giọng nói · USB Internet · OLED Trackpad · Ghi nhớ AI)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                SmallBtn(if (autoConnectTvOn) "🔄 Tự Nối Tivi: BẬT" else "⚪ Tự Nối Tivi: TẮT") {
+                    onToggleAutoConnectTv(!autoConnectTvOn)
+                }
                 SmallBtn(if (continuousVoiceOn) "🤫 Êm Lặng Chờ \"$initialWakeName ơi\": BẬT" else "⚪ Chờ Đánh Thức: TẮT") {
                     onToggleContinuousVoice(!continuousVoiceOn)
                 }
