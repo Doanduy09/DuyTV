@@ -25,6 +25,7 @@ class TvBoxDisplayActivity : ComponentActivity() {
 
     private var onDigitKey: ((Int) -> Unit)? = null
     private var onVoiceKey: (() -> Unit)? = null
+    private var onMediaActionKey: ((String) -> Unit)? = null
 
     override fun attachBaseContext(newBase: Context) {
         val ext = UniversalDisplayEngine.inspectExternalDisplays(newBase).firstOrNull()
@@ -44,6 +45,7 @@ class TvBoxDisplayActivity : ComponentActivity() {
                 isExternalTvWindow = true,
                 registerDigitHandler = { handler -> onDigitKey = handler },
                 registerVoiceKeyHandler = { handler -> onVoiceKey = handler },
+                registerMediaActionHandler = { handler -> onMediaActionKey = handler },
                 onLaunchCoverVfd = {
                     startActivity(Intent(this, CoverVfdActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 }
@@ -57,6 +59,17 @@ class TvBoxDisplayActivity : ComponentActivity() {
             if (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
                 onVoiceKey?.invoke()
                 return true
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
+                    onMediaActionKey?.invoke("kênh tiếp theo"); return true
+                }
+                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    onMediaActionKey?.invoke("kênh trước"); return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    onMediaActionKey?.invoke("tạm dừng"); return true
+                }
             }
             val digit = mapKeyCodeToDigit(event.keyCode)
             if (digit in 0..9) {

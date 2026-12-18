@@ -293,11 +293,33 @@ object VoiceAntiNoiseBridge {
     }
 
     /**
-     * Thực thi câu lệnh tiếng Việt qua DuyAiBrainEngine dùng chung cho MainActivity / TvBoxDisplayActivity / VFD.
+     * Thực thi câu lệnh tiếng Việt qua DuyAiBrainEngine (hỗ trợ tên đánh thức tùy chỉnh "Lâm ơi" / đổi tên bất kỳ).
+     * Khi requireWakeWord = true (nghe liên tục rảnh tay), bỏ qua câu nói thường không gọi đúng tên trợ lý.
      */
-    suspend fun executeNaturalCommand(context: Context, rawText: String): String {
+    suspend fun executeNaturalCommand(
+        context: Context,
+        rawText: String,
+        requireWakeWord: Boolean = false
+    ): String {
+        val wakeName = DuyAiBrainEngine.getWakeName(context)
+        if (requireWakeWord && !DuyAiBrainEngine.containsWakeWord(rawText, wakeName)) {
+            return "🤫 Bỏ qua tiếng nền (chưa gọi \"$wakeName ơi\")"
+        }
         val memories = DuyAiBrainEngine.loadMemories(context)
-        return when (val res = DuyAiBrainEngine.classifyIntent(rawText, memories)) {
+        return when (val res = DuyAiBrainEngine.classifyIntent(rawText, memories, wakeName)) {
+            is DuyAiBrainEngine.AiDispatchResult.RenameAssistant -> {
+                val saved = DuyAiBrainEngine.setWakeName(context, res.newName)
+                "✅ Đã đổi tên trợ lý thành \"$saved ơi\"! Từ giờ gọi \"$saved ơi + câu lệnh\"."
+            }
+            is DuyAiBrainEngine.AiDispatchResult.CastYouTube -> {
+                val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                    context = context,
+                    mediaUrl = res.url,
+                    title = res.label,
+                    usePhoneProxy = false
+                )
+                "📺 ${res.label} → $msg"
+            }
             is DuyAiBrainEngine.AiDispatchResult.MemorySaved -> {
                 DuyAiBrainEngine.addMemory(context, res.reply)
                 "🧠 Đã ghi nhớ: ${res.reply}"
@@ -357,7 +379,7 @@ object VoiceAntiNoiseBridge {
                     },
                     onTranscript = { spoken ->
                         scope.launch {
-                            val reply = executeNaturalCommand(context, spoken)
+                            val reply = executeNaturalCommand(context, spoken, requireWakeWord = true)
                             if (!stopped) {
                                 onCommandExecuted("🎙️ \"$spoken\" → $reply")
                                 scheduleNext(900L)
@@ -369,7 +391,8 @@ object VoiceAntiNoiseBridge {
         }
 
         val targetName = WirelessTvCastEngine.getActiveTargetName(context)
-        onStatus("🟢 Chế độ Giọng Nói Wi-Fi đang BẬT → $targetName (cầm máy gần miệng để ra lệnh)")
+        val wakeName = DuyAiBrainEngine.getWakeName(context)
+        onStatus("🟢 Tự nghe \"$wakeName ơi + lệnh\" đang BẬT → $targetName")
         scheduleNext(300L)
 
         return {
