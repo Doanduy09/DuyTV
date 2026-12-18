@@ -258,9 +258,13 @@ private fun CoverVfdScreen(
                 fontFamily = FontFamily.Monospace
             )
 
+            val isWifiMode = VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(
+                WirelessTvCastEngine.getActiveTargetIp(context),
+                VoiceAntiNoiseBridge.isWifiSofaVoiceAutoEnabled(context)
+            )
             Text(
-                text = "$dateText · ${micRoute.badge}",
-                color = Color(0x9994A3B8),
+                text = if (isWifiMode) "$dateText · 🟢 Mic Wi-Fi → $activeTargetName" else "$dateText · ${micRoute.badge}",
+                color = if (isWifiMode) Color(0xCC4ADE80) else Color(0x9994A3B8),
                 fontSize = 11.sp
             )
 
