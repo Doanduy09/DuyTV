@@ -5,6 +5,7 @@ import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.InstalledTvAppsCatalog
+import com.duytv.duybox.engine.SilentWakeEarEngine
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
@@ -273,5 +274,30 @@ class DuyBoxUltraTest {
         assertEquals("com.google.android.youtube", ranked[1].packageName)
         assertEquals("com.android.chrome", ranked[2].packageName)
         assertEquals("com.example.zeta", ranked[3].packageName)
+
+        // 10. SilentWakeEarEngine: VAD phân biệt chính xác phòng im lặng vs giọng nói con người & giữ đúng thứ tự Pre-Roll
+        val quietRoom = ShortArray(320) { i -> ((i % 5) - 2).toShort() }
+        val quietRms = SilentWakeEarEngine.computeFrameRms(quietRoom)
+        val quietZcr = SilentWakeEarEngine.computeZeroCrossingRate(quietRoom)
+        assertTrue(!SilentWakeEarEngine.isLikelyHumanSpeechFrame(quietRms, quietZcr, noiseFloor = 150f))
+
+        // Sóng giọng nói ~500Hz biên độ 2200 -> RMS ~1550, ZCR ~0.062 -> kích hoạt chuẩn
+        val speechWave = ShortArray(320) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 500.0 * i / 16000.0) * 2200.0).toInt().toShort()
+        }
+        val speechRms = SilentWakeEarEngine.computeFrameRms(speechWave)
+        val speechZcr = SilentWakeEarEngine.computeZeroCrossingRate(speechWave)
+        assertTrue(SilentWakeEarEngine.isLikelyHumanSpeechFrame(speechRms, speechZcr, noiseFloor = 180f))
+
+        val ring = SilentWakeEarEngine.PcmPreRollRingBuffer(maxFrames = 3, frameSamples = 2)
+        ring.push(byteArrayOf(1, 0, 1, 0))
+        ring.push(byteArrayOf(2, 0, 2, 0))
+        ring.push(byteArrayOf(3, 0, 3, 0))
+        ring.push(byteArrayOf(4, 0, 4, 0)) // ghi đè frame 1 -> còn [2, 3, 4]
+        val snap = ring.snapshotAndClear()
+        assertEquals(3, snap.size)
+        assertEquals(2.toByte(), snap[0][0])
+        assertEquals(3.toByte(), snap[1][0])
+        assertEquals(4.toByte(), snap[2][0])
     }
 }

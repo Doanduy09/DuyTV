@@ -382,6 +382,7 @@ object VoiceAntiNoiseBridge {
         }
 
         val route = detectActiveMicRoute(context)
+        SilentWakeEarEngine.acquireSilentEarconGate(context)
         val guard = if (acquireAudioGuard) VoiceSessionGuard(context) else null
         guard?.acquire(scope)
         if (acquireAudioGuard) {
@@ -395,6 +396,7 @@ object VoiceAntiNoiseBridge {
                 finished = true
                 guard?.release(scope)
                 try { recognizer.destroy() } catch (_: Exception) {}
+                SilentWakeEarEngine.releaseSilentEarconGate(context)
             }
         }
 
@@ -555,8 +557,9 @@ object VoiceAntiNoiseBridge {
     }
 
     /**
-     * Vòng tự nghe rảnh tay "Lâm ơi + câu lệnh" (chạy bền bỉ, không giành AudioFocus khi chờ,
-     * tự phát giọng nói trả lời TTS và tạm ngưng micro trong lúc nói để không tự vọng!).
+     * Vòng lắng nghe ÊM LẶNG TUYỆT ĐỐI (0 tiếng "típ típ") chờ đánh thức "Lâm ơi + câu lệnh":
+     * Dùng AudioRecord PCM 16kHz + Pre-Roll 1.0s + VAD giọng người + EXTRA_AUDIO_SOURCE & SilentEarconGate.
+     * Chỉ phát âm thanh trả lời TTS khi người dùng thực sự gọi đúng tên đánh thức ("Lâm ơi").
      */
     fun startWifiSofaContinuousLoop(
         context: Context,
@@ -565,82 +568,12 @@ object VoiceAntiNoiseBridge {
         onStatus: (String) -> Unit,
         onCommandExecuted: (String) -> Unit
     ): () -> Unit {
-        warmUpTts(context)
-        var stopped = false
-        var activeCancel: (() -> Unit)? = null
-        var followUpWindowUntilMs = 0L
-        var consecutiveErrors = 0
-
-        fun scheduleNext(delayMs: Long) {
-            if (stopped) return
-            if (!shouldRunContinuousWakeLoop(WirelessTvCastEngine.getActiveTargetIp(context), hasExternalHdmiTv, true)) {
-                onStatus("🔌 Đã tạm dừng tự nghe vì máy đang cắm HDMI sát loa TV.")
-                return
-            }
-            scope.launch(Dispatchers.Main) {
-                delay(delayMs)
-                if (stopped) return@launch
-                val wakeName = DuyAiBrainEngine.getWakeName(context)
-                val targetName = WirelessTvCastEngine.getActiveTargetName(context)
-                val inFollowUp = System.currentTimeMillis() < followUpWindowUntilMs
-                if (inFollowUp) {
-                    onStatus("🎙️ $wakeName đang chờ lệnh tiếp theo → $targetName...")
-                } else {
-                    onStatus("🟢 Đang tự nghe \"$wakeName ơi + lệnh\" → $targetName")
-                }
-
-                activeCancel = startVietnameseVoiceCapture(
-                    context = context,
-                    scope = scope,
-                    acquireAudioGuard = false,
-                    onStatus = { s -> if (!stopped) onStatus(s) },
-                    onPartial = { partial ->
-                        consecutiveErrors = 0
-                        if (!stopped) onStatus("👂 Nghe thấy: \"$partial\"")
-                    },
-                    onTranscript = { spoken ->
-                        consecutiveErrors = 0
-                        Log.i(TAG, "Heard transcript: $spoken")
-                        scope.launch {
-                            val needWake = System.currentTimeMillis() >= followUpWindowUntilMs
-                            val outcome = executeNaturalCommandDetailed(context, spoken, requireWakeWord = needWake)
-                            if (outcome.openFollowUpWindow) {
-                                followUpWindowUntilMs = System.currentTimeMillis() + 8500L
-                            } else if (outcome.spokenReply.isNotBlank()) {
-                                followUpWindowUntilMs = 0L
-                            }
-                            if (!stopped) {
-                                onCommandExecuted(outcome.uiBanner)
-                                if (outcome.spokenReply.isNotBlank()) {
-                                    // Đợi TTS trả lời xong hoàn toàn rồi mới mở lại micro (tránh tự nghe tiếng mình!)
-                                    speakVietnamese(context, outcome.spokenReply) {
-                                        if (!stopped) scheduleNext(300L)
-                                    }
-                                } else {
-                                    scheduleNext(400L)
-                                }
-                            }
-                        }
-                    },
-                    onErrorCode = { code ->
-                        if (!stopped) {
-                            consecutiveErrors++
-                            val backoff = when (code) {
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 1800L
-                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 500L
-                                else -> minOf(900L * consecutiveErrors, 3000L)
-                            }
-                            scheduleNext(backoff)
-                        }
-                    }
-                )
-            }
-        }
-
-        scheduleNext(350L)
-        return {
-            stopped = true
-            activeCancel?.invoke()
-        }
+        return SilentWakeEarEngine.startSilentStandbyLoop(
+            context = context,
+            scope = scope,
+            hasExternalHdmiTv = hasExternalHdmiTv,
+            onStatus = onStatus,
+            onWakeCommandExecuted = onCommandExecuted
+        )
     }
 }
