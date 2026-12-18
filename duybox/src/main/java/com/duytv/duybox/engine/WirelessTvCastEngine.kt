@@ -1376,7 +1376,13 @@ object WirelessTvCastEngine {
         }
         ZeroAppTvCasterEngine.ensureServerRunning(context)
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
-        val effectiveUrl = if (!isYt && usePhoneProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
+        val pathOnlyLower = cleanUrl.substringBefore("?").lowercase()
+        val needsRelayProxy = usePhoneProxy && (
+            pathOnlyLower.endsWith(".m3u8") ||
+                effectiveReferer.isNotBlank() ||
+                cleanUrl.startsWith("http://", ignoreCase = true)
+            )
+        val effectiveUrl = if (!isYt && needsRelayProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
             ZeroAppTvCasterEngine.buildProxyUrl(phoneIp, cleanUrl, referer = effectiveReferer)
         } else {
             cleanUrl
