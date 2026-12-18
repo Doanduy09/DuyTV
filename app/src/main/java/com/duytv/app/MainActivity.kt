@@ -254,7 +254,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val pm = appCtx.packageManager
-            if (norm == "youtube" || norm.contains("youtube") || norm.contains("smarttube")) {
+            if (norm == "youtube" || norm == "youtube_home" || norm.contains("youtube") || norm.contains("smarttube")) {
                 val ytCandidates = listOf(
                     "com.liskovsoft.smarttubetv.beta",
                     "com.liskovsoft.smarttubetv",
@@ -263,6 +263,20 @@ class MainActivity : ComponentActivity() {
                     "com.google.android.youtube"
                 )
                 for (pkg in ytCandidates) {
+                    if (pkg.startsWith("com.google.android.youtube")) {
+                        // Deep-link ACTION_VIEW https://www.youtube.com bỏ qua 100% màn hình chọn tài khoản "Who's watching?" của Cobalt, vào thẳng Trang chủ Đề xuất!
+                        val viewHome = android.content.Intent(
+                            android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse("https://www.youtube.com")
+                        ).apply {
+                            setPackage(pkg)
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        }
+                        if (pm.resolveActivity(viewHome, 0) != null) {
+                            launchActivityBypassingBal(appCtx, viewHome)
+                            return true
+                        }
+                    }
                     val launch = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg)
                     if (launch != null) {
                         launch.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)

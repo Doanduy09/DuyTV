@@ -1,5 +1,6 @@
 package com.duytv.duybox
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,15 +8,21 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.MediaMetadata
 import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
 import android.view.KeyEvent
 import android.widget.Toast
+import androidx.core.content.ContextCompat
+import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
 import kotlinx.coroutines.CoroutineScope
@@ -52,7 +59,9 @@ class DuyBoxCastSessionService : Service() {
 
         fun syncWithActiveSession(context: Context, subtitle: String? = null) {
             val appCtx = context.applicationContext
-            if (WirelessTvCastEngine.isWifiSessionActive(appCtx)) {
+            if (WirelessTvCastEngine.isWifiSessionActive(appCtx) ||
+                VoiceAntiNoiseBridge.shouldRun24x7StandbyService(appCtx)
+            ) {
                 val intent = Intent(appCtx, DuyBoxCastSessionService::class.java).apply {
                     action = ACTION_SYNC
                     if (!subtitle.isNullOrBlank()) putExtra(EXTRA_SUBTITLE, subtitle)
@@ -78,31 +87,69 @@ class DuyBoxCastSessionService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var mediaSession: MediaSession? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var castWifiLock: WifiManager.WifiLock? = null
     @Volatile
     private var lastVolAdjustMs: Long = 0L
     @Volatile
-    private var currentSubtitle: String = "Phím cứng Âm lượng & Mini-Remote đang điều khiển Tivi"
+    private var currentSubtitle: String = "🎙️ Tắt màn hình vẫn nghe giọng nói · Phím cứng Âm lượng TV"
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
         initMediaSession()
+        acquireScreenOffVoiceLocks()
+        // Gia hạn tự động WakeLock & WifiLock mỗi 20 phút để trực 24/24 suốt ngày đêm không bao giờ ngủ đông khi tắt màn hình!
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(20L * 60L * 1000L)
+                if (WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
+                    VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext)
+                ) {
+                    acquireScreenOffVoiceLocks()
+                    VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val sub = intent?.getStringExtra(EXTRA_SUBTITLE)?.takeIf { it.isNotBlank() }
-        if (sub != null) currentSubtitle = sub
+        if (sub != null) {
+            val wake = DuyAiBrainEngine.getWakeName(applicationContext)
+            currentSubtitle = if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(applicationContext)) {
+                "🎙️ Tắt màn hình vẫn nghe \"$wake ơi\" · Đang phát: $sub"
+            } else {
+                sub
+            }
+        } else {
+            val wake = DuyAiBrainEngine.getWakeName(applicationContext)
+            currentSubtitle = if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(applicationContext)) {
+                "🎙️ Tắt màn hình vẫn nghe \"$wake ơi\" · Phím cứng Âm lượng TV"
+            } else {
+                "Phím cứng Âm lượng & Mini-Remote đang điều khiển Tivi"
+            }
+        }
 
-        if (!WirelessTvCastEngine.isWifiSessionActive(applicationContext) && intent?.action != ACTION_POWER_OFF) {
+        val shouldStayAlive = WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
+            VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext)
+        if (!shouldStayAlive && intent?.action != ACTION_POWER_OFF) {
+            releaseAllVoiceAndLocks()
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
         }
 
+        acquireScreenOffVoiceLocks()
         val tvName = WirelessTvCastEngine.getActiveTargetName(applicationContext)
         val tvIp = WirelessTvCastEngine.getActiveTargetIp(applicationContext)
+        if (!WirelessTvCastEngine.isWifiSessionActive(applicationContext)) {
+            val wake = DuyAiBrainEngine.getWakeName(applicationContext)
+            currentSubtitle = "🤫 Trực 24/24 chờ gọi \"$wake ơi\" (kể cả khi tắt màn hình)"
+        }
         updateMediaMetadata(tvName, tvIp, currentSubtitle)
         promoteToForeground(tvName, tvIp, currentSubtitle)
+        VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
 
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> dispatchRemoteTvKeyOrCommand("PLAY_PAUSE", "tạm dừng")
@@ -117,6 +164,7 @@ class DuyBoxCastSessionService : Service() {
                         forcePowerOff = true
                     )
                     withContext(Dispatchers.Main) {
+                        releaseAllVoiceAndLocks()
                         Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                         stopForegroundCompat()
                         stopSelf()
@@ -124,12 +172,23 @@ class DuyBoxCastSessionService : Service() {
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Người dùng chủ động vuốt đóng hẳn DuyBox khỏi Đa nhiệm -> nhả sạch 100% Mic + WakeLock + WifiLock (0 ăn ngầm pin!)
+        VoiceAntiNoiseBridge.setStandby24x7Armed(applicationContext, false)
+        WirelessTvCastEngine.disconnectSession()
+        releaseAllVoiceAndLocks()
+        stopForegroundCompat()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        releaseAllVoiceAndLocks()
         try {
             mediaSession?.isActive = false
             mediaSession?.release()
@@ -137,6 +196,55 @@ class DuyBoxCastSessionService : Service() {
         mediaSession = null
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun acquireScreenOffVoiceLocks() {
+        try {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm != null) {
+                val wl = cpuWakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DuyBox:ScreenOffVoiceLock").apply {
+                    setReferenceCounted(false)
+                    cpuWakeLock = this
+                }
+                // Bảo hiểm tự nhả sau tối đa 6 giờ (gia hạn mỗi nhịp heartbeat) để 0% nguy cơ kẹt pin ngầm
+                wl.acquire(6L * 60L * 60L * 1000L)
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm != null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val wLock = castWifiLock ?: wm.createWifiLock(mode, "DuyBox:CastLowLatencyWifi").apply {
+                    setReferenceCounted(false)
+                    castWifiLock = this
+                }
+                if (!wLock.isHeld) wLock.acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseAllVoiceAndLocks() {
+        VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
+        val keepStandby = WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
+            VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext)
+        if (!keepStandby) {
+            VoiceAntiNoiseBridge.stopGlobalContinuousVoiceLoop()
+        }
+        try {
+            if (castWifiLock?.isHeld == true) castWifiLock?.release()
+        } catch (_: Throwable) {}
+        castWifiLock = null
+
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Throwable) {}
+        cpuWakeLock = null
     }
 
     private fun initMediaSession() {
@@ -236,7 +344,20 @@ class DuyBoxCastSessionService : Service() {
             .setStyle(mediaStyle)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val hasMicPerm = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val wantScreenOffMic = hasMicPerm && VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(applicationContext)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wantScreenOffMic) {
+            try {
+                startForeground(
+                    NOTIF_ID,
+                    notif,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+            } catch (e: Exception) {
+                Log.w("DuyBoxCastSessionSvc", "MICROPHONE FGS upgrade deferred (${e.message}), using MEDIA_PLAYBACK")
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         } else {
             startForeground(NOTIF_ID, notif)

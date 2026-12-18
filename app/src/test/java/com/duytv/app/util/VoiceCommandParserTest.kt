@@ -527,4 +527,16 @@ class VoiceCommandParserTest {
         val extendable = VoiceCommandParser.evaluatePartialDispatch("ctv1")
         assertEquals(PartialDispatchMode.SHORT_CONFIRM, extendable.mode)
     }
+
+    @Test
+    fun `test youtube main home command opens youtube instead of system home`() {
+        val openYtHome = VoiceCommandParser.parse("mở màn hình chính YouTube", channels)
+        assertEquals(VoiceCommand.OpenApp("youtube"), openYtHome)
+
+        val openYtPage = VoiceCommandParser.parse("vào trang chủ YouTube cho anh", channels)
+        assertEquals(VoiceCommand.OpenApp("youtube"), openYtPage)
+
+        val exitYtToHome = VoiceCommandParser.parse("thoát YouTube về màn hình chính", channels)
+        assertEquals(VoiceCommand.SystemAction(VoiceCommand.SystemActionType.HOME), exitYtToHome)
+    }
 }

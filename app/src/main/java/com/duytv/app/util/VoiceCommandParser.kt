@@ -868,7 +868,12 @@ object VoiceCommandParser {
             core.contains("nghe nhạc tắt màn hình") || core.contains("tắt màn hình nghe âm thanh")) {
             return VoiceCommand.ActivateScreenOffAudio
         }
-        if (core.contains("về trang chủ") || core.contains("về màn hình chính") || core.contains("màn hình chính") || core.contains("về home") || core == "home" || core == "trang chủ") {
+        val isExitYoutubeToHome = core.contains("youtube") && (
+            core.startsWith("thoát ") || core.startsWith("tắt ") || core.startsWith("đóng ") || core.startsWith("rời ")
+        )
+        if ((!core.contains("youtube") || isExitYoutubeToHome) && (
+            core.contains("về trang chủ") || core.contains("về màn hình chính") || core.contains("màn hình chính") || core.contains("về home") || core == "home" || core == "trang chủ"
+        )) {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.HOME)
         }
         val isSeekBackOrPrevContext = core.contains("kênh") || core.contains("tập") ||
@@ -883,8 +888,10 @@ object VoiceCommandParser {
         if (core.contains("chế độ đi ngủ") || core.contains("chế độ ngủ") || core.contains("chuẩn bị ngủ") || core.contains("chuẩn bị đi ngủ")) {
             return VoiceCommand.SetSleepTimer(30, "30 phút")
         }
-        if (core.contains("sáng màn hình") || core.contains("bật màn hình") || core.contains("mở màn hình") ||
-            core.contains("đánh thức tivi") || core.contains("thức dậy")) {
+        if (!core.contains("màn hình chính") && !core.contains("youtube") && (
+            core.contains("sáng màn hình") || core.contains("bật màn hình") || core.contains("mở màn hình") ||
+            core.contains("đánh thức tivi") || core.contains("thức dậy")
+        )) {
             return VoiceCommand.SystemAction(VoiceCommand.SystemActionType.WAKEUP)
         }
         val isScheduledPowerOff = core.contains("hẹn giờ") || core.contains("tắt sau") || core.contains("tự tắt") ||
@@ -1215,6 +1222,8 @@ object VoiceCommandParser {
             // Kiểm tra nếu người dùng chỉ muốn mở ứng dụng YouTube (không tìm kiếm video cụ thể)
             var justAppCheck = core
             for (p in listOf(
+                "mở màn hình chính ", "vào màn hình chính ", "bật màn hình chính ", "về màn hình chính ", "màn hình chính ",
+                "mở trang chủ ", "vào trang chủ ", "bật trang chủ ", "về trang chủ ", "trang chủ ",
                 "mở ứng dụng ", "bật ứng dụng ", "chạy ứng dụng ", "vào ứng dụng ",
                 "mở app ", "bật app ", "chạy app ", "vào app ",
                 "mở ", "bật ", "chạy ", "vào "
@@ -1230,7 +1239,7 @@ object VoiceCommandParser {
                     break
                 }
             }
-            if (justAppCheck == "youtube") {
+            if (justAppCheck == "youtube" || justAppCheck == "youtube trang chủ" || justAppCheck == "youtube màn hình chính") {
                 return VoiceCommand.OpenApp("youtube")
             }
 

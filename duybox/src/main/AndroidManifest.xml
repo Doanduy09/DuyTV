@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
@@ -116,11 +117,11 @@
             </intent-filter>
         </service>
 
-        <!-- Mini-Remote Màn hình khóa & Cover Screen 3.4" Z Flip5 + Đồng bộ phím cứng Âm lượng chạy nền -->
+        <!-- Mini-Remote Màn hình khóa & Cover Screen 3.4" Z Flip5 + Giọng nói "Lâm ơi" 24/7 ngay cả khi TẮT MÀN HÌNH điện thoại -->
         <service
             android:name=".DuyBoxCastSessionService"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:foregroundServiceType="mediaPlayback|microphone" />
 
         <!-- Tự khởi động thẳng vào DuyBox Ultra khi cấp nguồn ngoài (BOOT_COMPLETED & Direct-Boot an toàn) -->
         <receiver
