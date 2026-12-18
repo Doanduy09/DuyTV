@@ -294,74 +294,137 @@ object DuyAiBrainEngine {
             .trim()
     }
 
-    private fun buildWakePatterns(customWakeName: String): List<String> {
-        val foldedCustom = foldVietnamese(sanitizeWakeName(customWakeName))
-        val out = linkedSetOf<String>()
-        if (foldedCustom.isNotEmpty()) {
-            out.add("alo $foldedCustom oi")
-            out.add("hey $foldedCustom oi")
-            out.add("$foldedCustom oi")
-            out.add("hey $foldedCustom")
-            out.add("ok $foldedCustom")
-            out.add("alo $foldedCustom")
-            // Khớp biến thể mất 40ms phụ âm đầu khi chuyển tiếp mic (chỉ khớp khi đi kèm chữ "ơi" để 0 kích hoạt nhầm!)
-            if (foldedCustom == "lam") {
-                out.add("am oi")
-                out.add("nam oi")
-                out.add("ram oi")
-            } else if (!foldedCustom.contains(" ") && foldedCustom.length >= 3) {
-                val tail = foldedCustom.drop(1)
-                if (tail.length >= 2) out.add("$tail oi")
+    private data class WakePatternSpec(
+        val tokens: List<String>,
+        val isVocative: Boolean
+    )
+
+    private val NON_WAKE_FOLLOWING_WORDS = setOf(
+        "viec", "gi", "sao", "an", "on", "nguoi", "ban", "the", "vay", "nhu"
+    )
+
+    private fun hasVietnameseDiacritics(text: String): Boolean =
+        text.any { it.code > 127 && it.isLetter() }
+
+    private fun normalizeExactToken(word: String): String =
+        word.lowercase(Locale.ROOT).replace(Regex("""[^\p{L}\p{N}]+"""), "").trim()
+
+    private fun buildWakePatternSpecs(customWakeName: String, exactAccents: Boolean): List<WakePatternSpec> {
+        val cleanWake = sanitizeWakeName(customWakeName).lowercase(Locale.ROOT)
+        val wakeTokens = if (exactAccents) {
+            cleanWake.split(Regex("""\s+""")).map { normalizeExactToken(it) }.filter { it.isNotEmpty() }
+        } else {
+            foldVietnamese(cleanWake).split(" ").filter { it.isNotEmpty() }
+        }
+        val oiToken = if (exactAccents) "ơi" else "oi"
+        val out = mutableListOf<WakePatternSpec>()
+        if (wakeTokens.isNotEmpty()) {
+            out.add(WakePatternSpec(listOf("alo") + wakeTokens + oiToken, isVocative = true))
+            out.add(WakePatternSpec(listOf("hey") + wakeTokens + oiToken, isVocative = true))
+            out.add(WakePatternSpec(wakeTokens + oiToken, isVocative = true))
+            out.add(WakePatternSpec(listOf("hey") + wakeTokens, isVocative = true))
+            out.add(WakePatternSpec(listOf("ok") + wakeTokens, isVocative = true))
+            out.add(WakePatternSpec(listOf("alo") + wakeTokens, isVocative = true))
+            val foldedWake = foldVietnamese(cleanWake)
+            if (foldedWake == "lam") {
+                if (exactAccents) {
+                    out.add(WakePatternSpec(listOf("âm", "ơi"), isVocative = true))
+                    out.add(WakePatternSpec(listOf("năm", "ơi"), isVocative = true))
+                    out.add(WakePatternSpec(listOf("râm", "ơi"), isVocative = true))
+                } else {
+                    out.add(WakePatternSpec(listOf("am", "oi"), isVocative = true))
+                    out.add(WakePatternSpec(listOf("nam", "oi"), isVocative = true))
+                    out.add(WakePatternSpec(listOf("ram", "oi"), isVocative = true))
+                }
+            } else if (wakeTokens.size == 1 && wakeTokens[0].length >= 3) {
+                val tail = wakeTokens[0].drop(1)
+                if (tail.length >= 2) out.add(WakePatternSpec(listOf(tail, oiToken), isVocative = true))
             }
-            out.add(foldedCustom)
+            out.add(WakePatternSpec(wakeTokens, isVocative = false))
         }
-        out.add("duy box")
-        return out.toList()
+        out.add(WakePatternSpec(listOf("duy", "box"), isVocative = true))
+        return out.sortedByDescending { it.tokens.size }
     }
 
-    fun containsWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): Boolean {
-        val folded = foldVietnamese(raw)
-        if (folded.isEmpty()) return false
-        return buildWakePatterns(customWakeName).any { pat ->
-            folded == pat ||
-                folded.startsWith("$pat ") ||
-                folded.endsWith(" $pat") ||
-                folded.contains(" $pat ")
-        }
-    }
-
-    fun stripWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): String {
+    // [VERIFIED-GOLDEN: vietnamese-diacritic-wake-guard | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    /**
+     * Khóa chặt dấu tiếng Việt & vị trí từ đánh thức:
+     * - Khi STT trả câu có dấu tiếng Việt và tên trợ lý có dấu ("Lâm"), TUYỆT ĐỐI KHÔNG bắt nhầm chữ "làm"
+     *   trong "đã làm việc ở...", "đi làm", "làm sao", "làm gì"!
+     * - Cụm gọi có "ơi" ("Lâm ơi") cho phép xuất hiện trong 8 từ đầu (lọc sạch vài từ tạp âm TV đi trước) hoặc cuối câu ngắn.
+     * - Tên đơn không có "ơi" ("Lâm mở VTV3") chỉ nhận ở đầu câu ngắn (<= 12 từ) và không đứng trước "việc/gì/sao/ăn/ơn".
+     */
+    internal fun findWakeSpan(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): IntRange? {
         val trimmed = raw.trim()
-        val folded = foldVietnamese(trimmed)
+        if (trimmed.isEmpty()) return null
         val originalWords = trimmed.split(Regex("""[\s,.:;!?]+""")).filter { it.isNotEmpty() }
+        if (originalWords.isEmpty()) return null
+
+        val cleanWake = sanitizeWakeName(customWakeName)
+        val exactAccents = hasVietnameseDiacritics(trimmed) && hasVietnameseDiacritics(cleanWake)
+        val compareWords = if (exactAccents) {
+            originalWords.map { normalizeExactToken(it) }
+        } else {
+            originalWords.map { foldVietnamese(it) }
+        }
         val foldedWords = originalWords.map { foldVietnamese(it) }
-        val patterns = buildWakePatterns(customWakeName).sortedByDescending { it.length }
-        for (pat in patterns) {
-            if (folded == pat) return ""
-            val patWords = pat.split(" ").filter { it.isNotEmpty() }
-            if (patWords.isEmpty() || patWords.size > foldedWords.size) continue
-            for (idx in 0..(foldedWords.size - patWords.size)) {
+        val specs = buildWakePatternSpecs(cleanWake, exactAccents)
+
+        for (spec in specs) {
+            val pat = spec.tokens
+            if (pat.isEmpty() || pat.size > compareWords.size) continue
+            for (idx in 0..(compareWords.size - pat.size)) {
                 var matched = true
-                for (j in patWords.indices) {
-                    if (foldedWords[idx + j] != patWords[j]) {
+                for (j in pat.indices) {
+                    val wordToCheck = if (pat[j] in setOf("alo", "hey", "ok", "duy", "box")) {
+                        foldedWords[idx + j]
+                    } else {
+                        compareWords[idx + j]
+                    }
+                    if (wordToCheck != pat[j]) {
                         matched = false
                         break
                     }
                 }
-                if (matched) {
-                    val after = originalWords.drop(idx + patWords.size).joinToString(" ").trim()
-                    if (after.isNotEmpty()) return after
-                    val before = originalWords.take(idx).joinToString(" ").trim()
-                    val beforeFolded = foldVietnamese(before)
-                    if (beforeFolded in setOf("", "alo", "a lo", "e", "nay", "oi", "em", "anh")) {
-                        return ""
+                if (!matched) continue
+
+                val endIdxExclusive = idx + pat.size
+                if (spec.isVocative) {
+                    val atStartWindow = idx <= 7
+                    val atShortTail = endIdxExclusive == compareWords.size && compareWords.size <= 8
+                    if (atStartWindow || atShortTail) {
+                        return idx until endIdxExclusive
                     }
-                    return before
+                } else {
+                    val validStart = idx == 0 || (idx == 1 && foldedWords[0] in setOf("alo", "e", "nay", "oi"))
+                    val nextFolded = foldedWords.getOrNull(endIdxExclusive).orEmpty()
+                    if (validStart && compareWords.size <= 12 && nextFolded !in NON_WAKE_FOLLOWING_WORDS) {
+                        return idx until endIdxExclusive
+                    }
                 }
             }
         }
-        return trimmed
+        return null
     }
+
+    fun containsWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): Boolean =
+        findWakeSpan(raw, customWakeName) != null
+
+    fun stripWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): String {
+        val trimmed = raw.trim()
+        val originalWords = trimmed.split(Regex("""[\s,.:;!?]+""")).filter { it.isNotEmpty() }
+        val span = findWakeSpan(trimmed, customWakeName) ?: return trimmed
+        if (span.first == 0 && span.last == originalWords.lastIndex) return ""
+        val after = originalWords.drop(span.last + 1).joinToString(" ").trim()
+        if (after.isNotEmpty()) return after
+        val before = originalWords.take(span.first).joinToString(" ").trim()
+        val beforeFolded = foldVietnamese(before)
+        if (beforeFolded in setOf("", "alo", "a lo", "e", "nay", "oi", "em", "anh")) {
+            return ""
+        }
+        return before
+    }
+    // [/VERIFIED-GOLDEN]
 
     fun loadMemories(context: Context): List<FamilyMemoryItem> {
         val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

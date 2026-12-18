@@ -743,9 +743,28 @@ internal fun DuyBoxUltraHome(
         }
     }
 
+    DisposableEffect(Unit) {
+        VoiceAntiNoiseBridge.onRequestOpenYouTubeTvHub = {
+            showYouTubeHubPanel = true
+        }
+        onDispose {
+            VoiceAntiNoiseBridge.onRequestOpenYouTubeTvHub = null
+        }
+    }
+
     val openRealYouTubeNow: () -> Unit = {
-        val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
-        statusBanner = msg
+        val hasExtHdmi = externalTv != null
+        if (hasExtHdmi || activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
+            val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+            statusBanner = msg
+        } else {
+            // Đang điều khiển Tivi qua Wi-Fi (SHIELD TV / Tivi SHARP): mở YouTube TV trên Tivi & bật Bảng Điều Khiển + Chọn Video YouTube đồng bộ ngay trong DuyBox (không nhảy sang YouTube di động lệch giao diện!)
+            showYouTubeHubPanel = true
+            scope.launch {
+                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
+                statusBanner = "$msg · Chọn video hoặc dùng D-Pad điều khiển trực tiếp Tivi"
+            }
+        }
     }
 
     val playChannelCardSmart: (QuickChannelCard) -> Unit = { card ->
@@ -1798,7 +1817,7 @@ private fun TvBoxLauncherContent(
         !isLocal && activeTvLive.playing && activeTvLive.episode.isNotBlank() ->
             "${activeTvLive.episode} · Đang phát không dây trên $activeTargetName"
         !isLocal && isTargetReachable ->
-            "Wi-Fi cùng mạng → $activeTargetName · Bấm YouTube mở thẳng YouTube thật trên máy để Cast / Chia sẻ 1 chạm!"
+            "Wi-Fi cùng mạng → $activeTargetName · Bấm hoặc nói \"Mở YouTube\" để mở YouTube 4K trên Tivi & điều khiển đồng bộ!"
         !isLocal ->
             "$activeTargetName ($activeTargetIp) đang nghỉ — bấm kênh hoặc DuyTV để đánh thức Tivi"
         else ->
@@ -1905,7 +1924,7 @@ private fun TvBoxLauncherContent(
                         onClick = onOpenDuyTvHub
                     )
                     HeroPillButton(
-                        label = "▶️ Mở YouTube Thật (Liên Kết TV)",
+                        label = if (hasHdmi || isLocal) "▶️ Mở YouTube 4K" else "▶️ YouTube 4K Trên $activeTargetName",
                         bgColor = Color(0xFFB91C1C),
                         borderColor = Color(0x88FCA5A5),
                         onClick = onOpenRealYouTube
@@ -3041,7 +3060,11 @@ private fun YouTubeTvHubOverlay(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallBtn("📺 Mở App YT trên TV", onOpenNativeYouTubeOnTv)
+                    SmallBtn("📺 Trang chủ YT TV", onOpenNativeYouTubeOnTv)
+                    SmallBtn("📱 App YT Máy") {
+                        val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+                        onFeedback(msg)
+                    }
                     SmallBtn("✕ ĐÓNG", onClose)
                 }
             }
@@ -3179,19 +3202,25 @@ private fun YouTubeTvHubOverlay(
                 }
             }
 
-            // Thanh điều khiển nhanh khi YouTube đang phát trên Tivi
+            // Thanh D-Pad Điều Khiển Trực Tiếp Con Trỏ Trên Màn Hình YouTube Của Tivi (đồng bộ 100% với Tivi!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF161F33))
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SmallBtn("↩ Back TV") { onDpad("BACK") }
-                SmallBtn("⏯ Tạm dừng/Phát") { onDpad("PLAY_PAUSE") }
-                SmallBtn("🏠 Home TV") { onDpad("HOME") }
+                SmallBtn("↩ Back") { onDpad("BACK") }
+                SmallBtn("◄") { onDpad("LEFT") }
+                SmallBtn("▲") { onDpad("UP") }
+                SmallBtn("OK") { onDpad("CENTER") }
+                SmallBtn("▼") { onDpad("DOWN") }
+                SmallBtn("►") { onDpad("RIGHT") }
+                SmallBtn("⏯") { onDpad("PLAY_PAUSE") }
+                SmallBtn("🏠 Home") { onDpad("HOME") }
             }
         }
     }
