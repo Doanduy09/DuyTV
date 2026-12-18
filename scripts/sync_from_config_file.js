@@ -4,16 +4,42 @@ const path = require('path');
 const rootDir = path.join(__dirname, '..');
 const dotConfigPath = path.join(rootDir, '.config');
 const sourcesJsonPath = path.join(rootDir, 'config', 'sources.json');
+const envConfigLink = (process.env.CONFIG_LINK || '').trim();
 
-if (!fs.existsSync(dotConfigPath)) {
-    console.log('File .config không tồn tại, bỏ qua đồng bộ.');
+(async () => {
+let extraLines = [];
+if (envConfigLink) {
+    const tokens = envConfigLink.split(/[\r\n,\s]+/).map(s => s.trim()).filter(Boolean);
+    if (tokens.length === 1 && /^https?:\/\//i.test(tokens[0]) &&
+        (/\.(config|txt)(\?|$)/i.test(tokens[0]) || /\/(raw|gist|paste)/i.test(tokens[0]))) {
+        try {
+            const resp = await fetch(tokens[0], { signal: AbortSignal.timeout(10000) });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const body = await resp.text();
+            extraLines = body.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('#'));
+            console.log(`Đã tải ${extraLines.length} dòng cấu hình từ CONFIG_LINK (${tokens[0]}).`);
+        } catch (err) {
+            console.error(`Không tải được file CONFIG_LINK (${tokens[0]}): ${err.message}`);
+            process.exit(1);
+        }
+    } else {
+        extraLines = tokens;
+    }
+}
+
+if (!fs.existsSync(dotConfigPath) && extraLines.length === 0) {
+    console.log('File .config không tồn tại và CONFIG_LINK trống, bỏ qua đồng bộ.');
     process.exit(0);
 }
 
-const content = fs.readFileSync(dotConfigPath, 'utf8');
-const lines = content.split(/\r?\n/)
+const content = fs.existsSync(dotConfigPath) ? fs.readFileSync(dotConfigPath, 'utf8') : '';
+const fileLines = content.split(/\r?\n/)
     .map(line => line.trim())
     .filter(line => line.length > 0 && !line.startsWith('#'));
+const lines = Array.from(new Set([...fileLines, ...extraLines]));
+if (extraLines.length > 0 && lines.join('\n') !== fileLines.join('\n')) {
+    fs.writeFileSync(dotConfigPath, lines.join('\n') + '\n', 'utf8');
+}
 
 console.log(`Đã đọc ${lines.length} đường link từ file .config:`, lines);
 
@@ -113,3 +139,7 @@ lines.forEach((url, idx) => {
 sourcesConfig.last_updated = new Date().toISOString().split('T')[0];
 fs.writeFileSync(sourcesJsonPath, JSON.stringify(sourcesConfig, null, 2), 'utf8');
 console.log('✅ Đã cập nhật xong toàn bộ nguồn từ file .config vào sources.json!');
+})().catch(err => {
+    console.error(err);
+    process.exit(1);
+});

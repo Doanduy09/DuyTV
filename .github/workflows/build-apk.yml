@@ -56,6 +56,7 @@ jobs:
           node --check scripts/wallpapers_sync.js
           node --check scripts/health_check.js
           node --check scripts/clean_old_releases.js
+          node --check scripts/sync_from_config_file.js
           node scripts/test_auto_pilot_logic.js
 
       - name: Đọc phiên bản APK từ Gradle
@@ -79,6 +80,8 @@ jobs:
           NODE
 
       - name: Tự động phân tích nguồn từ file .config
+        env:
+          CONFIG_LINK: ${{ inputs.config_link }}
         run: |
           node scripts/sync_from_config_file.js
 
@@ -86,6 +89,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          [ -f .config ] && git add .config || true
           git add config/sources.json
           if ! git diff --cached --quiet; then
             git commit -m "chore: đồng bộ nguồn từ file .config [skip ci]"
@@ -143,33 +147,60 @@ jobs:
           echo "SHA-256 CI Launcher: $LAUNCHER_SHA256"
           echo "SHA-256 CI DuyBox Ultra: $DUYBOX_SHA256"
 
-      - name: Kiểm tra chữ ký APK với bản OTA hiện hành
+      - name: Kiểm tra chữ ký bộ 3 APK & đối chiếu bản OTA hiện hành
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
-          previous_tag=$(node -p "const v = require('./config/version.json'); 'v' + v.versionName + '-build-' + v.versionCode")
-          gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern DuyTV-Full-Latest.apk --output "$RUNNER_TEMP/previous-duytv.apk"
           fingerprint() {
-            "$signer" verify "$1" || return
+            "$signer" verify "$1" || return 1
             LC_ALL=C keytool -J-Duser.language=en -J-Duser.country=US -printcert -jarfile "$1" |
               awk '/SHA256:/ {gsub(/:/, "", $NF); print toupper($NF)}' | sort -u
           }
-          old_cert=$(fingerprint "$RUNNER_TEMP/previous-duytv.apk")
-          new_cert=$(fingerprint release_apk/DuyTV-Full-Latest.apk)
-          echo "SHA-256 chứng chỉ OTA hiện hành: $old_cert"
-          echo "SHA-256 chứng chỉ APK mới: $new_cert"
-          if [ -z "$old_cert" ] || [ "$old_cert" != "$new_cert" ]; then
-            echo "::error::Chữ ký APK không khớp với bản OTA hiện hành."
+          cert_app=$(fingerprint release_apk/DuyTV-Full-Latest.apk)
+          cert_launcher=$(fingerprint release_apk/DuyLauncher-Latest.apk)
+          cert_duybox=$(fingerprint release_apk/DuyBox-Ultra-Latest.apk)
+          echo "SHA-256 chứng chỉ DuyTV-Full-Latest.apk:  $cert_app"
+          echo "SHA-256 chứng chỉ DuyLauncher-Latest.apk: $cert_launcher"
+          echo "SHA-256 chứng chỉ DuyBox-Ultra-Latest.apk: $cert_duybox"
+          if [ -z "$cert_app" ] || [ "$cert_app" != "$cert_launcher" ] || [ "$cert_app" != "$cert_duybox" ]; then
+            echo "::error::Chữ ký giữa 3 gói APK mới (DuyTV, DuyLauncher, DuyBox) không hợp lệ hoặc không đồng nhất."
             exit 1
           fi
 
-      - name: Lưu trữ APK lên GitHub Artifacts
+          previous_tag=$(node -p "const v = require('./config/version.json'); 'v' + v.versionName + '-build-' + v.versionCode")
+          prev_apk="$RUNNER_TEMP/previous-duytv.apk"
+          rm -f "$prev_apk"
+          if gh release view "$previous_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern DuyTV-Full-Latest.apk --output "$prev_apk"
+          else
+            latest_tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty' 2>/dev/null || true)
+            if [ -n "$latest_tag" ]; then
+              echo "::warning::Release $previous_tag không tồn tại; fallback sang bản mới nhất ($latest_tag) để đối chiếu chữ ký OTA."
+              gh release download "$latest_tag" --repo "$GITHUB_REPOSITORY" --pattern DuyTV-Full-Latest.apk --output "$prev_apk"
+            else
+              echo "::warning::Kho chưa có Release nào (0 releases) — bỏ qua tải bản cũ, đã xác thực chữ ký cả 3 APK mới."
+            fi
+          fi
+          if [ -f "$prev_apk" ]; then
+            old_cert=$(fingerprint "$prev_apk")
+            echo "SHA-256 chứng chỉ OTA hiện hành: $old_cert"
+            if [ -z "$old_cert" ] || [ "$old_cert" != "$cert_app" ]; then
+              echo "::error::Chữ ký APK mới không khớp với bản OTA hiện hành."
+              exit 1
+            fi
+          fi
+
+      - name: Lưu trữ bộ 3 APK lên GitHub Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: DuyTV-Full-Latest-APK
-          path: release_apk/DuyTV-Full-Latest.apk
+          path: |
+            release_apk/DuyTV-Full-Latest.apk
+            release_apk/DuyLauncher-Latest.apk
+            release_apk/DuyBox-Ultra-Latest.apk
+          if-no-files-found: error
           retention-days: 30
 
       - name: Tự động phát hành bản Release công khai

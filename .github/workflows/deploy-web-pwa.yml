@@ -35,7 +35,6 @@ jobs:
 
       - name: Thiết lập GitHub Pages
         uses: actions/configure-pages@v5
-        continue-on-error: true
 
       - name: Đóng gói thư mục web/
         uses: actions/upload-pages-artifact@v3
@@ -45,4 +44,3 @@ jobs:
       - name: Xuất bản DuyTV Everywhere Web/PWA
         id: deployment
         uses: actions/deploy-pages@v4
-        continue-on-error: true
