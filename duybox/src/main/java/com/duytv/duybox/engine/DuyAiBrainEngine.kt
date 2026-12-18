@@ -31,6 +31,7 @@ object DuyAiBrainEngine {
     )
 
     sealed class AiDispatchResult {
+        data class WakeGreeting(val wakeName: String) : AiDispatchResult()
         data class RenameAssistant(val newName: String) : AiDispatchResult()
         data class CastYouTube(val url: String, val label: String) : AiDispatchResult()
         data class TvPower(val turnOn: Boolean) : AiDispatchResult()
@@ -92,22 +93,40 @@ object DuyAiBrainEngine {
         val folded = foldVietnamese(raw)
         if (folded.isEmpty()) return false
         return buildWakePatterns(customWakeName).any { pat ->
-            folded == pat || folded.startsWith("$pat ") || folded.contains(" $pat ")
+            folded == pat ||
+                folded.startsWith("$pat ") ||
+                folded.endsWith(" $pat") ||
+                folded.contains(" $pat ")
         }
     }
 
     fun stripWakeWord(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): String {
         val trimmed = raw.trim()
         val folded = foldVietnamese(trimmed)
+        val originalWords = trimmed.split(Regex("""[\s,.:;!?]+""")).filter { it.isNotEmpty() }
+        val foldedWords = originalWords.map { foldVietnamese(it) }
         val patterns = buildWakePatterns(customWakeName).sortedByDescending { it.length }
         for (pat in patterns) {
             if (folded == pat) return ""
-            if (folded.startsWith("$pat ")) {
-                // Cắt đúng số từ tương ứng trên chuỗi gốc có dấu để giữ nguyên tiếng Việt đẹp
-                val wordCount = pat.split(" ").size
-                val originalWords = trimmed.split(Regex("""[\s,.:;!?]+""")).filter { it.isNotEmpty() }
-                if (originalWords.size > wordCount) {
-                    return originalWords.drop(wordCount).joinToString(" ").trim()
+            val patWords = pat.split(" ").filter { it.isNotEmpty() }
+            if (patWords.isEmpty() || patWords.size > foldedWords.size) continue
+            for (idx in 0..(foldedWords.size - patWords.size)) {
+                var matched = true
+                for (j in patWords.indices) {
+                    if (foldedWords[idx + j] != patWords[j]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) {
+                    val after = originalWords.drop(idx + patWords.size).joinToString(" ").trim()
+                    if (after.isNotEmpty()) return after
+                    val before = originalWords.take(idx).joinToString(" ").trim()
+                    val beforeFolded = foldVietnamese(before)
+                    if (beforeFolded in setOf("", "alo", "a lo", "e", "nay", "oi", "em", "anh")) {
+                        return ""
+                    }
+                    return before
                 }
             }
         }
@@ -170,9 +189,15 @@ object DuyAiBrainEngine {
         existingMemories: List<FamilyMemoryItem> = emptyList(),
         customWakeName: String = DEFAULT_WAKE_NAME
     ): AiDispatchResult {
+        val hadWake = containsWakeWord(rawText, customWakeName)
         val clean = stripWakeWord(rawText, customWakeName)
         val lower = clean.lowercase(Locale.ROOT)
         val folded = foldVietnamese(clean)
+
+        // 0. Nếu người dùng chỉ gọi tên đánh thức ("Lâm ơi" / "Lâm ơi có đó không" / "Lâm ơi nghe không")
+        if (hadWake && (folded.isEmpty() || folded == "oi" || folded == "co do khong" || folded == "nghe khong" || folded == "co nghe khong" || folded == "alo")) {
+            return AiDispatchResult.WakeGreeting(sanitizeWakeName(customWakeName))
+        }
 
         // 1. Đổi tên trợ lý bằng giọng nói (vd: "Lâm ơi đổi tên thành Minh", "gọi tên mới là Jarvis")
         val renameMatch = Regex(
