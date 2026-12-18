@@ -304,5 +304,10 @@ class DuyBoxUltraTest {
         assertEquals("Tivi SHARP", WirelessTvCastEngine.friendlyTvName("192.168.1.170", "AQUOS-4KTVX17"))
         assertEquals("SHIELD TV", WirelessTvCastEngine.friendlyTvName("192.168.1.218", "SHIELD"))
         assertEquals("Máy này", WirelessTvCastEngine.friendlyTvName("127.0.0.1", "Máy Cục Bộ"))
+
+        // 12. Tự động bật bảng hỏi "Truyền vào Tivi nào?" khi bấm nội dung (hoặc khi Tivi đã ghim đang tắt/ngủ!)
+        assertTrue(WirelessTvCastEngine.shouldShowTvPickerBeforeCast(askEveryTime = true, activeTargetIp = "192.168.1.218", isActiveTargetReachable = true))
+        assertTrue(!WirelessTvCastEngine.shouldShowTvPickerBeforeCast(askEveryTime = false, activeTargetIp = "192.168.1.218", isActiveTargetReachable = true))
+        assertTrue(WirelessTvCastEngine.shouldShowTvPickerBeforeCast(askEveryTime = false, activeTargetIp = "192.168.1.218", isActiveTargetReachable = false))
     }
 }

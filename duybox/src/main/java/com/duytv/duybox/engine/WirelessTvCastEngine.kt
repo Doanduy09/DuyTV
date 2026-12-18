@@ -39,6 +39,7 @@ object WirelessTvCastEngine {
     private const val KEY_TARGET_NAME = "active_target_tv_name"
     private const val KEY_TARGET_DLNA_URL = "active_target_dlna_url"
     private const val KEY_REMEMBERED_IPS = "remembered_tv_ips"
+    private const val KEY_ASK_TV_BEFORE_CAST = "ask_tv_before_cast"
 
     const val LOCAL_HOST_IP = "127.0.0.1"
 
@@ -164,6 +165,38 @@ object WirelessTvCastEngine {
         val saved = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_REMEMBERED_IPS, emptySet()).orEmpty()
         return saved + setOf("192.168.1.218", "192.168.1.170")
+    }
+
+    fun rememberDiscoveredIps(context: Context, ips: Collection<String>) {
+        val valid = ips.map { it.trim() }.filter { it.isNotEmpty() && it != LOCAL_HOST_IP }
+        if (valid.isEmpty()) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val merged = getRememberedIps(context).toMutableSet().apply { addAll(valid) }
+        prefs.edit().putStringSet(KEY_REMEMBERED_IPS, merged).apply()
+    }
+
+    /**
+     * Mặc định BẬT "Hỏi truyền vào Tivi nào khi bấm nội dung" (chuẩn YouTube / Smart View).
+     * Nếu người dùng chọn "Ghi nhớ Tivi này", lần sau sẽ truyền thẳng — TRỪ KHI Tivi đó đang tắt/mất kết nối
+     * thì hệ thống tự động bật lại bảng chọn Tivi để không bị treo!
+     */
+    fun isAskTvBeforeCastEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ASK_TV_BEFORE_CAST, true)
+
+    fun setAskTvBeforeCastEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ASK_TV_BEFORE_CAST, enabled).apply()
+    }
+
+    fun shouldShowTvPickerBeforeCast(
+        askEveryTime: Boolean,
+        activeTargetIp: String,
+        isActiveTargetReachable: Boolean
+    ): Boolean {
+        if (askEveryTime) return true
+        val clean = activeTargetIp.trim()
+        return clean != LOCAL_HOST_IP && !isActiveTargetReachable
     }
 
     fun parseEurekaDeviceName(jsonRaw: String): String? {
@@ -400,11 +433,13 @@ object WirelessTvCastEngine {
             emptyList()
         }
 
-        (initialFound + extraFound)
+        val merged = (initialFound + extraFound)
             .distinctBy { it.ip }
             .sortedWith(compareByDescending<WirelessTvDevice> { !it.isLocal && it.duyTvOnline }
                 .thenByDescending { it.duyTvOnline }
                 .thenByDescending { it.googleCastReady })
+        rememberDiscoveredIps(context, merged.filter { !it.isLocal }.map { it.ip })
+        merged
     }
 
     suspend fun pollActiveTvStatus(context: Context): CecAndTvControlBridge.DuyTvLiveStatus =
@@ -594,20 +629,47 @@ object WirelessTvCastEngine {
         }
 
     /**
-     * Mở nhanh trình chiếu không dây gốc của máy (Samsung Smart View / Wireless DeX / Android Cast).
+     * Mở nhanh trình chiếu không dây gốc theo từng hãng điện thoại:
+     * - Samsung One UI 6/7: Smart View (`SMARTMIRRORING_SETTINGS` / `LAUNCH_WFD_PICKER_DLG`)
+     * - Xiaomi HyperOS: MiPlay / Wireless Display (`miui.intent.action.MIPLAY`)
+     * - OPPO / Vivo / Motorola / Pixel / Android chuẩn: `ACTION_CAST_SETTINGS` / `WIFI_DISPLAY_SETTINGS`
      */
     fun openSystemWirelessCastOrSmartView(context: Context): String {
         val candidates = listOf(
             Intent("com.samsung.wfd.LAUNCH_WFD_PICKER_DLG").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("com.samsung.intent.action.SMARTMIRRORING_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("miui.intent.action.MIPLAY").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent("android.settings.WIFI_DISPLAY_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
         for (intent in candidates) {
             try {
                 context.startActivity(intent)
-                return "📡 Đã mở trình chiếu không dây (Smart View / Wireless Cast)!"
+                return "🪞 Đã mở trình chiếu màn hình (Smart View / Miracast / Wireless Cast)!"
             } catch (_: Exception) {}
         }
         return "⚠️ Kéo thanh thông báo xuống để mở Smart View / Truyền màn hình."
+    }
+
+    /**
+     * Mở menu ẩn Smart View Labs trên Samsung One UI 6/7 (`SEC_LABS_SETTINGS`) để bật hỗ trợ Chromecast cho SHIELD/Google TV.
+     */
+    fun openSamsungSmartViewLabs(context: Context): String {
+        val intents = listOf(
+            Intent("com.sec.android.intent.action.SEC_LABS_SETTINGS")
+                .setPackage("com.samsung.android.smartmirroring")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent().setClassName(
+                "com.samsung.android.smartmirroring",
+                "com.samsung.android.smartmirroring.settings.LabsActivity"
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        for (i in intents) {
+            try {
+                context.startActivity(i)
+                return "🧪 Đã mở Smart View Labs — hãy bật 'Chromecast support' để Smart View thấy mọi Android TV!"
+            } catch (_: Exception) {}
+        }
+        return openSystemWirelessCastOrSmartView(context)
     }
 }
