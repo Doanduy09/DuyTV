@@ -249,6 +249,7 @@ object LanMediaServer {
                     val resp = JSONObject()
                         .put("status", "ok")
                         .put("app", "DuyTV")
+                        .put("device_name", HardwareOptimizer.getDeviceFriendlyName(context))
                         .put("version", BuildConfig.VERSION_NAME)
                         .put("screen", MainActivity.activeScreenName)
                         .put("playing", MainActivity.isVideoActivelyPlaying)

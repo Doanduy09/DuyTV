@@ -518,5 +518,10 @@ class DuyBoxUltraTest {
             WirelessTvCastEngine.extractFirstHttpUrl("Thời sự VTV1 trực tiếp: https://www.youtube.com/live/ZyXwVuTs987?feature=share")
         )
         assertNull(WirelessTvCastEngine.extractFirstHttpUrl("Không có đường dẫn http nào"))
+
+        // 4. v4.0.2: Không gán nhầm Loa Bose Soundbar (nhận IP DHCP .170) thành Tivi SHARP (.169)
+        assertEquals("Bose Smart Ultra Soundbar", WirelessTvCastEngine.friendlyTvName("192.168.1.170", "Bose Smart Ultra Soundbar"))
+        assertTrue(WirelessTvCastEngine.isAudioOnlyCastDevice("Bose Smart Ultra Soundbar"))
+        assertEquals("Tivi SHARP", WirelessTvCastEngine.friendlyTvName("192.168.1.169", "DuyTV (Tivi Sharp)"))
     }
 }
