@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -502,11 +504,23 @@ internal fun DuyBoxUltraHome(
                 }
             }
 
-            // Dòng trạng thái giọng nói / thông báo mảnh, gọn
-            val alertMsg = powerGuard.alertMessage
+    val anyOverlayOpen = showSettingsPanel || showAiPanel || showWirelessPanel || showAllAppsPanel
+    BackHandler(enabled = anyOverlayOpen) {
+        showSettingsPanel = false
+        showAiPanel = false
+        showWirelessPanel = false
+        showAllAppsPanel = false
+    }
+
+    // Dòng trạng thái giọng nói / thông báo mảnh, gọn (chỉ cảnh báo đỏ khi thật sự quá nhiệt >=45°C hoặc lỗi nguồn)
+            val criticalAlert = if (powerGuard.isThermalCritical || powerGuard.alertMessage?.contains("NGUỒN") == true) {
+                powerGuard.alertMessage
+            } else {
+                null
+            }
             Text(
-                text = alertMsg ?: statusBanner,
-                color = if (alertMsg != null) Color(0xFFF87171) else Color(0xFF94A3B8),
+                text = criticalAlert ?: statusBanner,
+                color = if (criticalAlert != null) Color(0xFFF87171) else Color(0xFF93C5FD),
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -820,31 +834,38 @@ private fun TvBoxLauncherContent(
                     modifier = Modifier.clickable(onClick = onOpenAllApps)
                 )
             }
+            val appsRowState = rememberLazyListState()
+            LaunchedEffect(installedApps.size) {
+                if (installedApps.isNotEmpty()) appsRowState.scrollToItem(0)
+            }
             LazyRow(
+                state = appsRowState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
                 items(installedApps.take(10), key = { it.packageName }) { app ->
                     AppDockTile(app = app, onClick = { onLaunchApp(app) })
                 }
-                item(key = "all_apps_more") {
-                    val inter = remember { MutableInteractionSource() }
-                    val foc by inter.collectIsFocusedAsState()
-                    Column(
-                        modifier = Modifier
-                            .size(width = 86.dp, height = 92.dp)
-                            .scale(if (foc) 1.07f else 1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (foc) Color(0xFF0284C7) else Color(0xFF151E30))
-                            .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x3394A3B8), RoundedCornerShape(16.dp))
-                            .clickable(interactionSource = inter, indication = null, onClick = onOpenAllApps)
-                            .padding(8.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text("⊞", color = Color.White, fontSize = 26.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Tất cả App", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                if (installedApps.isNotEmpty()) {
+                    item(key = "all_apps_more") {
+                        val inter = remember { MutableInteractionSource() }
+                        val foc by inter.collectIsFocusedAsState()
+                        Column(
+                            modifier = Modifier
+                                .size(width = 86.dp, height = 92.dp)
+                                .scale(if (foc) 1.07f else 1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (foc) Color(0xFF0284C7) else Color(0xFF151E30))
+                                .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x3394A3B8), RoundedCornerShape(16.dp))
+                                .clickable(interactionSource = inter, indication = null, onClick = onOpenAllApps)
+                                .padding(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text("⊞", color = Color.White, fontSize = 26.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Text("Tất cả App", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
                 }
             }

@@ -54,7 +54,8 @@ object UniversalThermalPowerGuard {
         val alert = when {
             voltageAlert != null -> voltageAlert
             critical -> String.format(Locale.US, "🔥 QUÁ NHIỆT %.1f°C — bật quạt 100%% hoặc giảm độ sáng/bitrate ngay!", tempC)
-            warning -> String.format(Locale.US, "🌡️ Máy ấm %.1f°C (>42°C) — khuyến nghị bật quạt tản nhiệt & nền đen OLED.", tempC)
+            warning && tempC >= 42f -> String.format(Locale.US, "🌡️ Máy ấm %.1f°C (>=42°C) — khuyến nghị bật quạt tản nhiệt & nền đen OLED.", tempC)
+            warning -> String.format(Locale.US, "🌡️ SoC đang ấm (Pin %.1f°C) — quạt tản nhiệt tự động đang chạy.", tempC)
             else -> null
         }
 
