@@ -62,6 +62,7 @@ class DuyTvApplication : Application(), ImageLoaderFactory {
                 com.duytv.app.util.LanCommandReceiver.start(appCtx)
                 com.duytv.app.util.LanMediaServer.start(appCtx)
                 com.duytv.app.util.DlnaMediaRenderer.start(appCtx)
+                com.duytv.app.service.LanCastKeepAliveService.startIfTvDevice(appCtx)
             }, 600L)
         }
     }

@@ -169,6 +169,10 @@ class MainActivity : ComponentActivity() {
         internal fun wakeTvScreen(context: android.content.Context?) {
             val appCtx = context?.applicationContext ?: activeInstance?.get()?.applicationContext ?: return
             try {
+                // Báo trước cho DuyLauncher trên Tivi Sharp biết đây là đánh thức từ truyền điện thoại (không tự giật về Home!)
+                appCtx.sendBroadcast(android.content.Intent("com.duytv.ACTION_REMOTE_CAST_WAKE"))
+            } catch (_: Exception) {}
+            try {
                 val pm = appCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager ?: return
                 @Suppress("DEPRECATION")
                 val wl = pm.newWakeLock(
