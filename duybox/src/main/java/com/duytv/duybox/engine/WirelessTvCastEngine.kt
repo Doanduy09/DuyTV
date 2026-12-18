@@ -1004,8 +1004,32 @@ object WirelessTvCastEngine {
         val initialTargetName = getActiveTargetName(appCtx)
 
         if (extractedUrl == null && mediaUri == null) {
+            val geminiSuggestions = PhoneGeminiBridgeEngine.parseSharedGeminiResponse(sharedText)
+            if (geminiSuggestions.size == 1) {
+                val single = geminiSuggestions.first()
+                mainHandler.post {
+                    Toast.makeText(appCtx, "✨ Đang chiếu gợi ý từ Gemini lên $initialTargetName...", Toast.LENGTH_SHORT).show()
+                }
+                bgBeamScope.launch {
+                    if (!isSessionLocked() && isAutoConnectTvEnabled(appCtx)) {
+                        try { tryAutoReconnectSavedTv(appCtx) } catch (_: Exception) {}
+                    }
+                    val msg = VoiceAntiNoiseBridge.executeGeminiSuggestionOnTv(appCtx, single)
+                    mainHandler.post { Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show() }
+                }
+                return
+            } else if (geminiSuggestions.size > 1) {
+                PhoneGeminiBridgeEngine.publishSharedSuggestions(geminiSuggestions)
+                try {
+                    val pickerIntent = Intent(appCtx, com.duytv.duybox.MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    appCtx.startActivity(pickerIntent)
+                } catch (_: Exception) {}
+                return
+            }
             mainHandler.post {
-                Toast.makeText(appCtx, "⚠️ Không tìm thấy link video hoặc tệp để chiếu lên Tivi", Toast.LENGTH_SHORT).show()
+                Toast.makeText(appCtx, "⚠️ Không tìm thấy link video hoặc gợi ý phim để chiếu lên Tivi", Toast.LENGTH_SHORT).show()
             }
             return
         }

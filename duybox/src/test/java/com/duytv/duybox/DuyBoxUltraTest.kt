@@ -677,5 +677,63 @@ class DuyBoxUltraTest {
                 alarmVolume = 11
             )
         )
+
+        // 8. v4.2.0: Phối hợp AI & Google Gemini trên điện thoại (2 chiều) + Ngữ cảnh đời sống 0ms + Đa mệnh đề liên tiếp
+        assertTrue(DuyAiBrainEngine.classifyIntent("Em hãy mở Gemini cho anh") is DuyAiBrainEngine.AiDispatchResult.LaunchPhoneGeminiLive)
+        assertTrue(DuyAiBrainEngine.classifyIntent("Gemini Live") is DuyAiBrainEngine.AiDispatchResult.LaunchPhoneGeminiLive)
+
+        val askGem = DuyAiBrainEngine.classifyIntent("Lâm ơi hỏi Gemini phim Mai nói về nội dung gì")
+        assertTrue(askGem is DuyAiBrainEngine.AiDispatchResult.AskPhoneGemini && askGem.question.contains("phim Mai"))
+
+        val smartQ = DuyAiBrainEngine.classifyIntent("Lâm ơi gợi ý cho anh phim hành động nào hay tối nay")
+        assertTrue(smartQ is DuyAiBrainEngine.AiDispatchResult.ContextualSmartQuery)
+
+        // Ngữ cảnh đời sống tự nhiên 0ms không cần lệnh cứng
+        val tooLoud = DuyAiBrainEngine.classifyIntent("Lâm ơi hơi ồn")
+        assertTrue(tooLoud is DuyAiBrainEngine.AiDispatchResult.TvVolume && tooLoud.delta < 0)
+
+        val babySleep = DuyAiBrainEngine.classifyIntent("Lâm ơi con đang ngủ")
+        assertTrue(babySleep is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv && babySleep.command == "âm lượng 15")
+
+        val newsCmd = DuyAiBrainEngine.classifyIntent("Bật thời sự")
+        assertTrue(newsCmd is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv && newsCmd.command == "mở kênh vtv1")
+
+        val watchedEp = DuyAiBrainEngine.classifyIntent("Lâm ơi tập này coi rồi")
+        assertTrue(watchedEp is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv && watchedEp.command == "tập tiếp")
+
+        val footballAsk = DuyAiBrainEngine.classifyIntent("Hôm nay có trận bóng đá nào không")
+        assertTrue(footballAsk is DuyAiBrainEngine.AiDispatchResult.LiveFootballAdvisor && !footballAsk.autoPlayLive)
+
+        val footballPlay = DuyAiBrainEngine.classifyIntent("Em hãy mở trận đang đá cho anh")
+        assertTrue(footballPlay is DuyAiBrainEngine.AiDispatchResult.LiveFootballAdvisor && footballPlay.autoPlayLive)
+
+        val resumeMovie = DuyAiBrainEngine.classifyIntent("Em hãy mở tiếp phim đang xem dở cho anh")
+        assertTrue(resumeMovie is DuyAiBrainEngine.AiDispatchResult.ResumeContinueWatching)
+
+        val multiClause = DuyAiBrainEngine.classifyIntent("Lâm ơi nhỏ tiếng xuống rồi mở đài Vĩnh Long cho anh")
+        assertTrue(multiClause is DuyAiBrainEngine.AiDispatchResult.MultiStepCommands && multiClause.steps.size == 2)
+
+        // Giải mã văn bản Chia sẻ ngược từ App Google Gemini -> DuyBox -> Tivi
+        val geminiSharedText = """
+            Dưới đây là 2 bộ phim kiếm hiệp kinh điển bạn nên xem tối nay hoặc xem thời sự trên VTV1:
+            1. **Thiên Long Bát Bộ** - Siêu phẩm võ thuật Kim Dung.
+            2. “Thần Điêu Đại Hiệp” - Tình cảm lãng mạn.
+        """.trimIndent()
+        val suggestions = com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseSharedGeminiResponse(geminiSharedText)
+        assertEquals(3, suggestions.size)
+        assertEquals("mở kênh vtv1", suggestions[0].commandOrQuery)
+        assertEquals("mở phim Thiên Long Bát Bộ", suggestions[1].commandOrQuery)
+        assertEquals("mở phim Thần Điêu Đại Hiệp", suggestions[2].commandOrQuery)
+
+        // Giải mã JSON đa hành động của Gemini 2.5 Brain
+        val brainDecision = com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseGeminiBrainJson(
+            """```json
+            {"action":"multi","tts_reply":"Dạ em hạ âm lượng và mở VTV3 ngay ạ","actions":[{"action":"set_volume_percent","target":"20"},{"action":"play_tv","query":"VTV3"}]}
+            ```"""
+        )
+        assertNotNull(brainDecision)
+        assertEquals(2, brainDecision!!.subActions.size)
+        assertEquals("VTV3", brainDecision.subActions[1].query)
+        assertEquals("http://192.168.1.239:8100/v1/chat/completions", com.duytv.duybox.engine.PhoneGeminiBridgeEngine.normalizeLanAiUrl("192.168.1.239:8100"))
     }
 }

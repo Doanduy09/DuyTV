@@ -43,6 +43,12 @@ object DuyAiBrainEngine {
         data class ForwardToDuyTv(val command: String) : AiDispatchResult()
         data class MemorySaved(val reply: String) : AiDispatchResult()
         data class MemoryRecall(val reply: String) : AiDispatchResult()
+        object LaunchPhoneGeminiLive : AiDispatchResult()
+        data class AskPhoneGemini(val question: String) : AiDispatchResult()
+        data class LiveFootballAdvisor(val autoPlayLive: Boolean) : AiDispatchResult()
+        object ResumeContinueWatching : AiDispatchResult()
+        data class MultiStepCommands(val steps: List<String>) : AiDispatchResult()
+        data class ContextualSmartQuery(val question: String) : AiDispatchResult()
     }
 
     fun getWakeName(context: Context): String =
@@ -137,6 +143,13 @@ object DuyAiBrainEngine {
     private val REGEX_DIRECT_TRANSPORT_TV = Regex(
         """^(?:tam\s+dung|dung\s+lai|tiep\s+tuc|phat\s+tiep|kenh\s+tiep|kenh\s+sau|chuyen\s+kenh\s+tiep|kenh\s+truoc|kenh\s+lui|chuyen\s+kenh\s+truoc|tap\s+tiep(?:\s+theo)?|tap\s+sau|tap\s+truoc|ve\s+trang\s+chu|ve\s+man\s+hinh\s+chinh|thoat\s+ra|doi\s+server|doi\s+may\s+chu|doi\s+nguon|doi\s+sang\s+thuyet\s+minh|chuyen\s+thuyet\s+minh|doi\s+sang\s+vietsub|chuyen\s+vietsub|bo\s+qua\s+mo\s+dau|bat\s+phu\s+de|tat\s+phu\s+de|(?:mo\s+tap|xem\s+tap|chuyen\s+tap|tap)\s+\d+|(?:tua|lui)\s+(?:qua\s+|lai\s+|nhanh\s+|toi\s+|them\s+)?\d+\s*(?:giay|s|phut|p)?|(?:doi\s+ten\s+tro\s+ly\s+thanh|doi\s+ten\s+thanh|dat\s+ten\s+la|goi\s+ten\s+moi\s+la)\s+\S+.*)$"""
     )
+    private val REGEX_DIRECT_GEMINI_OR_CONTEXT = Regex(
+        """^(?:(?:mo|goi|bat|vao)\s+gemini(?:\s+live)?|gemini\s+live|(?:hoi|nho|tim\s+bang)\s+gemini\s+\S+.*|gemini\s+(?:oi\s+)?\S+.*|bat\s+thoi\s+su|mo\s+thoi\s+su|xem\s+thoi\s+su|tat\s+tivi\s+di\s+ngu|(?:mo|xem|chieu)\s+tran\s+(?:bong\s+da\s+|da\s+banh\s+)?dang\s+da|hom\s+nay\s+co\s+tran\s+(?:bong\s+da|da\s+banh)\s+nao.*|(?:mo|xem)\s+tiep\s+phim\s+dang\s+xem.*|(?:mo\s+lai|xem\s+tiep)\s+phim\s+hom\s+qua.*)$"""
+    )
+    private val REGEX_MULTI_CLAUSE_SPLIT = Regex("""\s+(?:xong\s+rồi|rồi|sau\s+đó)\s+""")
+    private val REGEX_OPEN_ENDED_AI_QUERY = Regex(
+        """(?:\bgợi\s+ý\b|\bgoi\s+y\b|\btư\s+vấn\b|\btu\s+van\b|\bnên\s+xem\b|\bnen\s+xem\b|\bphim\s+nào\s+hay\b|\bphim\s+nao\s+hay\b|\bcó\s+gì\s+hay\b|\bco\s+gi\s+hay\b|\bthời\s+tiết\b|\bthoi\s+tiet\b|\bnói\s+về\s+gì\b|\bnoi\s+ve\s+gi\b|\btóm\s+tắt\b|\btom\s+tat\b|\btại\s+sao\b|\btai\s+sao\b|\bvì\s+sao\b|\bvi\s+sao\b|\blà\s+ai\b|\bla\s+ai\b|\blà\s+gì\b|\bla\s+gi\b|\bkể\s+chuyện\b|\bke\s+chuyen\b)"""
+    )
     private val REGEX_EXTENDABLE_PARTIAL = Regex(
         """(?:sctv\s*[12]|vtc\s*1|(?:kenh|dai|so|tap)\s*[1-9]|\b[1-9])$"""
     )
@@ -222,7 +235,8 @@ object DuyAiBrainEngine {
             REGEX_DIRECT_SEARCH_TV.matches(coreFolded) ||
             REGEX_DIRECT_VOLUME_TV.matches(coreFolded) ||
             REGEX_DIRECT_POWER_TV.matches(coreFolded) ||
-            REGEX_DIRECT_TRANSPORT_TV.matches(coreFolded)
+            REGEX_DIRECT_TRANSPORT_TV.matches(coreFolded) ||
+            REGEX_DIRECT_GEMINI_OR_CONTEXT.matches(coreFolded)
     }
 
     /**
@@ -424,6 +438,57 @@ object DuyAiBrainEngine {
             return AiDispatchResult.RenameAssistant(candidate)
         }
 
+        // 1b. Liên kết trực tiếp với Google Gemini cài sẵn trên điện thoại ("Mở Gemini", "Gemini Live", "Hỏi Gemini ...")
+        if (folded in setOf("mo gemini", "goi gemini", "bat gemini", "vao gemini", "gemini live", "mo gemini live", "bat gemini live", "tro ly gemini")) {
+            return AiDispatchResult.LaunchPhoneGeminiLive
+        }
+        val askGeminiSource = rawAfterWake
+            .replaceFirst(Regex("""(?i)^(?:em ơi hãy|em hãy|lâm hãy|hãy|em ơi|làm ơn|vui lòng)\s+"""), "")
+            .trim()
+        val askGeminiMatch = Regex("""(?i)^(?:hỏi|hoi|nhờ|nho|tìm bằng|tim bang)\s+gemini\s+(.+)$""").find(askGeminiSource)
+            ?: Regex("""(?i)^gemini\s+(?:ơi\s+|oi\s+)?(.+)$""").find(askGeminiSource)
+        if (askGeminiMatch != null) {
+            val q = askGeminiMatch.groupValues[1].trim()
+            return if (q.isEmpty() || q.equals("live", ignoreCase = true)) {
+                AiDispatchResult.LaunchPhoneGeminiLive
+            } else {
+                AiDispatchResult.AskPhoneGemini(q)
+            }
+        }
+
+        // 1c. Đa mệnh đề liên tiếp 1 hơi thở ("nhỏ tiếng xuống rồi mở đài Vĩnh Long", "bật tivi rồi mở VTV3")
+        if (REGEX_MULTI_CLAUSE_SPLIT.containsMatchIn(clean)) {
+            val clauses = clean.split(REGEX_MULTI_CLAUSE_SPLIT)
+                .map { normalizePoliteTvCommand(it, customWakeName) }
+                .filter { it.isNotEmpty() }
+            if (clauses.size in 2..3 && clauses.all { c ->
+                    isDirectTvVoiceIntent(c, customWakeName) ||
+                        foldVietnamese(c) in setOf("hoi on", "on qua", "nho tieng", "nho tieng xuong", "giam am luong", "tang am luong", "bat thoi su")
+                }
+            ) {
+                return AiDispatchResult.MultiStepCommands(clauses)
+            }
+        }
+
+        // 1d. Trợ lý Bóng đá Trực tiếp & Xem tiếp Phim đang xem dở (0ms từ dữ liệu thật DuyTvLiveSyncEngine!)
+        if (folded.contains("mo tran dang da") || folded.contains("mo tran bong da dang da") ||
+            folded.contains("chieu tran dang da") || folded.contains("xem tran dang da")
+        ) {
+            return AiDispatchResult.LiveFootballAdvisor(autoPlayLive = true)
+        }
+        if (folded.contains("co tran bong da") || folded.contains("co tran da banh") ||
+            folded.contains("lich bong da") || folded.contains("tran nao dang da") ||
+            folded.contains("toi nay co da banh")
+        ) {
+            return AiDispatchResult.LiveFootballAdvisor(autoPlayLive = false)
+        }
+        if (folded.contains("tiep phim dang xem") || folded.contains("phim dang xem do") ||
+            folded.contains("xem tiep phim hom qua") || folded.contains("mo lai phim hom qua") ||
+            folded == "mo tiep phim" || folded == "xem tiep phim"
+        ) {
+            return AiDispatchResult.ResumeContinueWatching
+        }
+
         // 2. Mở Trang Chủ DuyTV hoặc YouTube TV / Tìm & phát video YouTube thực tế theo yêu cầu
         if (folded == "mo duytv" || folded == "mo duy tv" || folded == "vao duytv" || folded == "trang chu duytv") {
             return AiDispatchResult.OpenTvApp(target = "duytv", label = "DuyTV 4K")
@@ -503,11 +568,31 @@ object DuyAiBrainEngine {
                 AiDispatchResult.MemoryRecall(reply)
             }
 
-            folded.contains("tang am luong tivi") || folded.contains("to tieng tivi") ->
+            folded.contains("tang am luong tivi") || folded.contains("to tieng tivi") ||
+                folded in setOf("nho qua", "be qua", "khe qua", "khong nghe gi", "nho qua khong nghe") ->
                 AiDispatchResult.TvVolume(+1)
 
-            folded.contains("giam am luong tivi") || folded.contains("nho tieng tivi") ->
+            folded.contains("giam am luong tivi") || folded.contains("nho tieng tivi") ||
+                folded in setOf("hoi on", "on qua", "to qua", "am thanh to qua", "tieng to qua", "bot on", "nho tieng xuong") ->
                 AiDispatchResult.TvVolume(-1)
+
+            folded.contains("con dang ngu") || folded.contains("vua du nghe ban dem") || folded == "che do ban dem nho tieng" ->
+                AiDispatchResult.ForwardToDuyTv("âm lượng 15")
+
+            folded in setOf("bat thoi su", "mo thoi su", "xem thoi su", "ban tin thoi su") ->
+                AiDispatchResult.ForwardToDuyTv("mở kênh vtv1")
+
+            folded in setOf("tap nay coi roi", "tap nay xem roi", "qua tap moi") ->
+                AiDispatchResult.ForwardToDuyTv("tập tiếp")
+
+            folded in setOf("phim nay chan qua", "phim nay do qua", "phim do qua", "doi phim khac") ->
+                AiDispatchResult.ForwardToDuyTv("quay lại")
+
+            folded in setOf("di ngu thoi", "tat tivi di ngu", "khuya roi tat tivi") ->
+                AiDispatchResult.TvPower(turnOn = false)
+
+            REGEX_OPEN_ENDED_AI_QUERY.containsMatchIn(clean) || REGEX_OPEN_ENDED_AI_QUERY.containsMatchIn(folded) ->
+                AiDispatchResult.ContextualSmartQuery(askGeminiSource.ifBlank { clean })
 
             else -> AiDispatchResult.ForwardToDuyTv(clean.ifBlank { rawText })
         }
