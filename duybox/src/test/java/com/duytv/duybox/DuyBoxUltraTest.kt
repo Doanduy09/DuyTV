@@ -299,5 +299,10 @@ class DuyBoxUltraTest {
         assertEquals(2.toByte(), snap[0][0])
         assertEquals(3.toByte(), snap[1][0])
         assertEquals(4.toByte(), snap[2][0])
+
+        // 11. Tên hiển thị Tivi thân thiện tiếng Việt dễ nhận biết (AQUOS-4KTVX17 -> Tivi SHARP, SHIELD -> SHIELD TV)
+        assertEquals("Tivi SHARP", WirelessTvCastEngine.friendlyTvName("192.168.1.170", "AQUOS-4KTVX17"))
+        assertEquals("SHIELD TV", WirelessTvCastEngine.friendlyTvName("192.168.1.218", "SHIELD"))
+        assertEquals("Máy này", WirelessTvCastEngine.friendlyTvName("127.0.0.1", "Máy Cục Bộ"))
     }
 }

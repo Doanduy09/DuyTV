@@ -82,9 +82,66 @@ object WirelessTvCastEngine {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_TARGET_IP, LOCAL_HOST_IP).orEmpty().ifBlank { LOCAL_HOST_IP }
 
-    fun getActiveTargetName(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_TARGET_NAME, "Máy Cục Bộ (HDMI)").orEmpty().ifBlank { "Máy Cục Bộ (HDMI)" }
+    fun getActiveTargetName(context: Context): String {
+        val ip = getActiveTargetIp(context)
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TARGET_NAME, "Máy này").orEmpty().ifBlank { "Máy này" }
+        return friendlyTvName(ip, raw)
+    }
+
+    /**
+     * Đổi mã kỹ thuật khó hiểu (vd: AQUOS-4KTVX17) sang tên tiếng Việt thân thiện dễ nhận biết ngay lập tức.
+     */
+    fun friendlyTvName(ip: String, rawName: String): String {
+        val cleanIp = ip.trim()
+        val cleanRaw = rawName.trim()
+        if (cleanIp == LOCAL_HOST_IP) return "Máy này"
+        if (cleanRaw.contains("AQUOS", ignoreCase = true) ||
+            cleanRaw.contains("SHARP", ignoreCase = true) ||
+            cleanIp == "192.168.1.170"
+        ) {
+            return "Tivi SHARP"
+        }
+        if (cleanRaw.contains("SHIELD", ignoreCase = true) || cleanIp == "192.168.1.218") {
+            return "SHIELD TV"
+        }
+        return cleanRaw.ifBlank { "Tivi ($cleanIp)" }
+    }
+
+    data class LinkedTvQuickStatus(
+        val ip: String,
+        val friendlyName: String,
+        val reachable: Boolean,
+        val duyTvOnline: Boolean,
+        val playing: Boolean = false,
+        val nowPlayingTitle: String = ""
+    )
+
+    /**
+     * Thăm dò nhanh (<450ms song song) trạng thái kết nối thực tế của các Tivi trong nhà để hiển thị đèn 🟢/⚪ trực tiếp trên thanh chọn TV.
+     */
+    suspend fun pollKnownTvsQuickStatus(context: Context): List<LinkedTvQuickStatus> = withContext(Dispatchers.IO) {
+        val ips = linkedSetOf("192.168.1.218", "192.168.1.170")
+        ips.addAll(getRememberedIps(context).filter { it != LOCAL_HOST_IP })
+        val activeIp = getActiveTargetIp(context)
+        if (activeIp != LOCAL_HOST_IP) ips.add(activeIp)
+
+        coroutineScope {
+            ips.map { ip ->
+                async {
+                    val probed = probeSingleHost(ip)
+                    LinkedTvQuickStatus(
+                        ip = ip,
+                        friendlyName = friendlyTvName(ip, probed?.name.orEmpty()),
+                        reachable = probed != null,
+                        duyTvOnline = probed?.duyTvOnline == true,
+                        playing = probed?.isPlaying == true,
+                        nowPlayingTitle = probed?.nowPlayingTitle.orEmpty()
+                    )
+                }
+            }.awaitAll()
+        }
+    }
 
     fun getActiveTargetDlnaUrl(context: Context): String? =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -224,9 +281,9 @@ object WirelessTvCastEngine {
 
         if (!duyOnline && !castReady) return null
         val displayName = when {
-            ip == LOCAL_HOST_IP -> "Máy Cục Bộ (DuyTV)"
-            !castName.isNullOrBlank() -> castName!!
-            else -> "DuyTV ($ip)"
+            ip == LOCAL_HOST_IP -> "Máy này"
+            !castName.isNullOrBlank() -> friendlyTvName(ip, castName!!)
+            else -> friendlyTvName(ip, "DuyTV ($ip)")
         }
         return WirelessTvDevice(
             ip = ip,

@@ -195,6 +195,14 @@ internal fun DuyBoxUltraHome(
     var activeTargetIp by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetIp(context)) }
     var activeTargetName by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetName(context)) }
     var activeTvLive by remember { mutableStateOf(CecAndTvControlBridge.DuyTvLiveStatus()) }
+    var knownTvsStatus by remember {
+        mutableStateOf(
+            listOf(
+                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.218", "SHIELD TV", reachable = false, duyTvOnline = false),
+                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.170", "Tivi SHARP", reachable = false, duyTvOnline = false)
+            )
+        )
+    }
     var continuousWifiVoice by remember { mutableStateOf(VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) }
     var installedApps by remember { mutableStateOf<List<InstalledTvAppsCatalog.TvAppEntry>>(emptyList()) }
     var statusBanner by remember { mutableStateOf("🤫 Êm lặng chờ gọi \"$wakeName ơi\"") }
@@ -359,7 +367,16 @@ internal fun DuyBoxUltraHome(
         }
     }
 
-    // Đồng hồ + Trạng thái TV đang phát + Quạt PWM mỗi 5s
+    val quickPhotoVideoCaster = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val (_, msg) = WirelessTvCastEngine.castLocalFileUriToActiveTv(context, uri)
+                statusBanner = msg
+            }
+        }
+    }
+
+    // Đồng hồ + Trạng thái kết nối thực tế của từng Tivi + Quạt PWM mỗi 5s
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT+7") } }
     LaunchedEffect(Unit) {
         var tick = 0
@@ -371,6 +388,7 @@ internal fun DuyBoxUltraHome(
             activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
             activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
             wakeName = DuyAiBrainEngine.getWakeName(context)
+            knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
             activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
             if (tick % 3 == 0) {
                 CecAndTvControlBridge.syncFanPwmToEsp32(context, telemetry.recommendedFanDutyPct)
@@ -524,14 +542,52 @@ internal fun DuyBoxUltraHome(
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
+                modifier = Modifier.padding(top = 3.dp, bottom = 5.dp)
             )
+
+            // ================= THANH LIÊN KẾT & CHỌN TIVI TRUYỀN (LUÔN HIỆN RÕ RÀNG 1 CHẠM!) =================
+            val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
+                WirelessTvCastEngine.setActiveTarget(context, ip, friendly)
+                activeTargetIp = ip
+                activeTargetName = WirelessTvCastEngine.friendlyTvName(ip, friendly)
+                scope.launch {
+                    knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                    activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
+                }
+                statusBanner = if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    "📱 Đã chọn phát trực tiếp trên máy này"
+                } else {
+                    "🟢 Đã liên kết với ${WirelessTvCastEngine.friendlyTvName(ip, friendly)} ($ip) — bấm kênh/phim là truyền ngay!"
+                }
+            }
+
+            LinkedTvSelectorStrip(
+                activeTargetIp = activeTargetIp,
+                knownTvs = knownTvsStatus,
+                nextPowerToggleOn = nextPowerToggleOn,
+                showPowerBtn = mode == DuyBoxMode.REMOTE,
+                onSelectTarget = selectTvTarget,
+                onScanMore = { showWirelessPanel = true },
+                onTogglePower = {
+                    val turnOn = nextPowerToggleOn
+                    nextPowerToggleOn = !turnOn
+                    scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, turnOn) }
+                }
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            val activeWifiTvInfo = knownTvsStatus.firstOrNull { it.ip == activeTargetIp }
+            val isActiveTargetReachable = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
+                activeWifiTvInfo?.reachable == true ||
+                activeTvLive.online
 
             // ================= NỘI DUNG CHÍNH THEO CHẾ ĐỘ =================
             if (mode == DuyBoxMode.TV_BOX) {
                 TvBoxLauncherContent(
                     activeTargetIp = activeTargetIp,
                     activeTargetName = activeTargetName,
+                    isTargetReachable = isActiveTargetReachable,
                     activeTvLive = activeTvLive,
                     wakeName = wakeName,
                     installedApps = installedApps,
@@ -540,8 +596,25 @@ internal fun DuyBoxUltraHome(
                     onWatchNow = launchWatchNow,
                     onOpenCast = { showWirelessPanel = true },
                     onLaunchApp = { app ->
-                        val ok = InstalledTvAppsCatalog.launchInstalledApp(context, app.packageName)
-                        statusBanner = if (ok) "🚀 Đang mở ${app.label}..." else "⚠️ Không mở được ${app.label}"
+                        val isWifiTv = activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP
+                        if (isWifiTv && app.packageName == "com.duytv.app") {
+                            runRemoteCmd("mở kênh vtv1")
+                        } else if (isWifiTv && (app.packageName.contains("youtube") || app.packageName.contains("smarttube"))) {
+                            scope.launch {
+                                val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                                    context,
+                                    "https://www.youtube.com/watch?v=LXb3EKWsInQ",
+                                    "YouTube 4K trên $activeTargetName",
+                                    usePhoneProxy = false
+                                )
+                                statusBanner = msg
+                            }
+                        } else if (isWifiTv && (app.packageName.contains("photos") || app.packageName.contains("gallery"))) {
+                            quickPhotoVideoCaster.launch(arrayOf("image/*", "video/*"))
+                        } else {
+                            val ok = InstalledTvAppsCatalog.launchInstalledApp(context, app.packageName)
+                            statusBanner = if (ok) "🚀 Đang mở ${app.label} trên máy..." else "⚠️ Không mở được ${app.label}"
+                        }
                     },
                     onOpenAllApps = { showAllAppsPanel = true },
                     onSelectChannel = { card ->
@@ -560,23 +633,8 @@ internal fun DuyBoxUltraHome(
                 )
             } else {
                 SmartTvRemoteContent(
-                    activeTargetIp = activeTargetIp,
-                    activeTargetName = activeTargetName,
                     wakeName = wakeName,
                     isMuted = isMuted,
-                    nextPowerToggleOn = nextPowerToggleOn,
-                    onSelectQuickTarget = { ip, name ->
-                        WirelessTvCastEngine.setActiveTarget(context, ip, name)
-                        activeTargetIp = ip
-                        activeTargetName = name
-                        statusBanner = "📡 Đã chuyển Remote sang $name ($ip)"
-                    },
-                    onScanTv = { showWirelessPanel = true },
-                    onTogglePower = {
-                        val turnOn = nextPowerToggleOn
-                        nextPowerToggleOn = !turnOn
-                        scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, turnOn) }
-                    },
                     onCommand = runRemoteCmd,
                     onToggleMute = {
                         isMuted = !isMuted
@@ -711,12 +769,88 @@ internal fun DuyBoxUltraHome(
     }
 }
 
+@Composable
+private fun LinkedTvSelectorStrip(
+    activeTargetIp: String,
+    knownTvs: List<WirelessTvCastEngine.LinkedTvQuickStatus>,
+    nextPowerToggleOn: Boolean,
+    showPowerBtn: Boolean,
+    onSelectTarget: (String, String) -> Unit,
+    onScanMore: () -> Unit,
+    onTogglePower: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "TRUYỀN SANG:",
+            color = Color(0xFF94A3B8),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        knownTvs.forEach { tv ->
+            val selected = activeTargetIp == tv.ip
+            val dot = if (tv.reachable) "🟢" else "⚪"
+            val stateWord = when {
+                selected && tv.reachable -> "· Đã nối"
+                selected && !tv.reachable -> "· Tắt/Chờ"
+                else -> ""
+            }
+            val label = "${if (selected) "✓ " else ""}$dot ${tv.friendlyName} $stateWord".trim()
+            val bg = when {
+                selected && tv.reachable -> Color(0xFF15803D)
+                selected && !tv.reachable -> Color(0xFFB45309)
+                else -> Color(0xFF172033)
+            }
+            val border = when {
+                selected && tv.reachable -> Color(0xFF4ADE80)
+                selected && !tv.reachable -> Color(0xFFFBBF24)
+                tv.reachable -> Color(0x6638BDF8)
+                else -> Color(0x3364748B)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(bg)
+                    .border(if (selected) 1.5.dp else 1.dp, border, RoundedCornerShape(999.dp))
+                    .clickable { onSelectTarget(tv.ip, tv.friendlyName) }
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+        val localSel = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
+        TargetChip(
+            label = if (localSel) "✓ 📱 Máy này" else "📱 Máy này",
+            selected = localSel,
+            onClick = { onSelectTarget(WirelessTvCastEngine.LOCAL_HOST_IP, "Máy này") }
+        )
+        TargetChip("🔍 Quét TV", false, onScanMore)
+        if (showPowerBtn) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (nextPowerToggleOn) Color(0xFF15803D) else Color(0xFFB91C1C))
+                    .clickable(onClick = onTogglePower)
+                    .padding(horizontal = 11.dp, vertical = 6.dp)
+            ) {
+                Text(if (nextPowerToggleOn) "⚡ Bật TV" else "⚡ Tắt TV", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
 // ==================== CHẾ ĐỘ 1: GIAO DIỆN TV BOX THỰC THỤ (GOOGLE TV / SHIELD / APPLE TV) ====================
 
 @Composable
 private fun TvBoxLauncherContent(
     activeTargetIp: String,
     activeTargetName: String,
+    isTargetReachable: Boolean,
     activeTvLive: CecAndTvControlBridge.DuyTvLiveStatus,
     wakeName: String,
     installedApps: List<InstalledTvAppsCatalog.TvAppEntry>,
@@ -730,19 +864,39 @@ private fun TvBoxLauncherContent(
 ) {
     val isLocal = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
     val heroTitle = activeTvLive.title.ifBlank { "DuyTV 4K · Truyền Hình & Rạp Phim" }
-    val heroSub = if (activeTvLive.playing && activeTvLive.episode.isNotBlank()) {
-        "${activeTvLive.episode} · Đang phát trên $activeTargetName"
-    } else {
-        "Gọi \"$wakeName ơi mở VTV3\" hoặc bấm chọn ứng dụng & kênh bên dưới"
+    val heroSub = when {
+        isLocal -> "Đang phát trực tiếp trên màn hình máy này (hoặc cáp HDMI)"
+        activeTvLive.playing && activeTvLive.episode.isNotBlank() ->
+            "${activeTvLive.episode} · Đang phát trên $activeTargetName"
+        isTargetReachable ->
+            "Bấm Kênh, DuyTV, YouTube bên dưới hoặc gọi \"$wakeName ơi\" sẽ truyền thẳng lên $activeTargetName"
+        else ->
+            "$activeTargetName ($activeTargetIp) đang tắt/chờ — hãy bật Tivi hoặc chọn Tivi khác ở thanh trên"
     }
+    val linkBadgeText = when {
+        isLocal -> "📱 ĐANG XEM TRỰC TIẾP TRÊN MÁY NÀY"
+        isTargetReachable -> "🟢 ĐANG LIÊN KẾT: ${activeTargetName.uppercase(Locale.ROOT)} ($activeTargetIp)"
+        else -> "⚪ ĐANG CHỌN: ${activeTargetName.uppercase(Locale.ROOT)} ($activeTargetIp) · ĐANG TẮT/CHỜ"
+    }
+    val linkBadgeBg = when {
+        isLocal -> Color(0x330EA5E9)
+        isTargetReachable -> Color(0x3316A34A)
+        else -> Color(0x33D97706)
+    }
+    val linkBadgeBorder = when {
+        isLocal -> Color(0xFF38BDF8)
+        isTargetReachable -> Color(0xFF4ADE80)
+        else -> Color(0xFFFBBF24)
+    }
+    val watchBtnLabel = if (isLocal) "▶  MỞ TRÊN MÁY NÀY" else "▶  TRUYỀN LÊN ${activeTargetName.uppercase(Locale.ROOT)}"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. HERO BANNER PHONG CÁCH RẠP PHIM APPLE TV / GOOGLE TV
+        // 1. HERO BANNER HIỂN THỊ RÕ ĐANG LIÊN KẾT VỚI TIVI NÀO
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -753,9 +907,9 @@ private fun TvBoxLauncherContent(
                     )
                 )
                 .border(1.dp, Color(0x4460A5FA), RoundedCornerShape(18.dp))
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = 15.dp, vertical = 12.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -764,16 +918,17 @@ private fun TvBoxLauncherContent(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0x330EA5E9))
-                            .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(999.dp))
+                            .background(linkBadgeBg)
+                            .border(1.dp, linkBadgeBorder, RoundedCornerShape(999.dp))
                             .clickable(onClick = onOpenTargetSelector)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (isLocal) "📺 TV Box Cục Bộ · Đổi TV" else "📡 Đang nối: $activeTargetName · Đổi TV",
-                            color = Color(0xFFBAE6FD),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            text = linkBadgeText,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
                         )
                     }
                     if (activeTvLive.playing) {
@@ -789,7 +944,7 @@ private fun TvBoxLauncherContent(
                 Text(
                     text = heroTitle,
                     color = Color.White,
-                    fontSize = 19.sp,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -797,19 +952,19 @@ private fun TvBoxLauncherContent(
                 Text(
                     text = heroSub,
                     color = Color(0xFFCBD5E1),
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HeroPillButton(
-                        label = "▶  XEM TV NGAY",
+                        label = watchBtnLabel,
                         bgColor = Color(0xFFE50914),
                         onClick = onWatchNow
                     )
                     HeroPillButton(
-                        label = "🎬 Chiếu 4K / YouTube",
+                        label = "🎬 Chiếu Link / Ảnh",
                         bgColor = Color(0xFF1E293B),
                         borderColor = Color(0x6638BDF8),
                         onClick = onOpenCast
@@ -962,14 +1117,8 @@ private fun ChannelPosterTile(card: QuickChannelCard, onClick: () -> Unit) {
 
 @Composable
 private fun SmartTvRemoteContent(
-    activeTargetIp: String,
-    activeTargetName: String,
     wakeName: String,
     isMuted: Boolean,
-    nextPowerToggleOn: Boolean,
-    onSelectQuickTarget: (String, String) -> Unit,
-    onScanTv: () -> Unit,
-    onTogglePower: () -> Unit,
     onCommand: (String) -> Unit,
     onToggleMute: () -> Unit,
     onOpenTv: () -> Unit,
@@ -980,39 +1129,7 @@ private fun SmartTvRemoteContent(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // 1. HÀNG CHỌN TV 1 CHẠM (SHIELD / SHARP / MÁY NÀY / NGUỒN)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TargetChip("📡 SHIELD", activeTargetIp == "192.168.1.218") {
-                onSelectQuickTarget("192.168.1.218", "SHIELD")
-            }
-            TargetChip("📺 SHARP", activeTargetIp == "192.168.1.170") {
-                onSelectQuickTarget("192.168.1.170", "AQUOS-4KTVX17")
-            }
-            TargetChip("📱 TV Box này", activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                onSelectQuickTarget(WirelessTvCastEngine.LOCAL_HOST_IP, "Máy Cục Bộ (HDMI)")
-            }
-            if (activeTargetIp != "192.168.1.218" && activeTargetIp != "192.168.1.170" && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
-                TargetChip("📡 $activeTargetName", true, onScanTv)
-            }
-            TargetChip("🔍 Quét TV", false, onScanTv)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (nextPowerToggleOn) Color(0xFF15803D) else Color(0xFFB91C1C))
-                    .clickable(onClick = onTogglePower)
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
-            ) {
-                Text(if (nextPowerToggleOn) "⚡ Bật TV" else "⚡ Tắt TV", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-
-        // 2. BÀN ĐIỀU KHIỂN TRUNG TÂM: VOL ROCKER | D-PAD TRÒN KHỔNG LỒ | CH ROCKER
+        // 1. BÀN ĐIỀU KHIỂN TRUNG TÂM: VOL ROCKER | D-PAD TRÒN KHỔNG LỒ | CH ROCKER
         Row(
             modifier = Modifier
                 .fillMaxWidth()
