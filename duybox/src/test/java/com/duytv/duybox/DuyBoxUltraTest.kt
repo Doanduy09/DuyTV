@@ -242,5 +242,21 @@ class DuyBoxUltraTest {
 
         val yt8k = DuyAiBrainEngine.classifyIntent("Minh ơi mở YouTube 8K", emptyList(), "Minh")
         assertTrue(yt8k is DuyAiBrainEngine.AiDispatchResult.CastYouTube && yt8k.url.contains("ChOhcHD8fBA"))
+
+        // 7. Gọi riêng tên đánh thức "Lâm ơi" / "Alo Lâm ơi" / "Minh ơi có đó không" -> phải trả lời WakeGreeting (không đẩy bậy sang DuyTV!)
+        val greet1 = DuyAiBrainEngine.classifyIntent("Lâm ơi", emptyList(), "Lâm")
+        assertTrue(greet1 is DuyAiBrainEngine.AiDispatchResult.WakeGreeting && greet1.wakeName == "Lâm")
+        val greet2 = DuyAiBrainEngine.classifyIntent("Minh ơi, có đó không", emptyList(), "Minh")
+        assertTrue(greet2 is DuyAiBrainEngine.AiDispatchResult.WakeGreeting && greet2.wakeName == "Minh")
+        val greet3 = DuyAiBrainEngine.classifyIntent("Alo Lâm ơi", emptyList(), "Lâm")
+        assertTrue(greet3 is DuyAiBrainEngine.AiDispatchResult.WakeGreeting && greet3.wakeName == "Lâm")
+        assertEquals("mở VTV3", DuyAiBrainEngine.stripWakeWord("Alo Lâm ơi mở VTV3", "Lâm"))
+        assertEquals("mở VTV3", DuyAiBrainEngine.stripWakeWord("mở VTV3 Lâm ơi", "Lâm"))
+
+        // 8. Vòng tự nghe rảnh tay: máy cầm tay/trên bàn LUÔN bật; máy cắm HDMI sát loa TV chỉ bật khi điều khiển TV Wi-Fi khác
+        assertTrue(VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("127.0.0.1", hasExternalHdmiTv = false, continuousEnabled = true))
+        assertTrue(VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("192.168.1.218", hasExternalHdmiTv = true, continuousEnabled = true))
+        assertTrue(!VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("127.0.0.1", hasExternalHdmiTv = true, continuousEnabled = true))
+        assertTrue(!VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("192.168.1.218", hasExternalHdmiTv = false, continuousEnabled = false))
     }
 }

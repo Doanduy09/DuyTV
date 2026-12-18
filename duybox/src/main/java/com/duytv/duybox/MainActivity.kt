@@ -1,9 +1,11 @@
 package com.duytv.duybox
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -38,9 +40,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
@@ -71,6 +77,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ZeroAppTvCasterEngine.ensureServerRunning(this)
+        VoiceAntiNoiseBridge.warmUpTts(this)
         hideSystemBars()
 
         setContent {
@@ -182,28 +189,95 @@ internal fun DuyBoxUltraHome(
     var continuousWifiVoice by remember { mutableStateOf(VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) }
     var lastAutoLaunchedDisplayId by remember { mutableIntStateOf(-1) }
     var cancelVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    val startVoiceCommand: () -> Unit = {
-        cancelVoice?.invoke()
-        cancelVoice = VoiceAntiNoiseBridge.startVietnameseVoiceCapture(
-            context = context,
-            scope = scope,
-            onStatus = { s -> statusBanner = s },
-            onTranscript = { spoken ->
-                scope.launch {
-                    statusBanner = VoiceAntiNoiseBridge.executeNaturalCommand(context, spoken)
-                    wakeName = DuyAiBrainEngine.getWakeName(context)
-                }
-            }
+    var continuousStopRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var isManualVoiceActive by remember { mutableStateOf(false) }
+    var hasAudioPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
+    val audioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasAudioPerm = granted
+        statusBanner = if (granted) {
+            "🟢 Đã cấp quyền Micro — đang tự nghe \"$wakeName ơi\"!"
+        } else {
+            "⚠️ Cần cấp quyền Micro để gọi \"$wakeName ơi\"!"
+        }
+    }
+    LaunchedEffect(Unit) {
+        if (!hasAudioPerm) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
-    // Tự động bật vòng nghe giọng nói Sofa ("<Tên> ơi + lệnh") khi đang điều khiển TV qua Wi-Fi
-    DisposableEffect(activeTargetIp, continuousWifiVoice, wifiVoiceAuto, wakeName) {
-        val stopLoop = if (continuousWifiVoice && VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice(activeTargetIp, wifiVoiceAuto)) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isActivityResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isActivityResumed = true
+                Lifecycle.Event.ON_PAUSE -> isActivityResumed = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val startVoiceCommand: () -> Unit = {
+        if (!hasAudioPerm) {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            // Dừng vòng nghe tự động ngay lập tức & đợi 180ms giải phóng binder mic trước khi mở phiên 1 chạm
+            val hadLoop = continuousStopRef != null
+            isManualVoiceActive = true
+            continuousStopRef?.invoke()
+            continuousStopRef = null
+            cancelVoice?.invoke()
+            scope.launch {
+                if (hadLoop) delay(180L)
+                cancelVoice = VoiceAntiNoiseBridge.startVietnameseVoiceCapture(
+                    context = context,
+                    scope = scope,
+                    onStatus = { s -> statusBanner = s },
+                    onPartial = { p -> statusBanner = "👂 Nghe thấy: \"$p\"" },
+                    onTranscript = { spoken ->
+                        scope.launch {
+                            val outcome = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(context, spoken)
+                            statusBanner = outcome.uiBanner
+                            wakeName = DuyAiBrainEngine.getWakeName(context)
+                            if (outcome.spokenReply.isNotBlank()) {
+                                VoiceAntiNoiseBridge.speakVietnamese(context, outcome.spokenReply) {
+                                    isManualVoiceActive = false
+                                }
+                            } else {
+                                isManualVoiceActive = false
+                            }
+                        }
+                    },
+                    onErrorCode = {
+                        isManualVoiceActive = false
+                    }
+                )
+            }
+        }
+    }
+
+    val canAutoListenNow = VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop(
+        targetTvIp = activeTargetIp,
+        hasExternalHdmiTv = externalTv != null,
+        continuousEnabled = continuousWifiVoice
+    )
+
+    // Tự động bật vòng nghe giọng nói rảnh tay ("<Tên> ơi + lệnh") khi mở app trên màn hình chính
+    DisposableEffect(activeTargetIp, canAutoListenNow, externalTv, isActivityResumed, isManualVoiceActive, hasAudioPerm, wakeName) {
+        val stopLoop = if (canAutoListenNow && isActivityResumed && !isManualVoiceActive && hasAudioPerm) {
             VoiceAntiNoiseBridge.startWifiSofaContinuousLoop(
                 context = context,
                 scope = scope,
+                hasExternalHdmiTv = externalTv != null,
                 onStatus = { s -> statusBanner = s },
                 onCommandExecuted = { msg ->
                     statusBanner = msg
@@ -213,7 +287,11 @@ internal fun DuyBoxUltraHome(
         } else {
             null
         }
-        onDispose { stopLoop?.invoke() }
+        continuousStopRef = stopLoop
+        onDispose {
+            stopLoop?.invoke()
+            if (continuousStopRef == stopLoop) continuousStopRef = null
+        }
     }
 
     // DisplayManager.DisplayListener bắt cắm nóng HDMI / DeX / DisplayLink
@@ -384,12 +462,14 @@ internal fun DuyBoxUltraHome(
                     modifier = Modifier.weight(1.15f),
                     icon = "🎙️",
                     title = "Gọi \"$wakeName ơi\"",
-                    subtitle = if (isWifiRemoteMode) {
-                        if (continuousWifiVoice) "🟢 Đang tự nghe → $activeTargetName" else "🟢 Mic Wi-Fi BẬT → $activeTargetName"
+                    subtitle = if (canAutoListenNow && hasAudioPerm) {
+                        "🟢 Đang tự nghe → $activeTargetName"
+                    } else if (isWifiRemoteMode) {
+                        "🟢 Bấm để nói → $activeTargetName"
                     } else {
                         micRoute.badge
                     },
-                    accent = if (isWifiRemoteMode) Color(0xFF16A34A) else Color(0xFF9333EA),
+                    accent = if (canAutoListenNow && hasAudioPerm) Color(0xFF16A34A) else Color(0xFF9333EA),
                     onClick = startVoiceCommand
                 )
                 HeroActionBtn(
@@ -422,6 +502,15 @@ internal fun DuyBoxUltraHome(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                SmallBtn(if (continuousWifiVoice) "🟢 Tự Nghe \"$wakeName ơi\": BẬT" else "⚪ Tự Nghe \"$wakeName ơi\": TẮT") {
+                    continuousWifiVoice = !continuousWifiVoice
+                    VoiceAntiNoiseBridge.setContinuousWifiVoiceEnabled(context, continuousWifiVoice)
+                    statusBanner = if (continuousWifiVoice) {
+                        "🟢 Đã BẬT tự nghe \"$wakeName ơi\" — anh gọi tên là máy trả lời ngay!"
+                    } else {
+                        "⏸️ Đã TẮT tự nghe liên tục (bấm nút Gọi \"$wakeName ơi\" để nói)."
+                    }
+                }
                 listOf(
                     "⏮️ Kênh-" to "kênh trước",
                     "⏯️ Phát/Dừng" to "tạm dừng",

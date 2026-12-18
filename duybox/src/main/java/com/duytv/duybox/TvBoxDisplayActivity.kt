@@ -12,6 +12,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.duytv.duybox.engine.UniversalDisplayEngine
+import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 
 /**
  * Activity Chuyên Biệt Cho Màn Hình TV Ngoài (16:9 Fullscreen):
@@ -38,6 +39,7 @@ class TvBoxDisplayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VoiceAntiNoiseBridge.warmUpTts(this)
         hideSystemBars()
 
         setContent {
