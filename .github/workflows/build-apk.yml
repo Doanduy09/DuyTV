@@ -22,8 +22,11 @@ on:
       - '.config'
       - 'config/**'
       - 'app/**'
+      - 'duybox/**'
+      - 'firmware/**'
       - 'gradle/**'
       - 'build.gradle.kts'
+      - 'settings.gradle.kts'
 
 concurrency:
   group: duytv-main-writer
@@ -121,19 +124,23 @@ jobs:
           fi
 
       - name: Chạy Unit Test & Biên dịch gói APK Android
-        run: ./gradlew :app:testReleaseUnitTest :launcher:testDebugUnitTest :app:assembleRelease :launcher:assembleRelease --stacktrace
+        run: ./gradlew :app:testReleaseUnitTest :launcher:testDebugUnitTest :duybox:testDebugUnitTest :app:assembleRelease :launcher:assembleRelease :duybox:assembleRelease --stacktrace
 
       - name: Chuẩn bị file APK hoàn thiện từ bản Build mới nhất
         run: |
           mkdir -p release_apk
           cp app/build/outputs/apk/release/app-release.apk release_apk/DuyTV-Full-Latest.apk
           cp launcher/build/outputs/apk/release/launcher-release.apk release_apk/DuyLauncher-Latest.apk
+          cp duybox/build/outputs/apk/release/duybox-release.apk release_apk/DuyBox-Ultra-Latest.apk
           APK_SHA256=$(sha256sum release_apk/DuyTV-Full-Latest.apk | awk '{print toupper($1)}')
           LAUNCHER_SHA256=$(sha256sum release_apk/DuyLauncher-Latest.apk | awk '{print toupper($1)}')
+          DUYBOX_SHA256=$(sha256sum release_apk/DuyBox-Ultra-Latest.apk | awk '{print toupper($1)}')
           echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA256=$LAUNCHER_SHA256" >> "$GITHUB_ENV"
+          echo "DUYBOX_SHA256=$DUYBOX_SHA256" >> "$GITHUB_ENV"
           echo "SHA-256 CI APK: $APK_SHA256"
           echo "SHA-256 CI Launcher: $LAUNCHER_SHA256"
+          echo "SHA-256 CI DuyBox Ultra: $DUYBOX_SHA256"
 
       - name: Kiểm tra chữ ký APK với bản OTA hiện hành
         env:
@@ -171,6 +178,7 @@ jobs:
           set -euo pipefail
           test -f release_apk/DuyTV-Full-Latest.apk
           test -f release_apk/DuyLauncher-Latest.apk
+          test -f release_apk/DuyBox-Ultra-Latest.apk
           TAG="v${APP_VERSION}-build-${APP_BUILD}"
           TITLE="DuyTV Full Edition v${APP_VERSION} (Build #${APP_BUILD})"
           NOTES_FILE="$RUNNER_TEMP/release_notes.md"
@@ -190,6 +198,7 @@ jobs:
               gh release upload "$TAG" \
                 release_apk/DuyTV-Full-Latest.apk \
                 release_apk/DuyLauncher-Latest.apk \
+                release_apk/DuyBox-Ultra-Latest.apk \
                 --repo "$GITHUB_REPOSITORY" --clobber
               gh release edit "$TAG" \
                 --repo "$GITHUB_REPOSITORY" \
@@ -201,6 +210,7 @@ jobs:
               gh release create "$TAG" \
                 release_apk/DuyTV-Full-Latest.apk \
                 release_apk/DuyLauncher-Latest.apk \
+                release_apk/DuyBox-Ultra-Latest.apk \
                 --repo "$GITHUB_REPOSITORY" \
                 --target "$GITHUB_SHA" \
                 --title "$TITLE" \
