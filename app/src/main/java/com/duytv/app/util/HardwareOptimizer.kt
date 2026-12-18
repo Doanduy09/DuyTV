@@ -256,20 +256,17 @@ object HardwareOptimizer {
     }
 
     @Volatile
-    private var cachedIsTvDevice: Boolean? = null
+    private var cachedPhysicalTvHardware: Boolean? = null
 
     private val REGEX_TV_BOX_KEYWORD = Regex(
         "\\b(?:box|tv|stb|dongle|droidlogic|x96|tanix|tx3|mecool|ugoos|shield|chromecast|h96|magicsee)\\b"
     )
 
     /**
-     * [✅ ĐÃ CHUẨN - MỞ RỘNG TV BOX & GOOGLE TV]
-     * Nhận diện chuẩn xác thiết bị Android TV, Google TV & Android TV Box qua Leanback, UiModeManager,
-     * Touchscreen và phần cứng không pin (Battery absent) / SoC box đặc thù.
-     * Trả về true nếu là TV hoặc Android TV Box; false nếu là Phone, Fold hoặc Tablet (như Xiaomi Pad 7 Pro 1163dp).
+     * Kiểm tra phần cứng TV/Android Box vật lý thực thụ (không tính chế độ Super TV Box của điện thoại).
      */
-    fun isTvDevice(context: Context): Boolean {
-        cachedIsTvDevice?.let { return it }
+    fun isPhysicalTvHardware(context: Context): Boolean {
+        cachedPhysicalTvHardware?.let { return it }
         return try {
             val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
             val pm = context.packageManager
@@ -281,11 +278,21 @@ object HardwareOptimizer {
                 !pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN) -> true
                 else -> isTvBoxHardware(context)
             }
-            cachedIsTvDevice = result
+            cachedPhysicalTvHardware = result
             result
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * [✅ ĐÃ CHUẨN - MỞ RỘNG TV BOX, GOOGLE TV & SIÊU TV BOX HDMI]
+     * Trả về true nếu là TV/Box vật lý HOẶC điện thoại/tablet đang bật Super TV Box / cắm HDMI ngoài.
+     * Không cache cứng false để hỗ trợ cắm nóng dây HDMI trên Galaxy Z Flip5 / Z Fold / Xiaomi Pad!
+     */
+    fun isTvDevice(context: Context): Boolean {
+        if (isPhysicalTvHardware(context)) return true
+        return SuperTvBoxEngine.isSuperTvBoxActive(context)
     }
 
     private fun isTvBoxHardware(context: Context): Boolean {
@@ -343,7 +350,16 @@ object HardwareOptimizer {
                 manufacturer.contains("nvidia") || brand.contains("nvidia") || model.contains("shield", ignoreCase = true) -> "Nvidia Shield TV"
                 manufacturer.contains("google") || model.contains("chromecast", ignoreCase = true) -> "Chromecast Google TV"
                 manufacturer.contains("casper") || brand.contains("casper") -> "Casper TV"
-                manufacturer.contains("samsung") -> "Samsung Smart TV"
+                manufacturer.contains("samsung") -> {
+                    when {
+                        model.contains("F731", ignoreCase = true) || model.contains("Flip", ignoreCase = true) ->
+                            if (SuperTvBoxEngine.isSuperTvBoxActive(context)) "DuyBox Ultra (Z Flip5)" else "Samsung Galaxy Z Flip"
+                        model.contains("F9", ignoreCase = true) || model.contains("Fold", ignoreCase = true) ->
+                            if (SuperTvBoxEngine.isSuperTvBoxActive(context)) "DuyBox Ultra (Z Fold)" else "Samsung Galaxy Z Fold"
+                        isPhysicalTvHardware(context) -> "Samsung Smart TV"
+                        else -> "Samsung $model"
+                    }
+                }
                 manufacturer.contains("lg") -> "LG Smart TV"
                 model.contains("x96", ignoreCase = true) -> "X96 Android Box"
                 model.contains("tx3", ignoreCase = true) -> "TX3 Android Box"
