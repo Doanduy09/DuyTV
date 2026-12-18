@@ -289,7 +289,8 @@ object WirelessTvCastEngine {
     suspend fun powerOffTargetTvOrBox(
         context: Context,
         targetIp: String = getActiveTargetIp(context),
-        targetName: String = getActiveTargetName(context)
+        targetName: String = getActiveTargetName(context),
+        cascadeCompanionTvs: Boolean = true
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanIp = targetIp.trim()
         val friendly = friendlyTvName(cleanIp, targetName)
@@ -305,8 +306,8 @@ object WirelessTvCastEngine {
                 } catch (_: Exception) {}
             }
 
-            // Ưu tiên endpoint /api/dpad SLEEP của DuyTV v2.16.5+ (tắt màn hình tức thì trên cả SHIELD TV & Tivi SHARP, không bị WakeLock đánh thức ngược)
-            var sleepSentViaDuyTv = false
+            // Ưu tiên endpoint /api/dpad SLEEP của DuyTV v2.16.5+ (trên Android 9+ SDK >= 28 sẽ gọi GLOBAL_ACTION_LOCK_SCREEN trả dispatched=true)
+            var sleepSent = false
             try {
                 val sleepBody = JSONObject().put("key", "SLEEP").toString()
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -314,15 +315,23 @@ object WirelessTvCastEngine {
                 actionClient.newCall(req).execute().use { res ->
                     if (res.isSuccessful) {
                         val j = try { JSONObject(res.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
-                        if (j.optBoolean("dispatched", true)) {
-                            sleepSentViaDuyTv = true
+                        if (j.optBoolean("dispatched", false)) {
+                            sleepSent = true
                             anySuccess = true
                         }
                     }
                 }
             } catch (_: Exception) {}
 
-            if (!sleepSentViaDuyTv) {
+            // Tivi Android 8.0 (SDK 26 như Tivi SHARP AQUOS) hoặc TV đang mở YouTube/ngoài DuyTV: bắn trực tiếp KEYCODE_SLEEP (223) qua ADB TCP :5555!
+            if (!sleepSent) {
+                if (AdbLanPowerClient.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP)) {
+                    sleepSent = true
+                    anySuccess = true
+                }
+            }
+
+            if (!sleepSent) {
                 try {
                     val cmdBody = JSONObject().put("command", "tắt tivi").toString()
                         .toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -334,9 +343,44 @@ object WirelessTvCastEngine {
             }
 
             val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context)
-            if (cleanIp == "192.168.1.170" || cleanIp == configuredSharp || friendly.contains("SHARP", ignoreCase = true)) {
+            if (cleanIp == "192.168.1.169" || cleanIp == configuredSharp || friendly.contains("SHARP", ignoreCase = true)) {
                 if (CecAndTvControlBridge.sendSharpIpCommand(cleanIp, "POWR", "0")) {
                     anySuccess = true
+                }
+            }
+
+            // Đồng bộ tắt luôn TV / TV Box đi kèm trong phòng khách (vd: tắt SHIELD TV Box thì tắt luôn màn hình Tivi SHARP tránh sáng xanh "No Signal")
+            if (cascadeCompanionTvs) {
+                val companions = getRememberedIps(context)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && it != cleanIp && it != LOCAL_HOST_IP && it != "192.168.1.170" }
+                if (companions.isNotEmpty()) {
+                    coroutineScope {
+                        companions.map { compIp ->
+                            async {
+                                var compSlept = false
+                                try {
+                                    val sb = JSONObject().put("key", "SLEEP").toString()
+                                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                                    val r = Request.Builder().url("http://$compIp:8888/api/dpad").post(sb).build()
+                                    fastProbeClient.newCall(r).execute().use { res ->
+                                        if (res.isSuccessful) {
+                                            val j = try { JSONObject(res.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                                            if (j.optBoolean("dispatched", false)) compSlept = true
+                                        }
+                                    }
+                                } catch (_: Exception) {}
+                                if (!compSlept) {
+                                    try {
+                                        if (AdbLanPowerClient.sendKeyEvent(context, compIp, android.view.KeyEvent.KEYCODE_SLEEP, pairingWaitMs = 1500)) {
+                                            compSlept = true
+                                        }
+                                    } catch (_: Exception) {}
+                                }
+                                compSlept
+                            }
+                        }.awaitAll()
+                    }
                 }
             }
         }
@@ -797,8 +841,20 @@ object WirelessTvCastEngine {
 
     private suspend fun tryWakeTargetTvIfNeeded(context: Context, ip: String) {
         if (ip == LOCAL_HOST_IP) return
+        val mac = CecAndTvControlBridge.getWolMac(context)
+        if (mac.isNotBlank()) {
+            try { CecAndTvControlBridge.sendWakeOnLan(mac) } catch (_: Exception) {}
+        }
+        try {
+            AdbLanPowerClient.sendKeyEvent(
+                context = context,
+                hostIp = ip,
+                keyCode = android.view.KeyEvent.KEYCODE_WAKEUP,
+                pairingWaitMs = 2500
+            )
+        } catch (_: Exception) {}
         val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context)
-        if (ip == "192.168.1.170" || ip == configuredSharp) {
+        if (ip == "192.168.1.169" || ip == configuredSharp) {
             try { CecAndTvControlBridge.sendSharpIpCommand(ip, "POWR", "1") } catch (_: Exception) {}
         }
     }
@@ -974,11 +1030,22 @@ object WirelessTvCastEngine {
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
                 try {
                     val req = Request.Builder().url("http://$ip:8888/api/dpad").post(body).build()
-                    val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
-                    if (ok) {
+                    val dispatched = actionClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) false
+                        else {
+                            val j = try { JSONObject(res.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                            j.optBoolean("dispatched", false)
+                        }
+                    }
+                    if (dispatched) {
                         return@withContext true to "🎮 Đã điều hướng [$norm] trên $tvName"
                     }
                 } catch (_: Exception) {}
+
+                val adbKeyCode = AdbLanPowerClient.mapDpadNameToKeyCode(norm)
+                if (adbKeyCode != null && AdbLanPowerClient.sendKeyEvent(context, ip, adbKeyCode)) {
+                    return@withContext true to "🎮 Đã bấm phím [$norm] toàn hệ thống trên $tvName"
+                }
             }
             val fallback = when (norm) {
                 "BACK" -> "quay lại"

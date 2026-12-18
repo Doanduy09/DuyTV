@@ -523,5 +523,37 @@ class DuyBoxUltraTest {
         assertEquals("Bose Smart Ultra Soundbar", WirelessTvCastEngine.friendlyTvName("192.168.1.170", "Bose Smart Ultra Soundbar"))
         assertTrue(WirelessTvCastEngine.isAudioOnlyCastDevice("Bose Smart Ultra Soundbar"))
         assertEquals("Tivi SHARP", WirelessTvCastEngine.friendlyTvName("192.168.1.169", "DuyTV (Tivi Sharp)"))
+
+        // 5. v4.0.3: AdbLanPowerClient (RSA-2048 PKCS#1 v1.5 SHA-1 AUTH_SIGNATURE + 524-byte LE RSAPublicKey + KEYCODE_SLEEP 223)
+        val kpg = java.security.KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(java.security.spec.RSAKeyGenParameterSpec(2048, java.security.spec.RSAKeyGenParameterSpec.F4))
+        val kp = kpg.generateKeyPair()
+        val priv = kp.private as java.security.interfaces.RSAPrivateKey
+        val pub = kp.public as java.security.interfaces.RSAPublicKey
+
+        val token20 = ByteArray(20) { (it * 7 + 3).toByte() }
+        val sig256 = com.duytv.duybox.engine.AdbLanPowerClient.signAdbAuthToken(priv, token20)
+        assertEquals(256, sig256.size)
+        val verifiedEb = java.math.BigInteger(1, sig256).modPow(pub.publicExponent, pub.modulus).toByteArray()
+        // BigInteger strips leading 0x00, so verifiedEb[0] == 0x01 and last 20 bytes == token20
+        assertEquals(0x01.toByte(), verifiedEb[0])
+        assertTrue(verifiedEb.copyOfRange(verifiedEb.size - 20, verifiedEb.size).contentEquals(token20))
+
+        val pub524 = com.duytv.duybox.engine.AdbLanPowerClient.encodeAndroidRsaPublicKeyBytes(pub)
+        assertEquals(524, pub524.size)
+        val pubBuf = java.nio.ByteBuffer.wrap(pub524).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(64, pubBuf.int)
+        pubBuf.position(520)
+        assertEquals(65537, pubBuf.int)
+
+        val openPkt = com.duytv.duybox.engine.AdbLanPowerClient.buildAdbPacketBytes(
+            com.duytv.duybox.engine.AdbLanPowerClient.A_OPEN,
+            1,
+            0,
+            "shell:input keyevent 223\u0000".toByteArray(Charsets.US_ASCII)
+        )
+        assertEquals(24 + 25, openPkt.size)
+        assertEquals(android.view.KeyEvent.KEYCODE_SLEEP, com.duytv.duybox.engine.AdbLanPowerClient.mapDpadNameToKeyCode("SLEEP"))
+        assertEquals(android.view.KeyEvent.KEYCODE_WAKEUP, com.duytv.duybox.engine.AdbLanPowerClient.mapDpadNameToKeyCode("WAKEUP"))
     }
 }

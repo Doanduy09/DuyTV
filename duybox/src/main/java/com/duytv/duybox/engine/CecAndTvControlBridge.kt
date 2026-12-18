@@ -52,7 +52,7 @@ object CecAndTvControlBridge {
 
     fun getSharpTvIp(context: Context): String =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_SHARP_TV_IP, "192.168.1.170").orEmpty()
+            .getString(KEY_SHARP_TV_IP, "192.168.1.169").orEmpty()
 
     fun setSharpTvIp(context: Context, ip: String) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -61,7 +61,7 @@ object CecAndTvControlBridge {
 
     fun getWolMac(context: Context): String =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_WOL_MAC, "").orEmpty()
+            .getString(KEY_WOL_MAC, "28:c1:3c:3a:70:ae").orEmpty()
 
     fun setWolMac(context: Context, mac: String) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -168,25 +168,31 @@ object CecAndTvControlBridge {
 
         // turnOn == true
         var wokeAny = false
+        val mac = getWolMac(context)
+        if (mac.isNotBlank() && sendWakeOnLan(mac)) {
+            wokeAny = true
+        }
         if (sendEsp32CecAction(context, "/api/cec/power_on")) {
             wokeAny = true
         }
         if (activeIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            if (AdbLanPowerClient.sendKeyEvent(context, activeIp, android.view.KeyEvent.KEYCODE_WAKEUP)) {
+                wokeAny = true
+            }
             val (opened, openMsg) = WirelessTvCastEngine.openAppOnActiveTv(context, "duytv", "DuyTV 4K")
             if (opened) return openMsg
             val sharpIp = getSharpTvIp(context)
-            if ((activeIp == "192.168.1.170" || activeIp == sharpIp) && sendSharpIpCommand(activeIp, "POWR", "1")) {
+            if ((activeIp == "192.168.1.169" || activeIp == sharpIp) && sendSharpIpCommand(activeIp, "POWR", "1")) {
                 return "✅ Đã đánh thức $activeName qua IP Control!"
             }
+            if (wokeAny) return "✅ Đã đánh thức màn hình $activeName!"
         } else {
             val sharpIp = getSharpTvIp(context)
             if (sharpIp.isNotBlank() && sendSharpIpCommand(sharpIp, "POWR", "1")) {
                 return "✅ Đã BẬT Tivi Sharp qua IP Control!"
             }
         }
-        val mac = getWolMac(context)
-        if (mac.isNotBlank() && sendWakeOnLan(mac)) return "✅ Đã gửi gói Wake-on-LAN đánh thức Tivi!"
-        if (wokeAny) return "✅ Đã gửi lệnh HDMI-CEC BẬT Tivi + chuyển cổng!"
+        if (wokeAny) return "✅ Đã gửi lệnh đánh thức Tivi (WoL / HDMI-CEC)!"
         return "⚠️ Chưa đánh thức được $activeName — hãy kiểm tra nguồn điện Tivi/Box."
     }
 
