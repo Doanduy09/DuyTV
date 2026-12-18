@@ -8,6 +8,7 @@ import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
+import com.duytv.duybox.engine.ZeroAppTvCasterEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -186,5 +187,41 @@ class DuyBoxUltraTest {
         assertTrue(VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("192.168.1.170", autoEnabled = true))
         assertTrue(!VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("127.0.0.1", autoEnabled = true))
         assertTrue(!VoiceAntiNoiseBridge.shouldAutoActivateSofaVoice("192.168.1.218", autoEnabled = false))
+    }
+
+    @Test
+    fun zeroAppTvCaster_parsesSsdpUpnpRewritesHlsAndBlocksSsrf() {
+        // 1. Chống SSRF: chặn proxy IP LAN/loopback, cho phép stream công khai
+        assertTrue(ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl("https://cdn.example.com/vtv1/index.m3u8"))
+        assertTrue(!ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl("http://192.168.1.1/admin"))
+        assertTrue(!ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl("http://127.0.0.1:8888/api/status"))
+        assertTrue(!ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl("file:///etc/passwd"))
+
+        // 2. Parse SSDP LOCATION header
+        val ssdpPkt = "HTTP/1.1 200 OK\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\nLocation: http://192.168.1.150:9197/dmr\r\n\r\n"
+        assertEquals("http://192.168.1.150:9197/dmr", ZeroAppTvCasterEngine.parseSsdpLocationHeader(ssdpPkt))
+
+        // 3. Parse Samsung/LG/Sony UPnP description.xml -> AVTransport controlURL
+        val xml = """
+            <root><device><friendlyName>Samsung QLED 65</friendlyName><serviceList>
+              <service><serviceType>urn:schemas-upnp-org:service:RenderingControl:1</serviceType><controlURL>/upnp/control/RC</controlURL></service>
+              <service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/upnp/control/AVT1</controlURL></service>
+            </serviceList></device></root>
+        """.trimIndent()
+        val renderer = ZeroAppTvCasterEngine.parseUpnpDescriptionXml(xml, "http://192.168.1.150:9197/dmr.xml")
+        assertNotNull(renderer)
+        assertEquals("Samsung QLED 65", renderer!!.friendlyName)
+        assertEquals("http://192.168.1.150:9197/upnp/control/AVT1", renderer.avTransportControlUrl)
+
+        // 4. Viết lại HLS .m3u8 tự giữ Referer qua Proxy :8899
+        val m3u8 = "#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n"
+        val rewritten = ZeroAppTvCasterEngine.rewriteHlsPlaylistForProxy(
+            playlistBody = m3u8,
+            playlistUpstreamUrl = "https://live.example.com/ch1/master.m3u8",
+            proxyBaseUrl = "http://192.168.1.114:8899",
+            referer = "https://tv.example.com/"
+        )
+        assertTrue(rewritten.contains("http://192.168.1.114:8899/proxy?url=https%3A%2F%2Flive.example.com%2Fch1%2Fseg01.ts"))
+        assertTrue(rewritten.contains("ref=https%3A%2F%2Ftv.example.com%2F"))
     }
 }

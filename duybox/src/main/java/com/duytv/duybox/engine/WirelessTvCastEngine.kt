@@ -3,6 +3,7 @@ package com.duytv.duybox.engine
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.provider.Settings
@@ -36,6 +37,7 @@ object WirelessTvCastEngine {
     private const val PREFS = "duybox_wireless_tv_prefs"
     private const val KEY_TARGET_IP = "active_target_tv_ip"
     private const val KEY_TARGET_NAME = "active_target_tv_name"
+    private const val KEY_TARGET_DLNA_URL = "active_target_dlna_url"
     private const val KEY_REMEMBERED_IPS = "remembered_tv_ips"
 
     const val LOCAL_HOST_IP = "127.0.0.1"
@@ -57,15 +59,20 @@ object WirelessTvCastEngine {
         val name: String,
         val duyTvOnline: Boolean,
         val googleCastReady: Boolean,
+        val dlnaControlUrl: String? = null,
         val nowPlayingTitle: String = "",
         val isPlaying: Boolean = false,
         val availableServers: List<String> = emptyList()
     ) {
         val isLocal: Boolean get() = ip == LOCAL_HOST_IP
+        val hasDlna: Boolean get() = !dlnaControlUrl.isNullOrBlank()
         fun protocolBadge(): String = when {
             isLocal -> "Cục bộ (HDMI/DeX)"
+            duyTvOnline && googleCastReady && hasDlna -> "DuyTV + Cast + DLNA"
             duyTvOnline && googleCastReady -> "DuyTV Wi-Fi + Google Cast"
             duyTvOnline -> "DuyTV Wi-Fi :8888"
+            hasDlna && googleCastReady -> "Zero-App DLNA + Cast"
+            hasDlna -> "Zero-App Smart TV (DLNA)"
             googleCastReady -> "Google Cast :8008"
             else -> "Wi-Fi TV"
         }
@@ -79,7 +86,11 @@ object WirelessTvCastEngine {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_TARGET_NAME, "Máy Cục Bộ (HDMI)").orEmpty().ifBlank { "Máy Cục Bộ (HDMI)" }
 
-    fun setActiveTarget(context: Context, ip: String, name: String) {
+    fun getActiveTargetDlnaUrl(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_TARGET_DLNA_URL, null)?.takeIf { it.isNotBlank() }
+
+    fun setActiveTarget(context: Context, ip: String, name: String, dlnaControlUrl: String? = null) {
         val cleanIp = ip.trim().ifBlank { LOCAL_HOST_IP }
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val remembered = getRememberedIps(context).toMutableSet()
@@ -87,6 +98,7 @@ object WirelessTvCastEngine {
         prefs.edit()
             .putString(KEY_TARGET_IP, cleanIp)
             .putString(KEY_TARGET_NAME, name.trim().ifBlank { cleanIp })
+            .putString(KEY_TARGET_DLNA_URL, dlnaControlUrl.orEmpty().trim())
             .putStringSet(KEY_REMEMBERED_IPS, remembered)
             .apply()
     }
@@ -118,17 +130,27 @@ object WirelessTvCastEngine {
      * Tạo gói SOAP XML chuẩn DLNA UPnP AVTransport SetAVTransportURI để đẩy link video 4K
      * sang bất kỳ Smart TV nào (Samsung Tizen, LG webOS, Sony, Android TV) không cần cài app.
      */
-    fun buildDlnaSetAvTransportEnvelope(mediaUrl: String, title: String = "DuyBox Ultra Cast"): String {
+    fun buildDlnaSetAvTransportEnvelope(
+        mediaUrl: String,
+        title: String = "DuyBox Ultra Cast",
+        isPhoto: Boolean = false
+    ): String {
         val safeUrl = escapeXml(mediaUrl.trim())
         val safeTitle = escapeXml(title.trim().ifBlank { "DuyBox Ultra Cast" })
+        val upnpClass = if (isPhoto) "object.item.imageItem.photo" else "object.item.videoItem"
+        val protoInfo = when {
+            isPhoto -> "http-get:*:image/jpeg:*"
+            mediaUrl.contains(".m3u8", ignoreCase = true) -> "http-get:*:application/vnd.apple.mpegurl:*"
+            else -> "http-get:*:video/mp4:*"
+        }
         val didl = escapeXml(
             "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" " +
                 "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" " +
                 "xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
                 "<item id=\"0\" parentID=\"-1\" restricted=\"1\">" +
                 "<dc:title>$safeTitle</dc:title>" +
-                "<upnp:class>object.item.videoItem</upnp:class>" +
-                "<res protocolInfo=\"http-get:*:video/mp4:*\">$safeUrl</res>" +
+                "<upnp:class>$upnpClass</upnp:class>" +
+                "<res protocolInfo=\"$protoInfo\">$safeUrl</res>" +
                 "</item></DIDL-Lite>"
         )
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
@@ -226,49 +248,81 @@ object WirelessTvCastEngine {
         discoveredIps.add(LOCAL_HOST_IP)
         discoveredIps.addAll(getRememberedIps(context))
 
-        // 1. Khám phá mDNS Google Cast trong 1.2 giây
-        val nsd = try {
-            context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
-        } catch (_: Exception) {
-            null
-        }
-        var discoveryListener: NsdManager.DiscoveryListener? = null
-        if (nsd != null) {
-            discoveryListener = object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(regType: String) {}
-                override fun onServiceFound(service: NsdServiceInfo) {
+        // 1. Chạy song song mDNS Google Cast + SSDP UPnP/DLNA (tìm cả TV Samsung/LG/Sony chưa cài app!)
+        val dlnaByIp = ConcurrentHashMap<String, ZeroAppTvCasterEngine.DlnaRendererDevice>()
+        coroutineScope {
+            val ssdpJob = async {
+                ZeroAppTvCasterEngine.discoverDlnaRenderers(1200).forEach { renderer ->
+                    dlnaByIp[renderer.ip] = renderer
+                    discoveredIps.add(renderer.ip)
+                }
+            }
+            val nsd = try {
+                context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+            } catch (_: Exception) {
+                null
+            }
+            var discoveryListener: NsdManager.DiscoveryListener? = null
+            if (nsd != null) {
+                discoveryListener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(regType: String) {}
+                    override fun onServiceFound(service: NsdServiceInfo) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            nsd.resolveService(service, object : NsdManager.ResolveListener {
+                                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
+                                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                                    @Suppress("DEPRECATION")
+                                    val host = serviceInfo.host?.hostAddress
+                                    if (!host.isNullOrBlank()) discoveredIps.add(host)
+                                }
+                            })
+                        } catch (_: Exception) {}
+                    }
+                    override fun onServiceLost(service: NsdServiceInfo) {}
+                    override fun onDiscoveryStopped(serviceType: String) {}
+                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                }
+                try {
+                    nsd.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+                    delay(1200L)
+                } catch (e: Exception) {
+                    Log.w(TAG, "mDNS scan skipped: ${e.message}")
+                } finally {
                     try {
-                        @Suppress("DEPRECATION")
-                        nsd.resolveService(service, object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                                @Suppress("DEPRECATION")
-                                val host = serviceInfo.host?.hostAddress
-                                if (!host.isNullOrBlank()) discoveredIps.add(host)
-                            }
-                        })
+                        nsd.stopServiceDiscovery(discoveryListener)
                     } catch (_: Exception) {}
                 }
-                override fun onServiceLost(service: NsdServiceInfo) {}
-                override fun onDiscoveryStopped(serviceType: String) {}
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {}
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             }
-            try {
-                nsd.discoverServices("_googlecast._tcp.", NsdManager.PROTOCOL_DNS_SD, discoveryListener)
-                delay(1200L)
-            } catch (e: Exception) {
-                Log.w(TAG, "mDNS scan skipped: ${e.message}")
-            } finally {
-                try {
-                    nsd.stopServiceDiscovery(discoveryListener)
-                } catch (_: Exception) {}
-            }
+            ssdpJob.await()
         }
 
-        // 2. Thăm dò song song danh sách IP đã biết + quét nhanh dải LAN (nếu chưa tìm thấy TV Wi-Fi nào)
+        // 2. Thăm dò song song danh sách IP đã biết + ghép thông tin DLNA không cần app
         val initialFound = coroutineScope {
-            discoveredIps.map { ip -> async { probeSingleHost(ip) } }.awaitAll().filterNotNull()
+            discoveredIps.map { ip ->
+                async {
+                    val probed = probeSingleHost(ip)
+                    val dlna = dlnaByIp[ip]
+                    when {
+                        probed != null && dlna != null -> probed.copy(
+                            dlnaControlUrl = dlna.avTransportControlUrl,
+                            name = if (probed.name.startsWith("DuyTV (")) dlna.friendlyName else probed.name
+                        )
+                        probed != null -> probed.copy(
+                            dlnaControlUrl = if (probed.duyTvOnline && !probed.isLocal) "http://$ip:8888/upnp/control/AVTransport" else null
+                        )
+                        dlna != null -> WirelessTvDevice(
+                            ip = ip,
+                            name = dlna.friendlyName,
+                            duyTvOnline = false,
+                            googleCastReady = false,
+                            dlnaControlUrl = dlna.avTransportControlUrl
+                        )
+                        else -> null
+                    }
+                }
+            }.awaitAll().filterNotNull()
         }
         val hasWifiTv = initialFound.any { !it.isLocal }
         val extraFound = if (!hasWifiTv) {
@@ -355,39 +409,92 @@ object WirelessTvCastEngine {
     suspend fun castVideoUrlToActiveTv(
         context: Context,
         mediaUrl: String,
-        title: String = "Video từ Điện Thoại"
+        title: String = "Video từ Điện Thoại",
+        referer: String = "",
+        usePhoneProxy: Boolean = true
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanUrl = mediaUrl.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return@withContext false to "⚠️ Link video phải bắt đầu bằng http:// hoặc https://"
         }
+        ZeroAppTvCasterEngine.ensureServerRunning(context)
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
+        val effectiveUrl = if (usePhoneProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
+            ZeroAppTvCasterEngine.buildProxyUrl(phoneIp, cleanUrl, referer = referer)
+        } else {
+            cleanUrl
+        }
+        ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title)
+
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
+        val dlnaCtrl = getActiveTargetDlnaUrl(context)
+
+        // 1. Ưu tiên DuyTV :8888/api/cast_video (nếu TV có chạy DuyTV)
         val payload = JSONObject()
-            .put("url", cleanUrl)
+            .put("url", effectiveUrl)
             .put("title", title)
             .toString()
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         try {
             val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
             val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
-            if (ok) return@withContext true to "🎬 Đã phát 4K không dây lên $name!"
+            if (ok) {
+                val via = if (effectiveUrl != cleanUrl) " qua Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}" else ""
+                return@withContext true to "🎬 Đã phát 4K không dây$via lên $name!"
+            }
         } catch (_: Exception) {}
 
-        // Fallback DLNA UPnP AVTransport
-        try {
-            val soap = buildDlnaSetAvTransportEnvelope(cleanUrl, title)
-                .toRequestBody("text/xml; charset=utf-8".toMediaType())
-            val req = Request.Builder()
-                .url("http://$ip:8888/upnp/control/AVTransport")
-                .addHeader("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"")
-                .post(soap)
-                .build()
-            val ok = actionClient.newCall(req).execute().use { it.isSuccessful }
-            if (ok) return@withContext true to "📡 Đã chiếu DLNA sang $name!"
-        } catch (_: Exception) {}
+        // 2. Zero-App DLNA UPnP AVTransport (SetAVTransportURI + Play) cho mọi TV Samsung/LG/Sony chưa cài app!
+        val targetDlnaUrl = dlnaCtrl ?: "http://$ip:8888/upnp/control/AVTransport"
+        if (ZeroAppTvCasterEngine.castToDlnaRenderer(targetDlnaUrl, effectiveUrl, title, isPhoto = false)) {
+            return@withContext true to "📡 Đã chiếu Zero-App DLNA (Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}) sang $name!"
+        }
 
-        false to "⚠️ Không phóng được link sang $name ($ip:8888)."
+        val webHint = phoneIp?.let { " Hoặc mở trình duyệt TV vào http://$it:${ZeroAppTvCasterEngine.PROXY_PORT}/tv" }.orEmpty()
+        false to "⚠️ Chưa gửi được tới $name.$webHint"
+    }
+
+    /**
+     * Chiếu trực tiếp Ảnh hoặc Video lưu trong bộ nhớ điện thoại sang TV (kể cả TV chưa cài DuyTV!)
+     * qua máy chủ HTTP Range :8899 + DLNA / DuyTV / Web Receiver `/tv`.
+     */
+    suspend fun castLocalFileUriToActiveTv(
+        context: Context,
+        uri: Uri,
+        title: String = "Ảnh/Video từ Điện Thoại"
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
+            ?: return@withContext false to "⚠️ Điện thoại chưa kết nối Wi-Fi cùng mạng với TV."
+        val entry = ZeroAppTvCasterEngine.registerLocalMediaUri(context, uri, title)
+        val isPhoto = entry.mimeType.startsWith("image/", ignoreCase = true)
+        val localUrl = "http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/local/${entry.token}"
+        ZeroAppTvCasterEngine.updateWebReceiverMedia(localUrl, isPhoto = isPhoto, title = title)
+
+        val ip = getActiveTargetIp(context)
+        val name = getActiveTargetName(context)
+        val dlnaCtrl = getActiveTargetDlnaUrl(context)
+
+        // 1. Nếu chiếu lên DuyTV (:8888)
+        if (!isPhoto) {
+            val payload = JSONObject().put("url", localUrl).put("title", title).toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            try {
+                val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
+                if (actionClient.newCall(req).execute().use { it.isSuccessful }) {
+                    return@withContext true to "🎥 Đã chiếu video từ điện thoại sang $name!"
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 2. Zero-App DLNA UPnP AVTransport (hỗ trợ cả Ảnh JPEG/PNG & Video MP4 trên TV Samsung/LG/Sony/SHIELD/Sharp!)
+        val targetDlnaUrl = dlnaCtrl ?: "http://$ip:8888/upnp/control/AVTransport"
+        if (ZeroAppTvCasterEngine.castToDlnaRenderer(targetDlnaUrl, localUrl, title, isPhoto = isPhoto)) {
+            val icon = if (isPhoto) "🖼️" else "🎥"
+            return@withContext true to "$icon Đã chiếu Zero-App DLNA từ máy sang $name!"
+        }
+
+        true to "🌐 Đã sẵn sàng trên trình duyệt TV: http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tv"
     }
 
     /**

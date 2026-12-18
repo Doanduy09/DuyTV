@@ -1,0 +1,662 @@
+package com.duytv.duybox.engine
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+/**
+ * Động Cơ Chiếu Không Cần App Trên Tivi (Zero-App Universal TV Caster — v2.3.0):
+ * 1. Quét thật SSDP UPnP/DLNA (UDP 239.255.255.250:1900) phát hiện mọi Smart TV Samsung Tizen,
+ *    LG webOS, Sony, Hisense, Box DLNA chưa cài DuyTV và phân tích chính xác đường dẫn `AVTransport`.
+ * 2. Máy chủ Local Stream Proxy & Media Relay (:8899) ngay trên điện thoại:
+ *    - Tự bơm Referer / User-Agent + tự viết lại link tương đối trong playlist HLS `.m3u8`
+ *      để Tivi thường (không cài DuyTV) vẫn phát mượt 100% kênh TV & phim 4K!
+ *    - Phục vụ trực tiếp Ảnh & Video trong bộ nhớ điện thoại (qua Android Photo Picker, hỗ trợ HTTP Range 206).
+ *    - Trang Web Receiver `/tv` cho mọi Tivi chỉ có trình duyệt Web (không cần DLNA hay app).
+ * 3. Bảo vệ an ninh nghiêm ngặt (Red Team): Chỉ mở LAN nội bộ, chống SSRF chặn proxy ngược vào IP LAN.
+ */
+object ZeroAppTvCasterEngine {
+    private const val TAG = "ZeroAppTvCasterEngine"
+    const val PROXY_PORT = 8899
+    private const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 15; DuyBoxUltra) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(12000, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val soapClient = OkHttpClient.Builder()
+        .connectTimeout(2500, TimeUnit.MILLISECONDS)
+        .readTimeout(4500, TimeUnit.MILLISECONDS)
+        .build()
+
+    data class DlnaRendererDevice(
+        val ip: String,
+        val friendlyName: String,
+        val locationUrl: String,
+        val avTransportControlUrl: String
+    )
+
+    data class LocalMediaEntry(
+        val token: String,
+        val uri: Uri,
+        val mimeType: String,
+        val title: String
+    )
+
+    data class WebReceiverState(
+        val mediaUrl: String = "",
+        val mediaType: String = "video",
+        val title: String = "DuyBox Ultra Zero-App Receiver",
+        val updatedAt: Long = 0L
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connGate = Semaphore(6)
+    private val localMediaMap = ConcurrentHashMap<String, LocalMediaEntry>()
+
+    @Volatile private var serverJob: Job? = null
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var webState = WebReceiverState()
+
+    // --- Pure Helpers (100% Unit Testable) ---
+
+    fun isPrivateOrLoopbackHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return true
+        val c = host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]").removePrefix("::ffff:")
+        if (c == "localhost" || c == "::1" || c.startsWith("fe80:") || c.startsWith("fc") || c.startsWith("fd")) return true
+        val p = c.split(".")
+        if (p.size != 4) return false
+        val a = p[0].toIntOrNull() ?: return false
+        val b = p[1].toIntOrNull() ?: return false
+        if (a !in 0..255 || b !in 0..255) return false
+        return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 169 && b == 254)
+    }
+
+    /**
+     * Chống SSRF: Chỉ cho phép /proxy kéo luồng công khai http/https bên ngoài internet, không cho proxy vào IP LAN.
+     */
+    fun isAllowedPublicUpstreamUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return try {
+            val u = URI(rawUrl.trim())
+            val scheme = u.scheme?.lowercase(Locale.ROOT)
+            (scheme == "http" || scheme == "https") && !u.host.isNullOrBlank() && !isPrivateOrLoopbackHost(u.host)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun parseSsdpLocationHeader(packetText: String): String? {
+        return packetText.lineSequence()
+            .firstOrNull { it.trimStart().startsWith("location:", ignoreCase = true) }
+            ?.substringAfter(":")?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+    }
+
+    /**
+     * Phân tích UPnP description.xml của mọi hãng TV (Samsung/LG/Sony/Android TV) để rút ra friendlyName & AVTransport controlURL.
+     */
+    fun parseUpnpDescriptionXml(xml: String, locationUrl: String): DlnaRendererDevice? {
+        val baseUri = try { URI(locationUrl) } catch (_: Exception) { return null }
+        val hostIp = baseUri.host?.takeIf { it.isNotBlank() } ?: return null
+        val friendlyName = Regex("""<friendlyName>\s*([^<]+?)\s*</friendlyName>""", RegexOption.IGNORE_CASE)
+            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty().ifBlank { "Smart TV ($hostIp)" }
+
+        // Tìm đúng block <service> chứa urn:schemas-upnp-org:service:AVTransport
+        val serviceRegex = Regex("""<service\b[^>]*>(.*?)</service>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val avBlock = serviceRegex.findAll(xml).map { it.groupValues[1] }
+            .firstOrNull { it.contains("AVTransport", ignoreCase = true) } ?: return null
+
+        val rawCtrl = Regex("""<controlURL>\s*([^<]+?)\s*</controlURL>""", RegexOption.IGNORE_CASE)
+            .find(avBlock)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (rawCtrl.isBlank()) return null
+
+        val resolvedCtrl = try {
+            baseUri.resolve(rawCtrl).toString()
+        } catch (_: Exception) {
+            val portPart = if (baseUri.port > 0) ":${baseUri.port}" else ""
+            val cleanPath = if (rawCtrl.startsWith("/")) rawCtrl else "/$rawCtrl"
+            "${baseUri.scheme}://$hostIp$portPart$cleanPath"
+        }
+
+        return DlnaRendererDevice(
+            ip = hostIp,
+            friendlyName = friendlyName,
+            locationUrl = locationUrl,
+            avTransportControlUrl = resolvedCtrl
+        )
+    }
+
+    /**
+     * Viết lại playlist HLS (.m3u8) để các phân đoạn .ts/.m3u8 con đi xuyên qua Proxy :8899 của điện thoại
+     * và tự giữ nguyên Referer / User-Agent cho TV Samsung/LG/Sony.
+     */
+    fun rewriteHlsPlaylistForProxy(
+        playlistBody: String,
+        playlistUpstreamUrl: String,
+        proxyBaseUrl: String,
+        referer: String = "",
+        userAgent: String = ""
+    ): String {
+        val baseUri = try { URI(playlistUpstreamUrl) } catch (_: Exception) { return playlistBody }
+        val refParam = if (referer.isNotBlank()) "&ref=${URLEncoder.encode(referer, "UTF-8")}" else ""
+        val uaParam = if (userAgent.isNotBlank()) "&ua=${URLEncoder.encode(userAgent, "UTF-8")}" else ""
+        return playlistBody.lineSequence().joinToString("\n") { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                line
+            } else {
+                val abs = try { baseUri.resolve(trimmed).toString() } catch (_: Exception) { trimmed }
+                "$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam"
+            }
+        }
+    }
+
+    fun buildDlnaPlayEnvelope(): String {
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+            "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+            "<s:Body>" +
+            "<u:Play xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+            "<InstanceID>0</InstanceID><Speed>1</Speed>" +
+            "</u:Play></s:Body></s:Envelope>"
+    }
+
+    fun buildDlnaSimpleActionEnvelope(actionName: String): String {
+        return "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" " +
+            "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+            "<s:Body>" +
+            "<u:$actionName xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\">" +
+            "<InstanceID>0</InstanceID>" +
+            "</u:$actionName></s:Body></s:Envelope>"
+    }
+
+    fun buildProxyUrl(phoneIp: String, upstreamUrl: String, referer: String = "", userAgent: String = ""): String {
+        val encUrl = URLEncoder.encode(upstreamUrl.trim(), "UTF-8")
+        val refPart = if (referer.isNotBlank()) "&ref=${URLEncoder.encode(referer.trim(), "UTF-8")}" else ""
+        val uaPart = if (userAgent.isNotBlank()) "&ua=${URLEncoder.encode(userAgent.trim(), "UTF-8")}" else ""
+        return "http://$phoneIp:$PROXY_PORT/proxy?url=$encUrl$refPart$uaPart"
+    }
+
+    // --- Phone LAN IP & Local Media Registration ---
+
+    fun getLocalPhoneIpv4(context: Context): String? {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return null
+            val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
+            lp.linkAddresses.map { it.address }
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { !it.isLoopbackAddress }
+                ?.hostAddress
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun registerLocalMediaUri(context: Context, uri: Uri, title: String = "Media từ Điện Thoại"): LocalMediaEntry {
+        ensureServerRunning(context)
+        val mime = try {
+            context.applicationContext.contentResolver.getType(uri)
+        } catch (_: Exception) {
+            null
+        } ?: "video/mp4"
+        val token = UUID.randomUUID().toString().replace("-", "").take(12)
+        val entry = LocalMediaEntry(token = token, uri = uri, mimeType = mime, title = title)
+        if (localMediaMap.size > 16) localMediaMap.clear()
+        localMediaMap[token] = entry
+        return entry
+    }
+
+    fun updateWebReceiverMedia(mediaUrl: String, isPhoto: Boolean, title: String) {
+        webState = WebReceiverState(
+            mediaUrl = mediaUrl,
+            mediaType = if (isPhoto) "image" else "video",
+            title = title,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    // --- Real UDP SSDP Multicast Discovery (239.255.255.250:1900) ---
+
+    suspend fun discoverDlnaRenderers(timeoutMs: Int = 1300): List<DlnaRendererDevice> = withContext(Dispatchers.IO) {
+        val locations = linkedSetOf<String>()
+        val queries = listOf(
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "urn:schemas-upnp-org:service:AVTransport:1"
+        )
+        try {
+            DatagramSocket().use { sock ->
+                sock.soTimeout = 300
+                sock.broadcast = true
+                val mcast = InetAddress.getByName("239.255.255.250")
+                for (st in queries) {
+                    val reqStr = "M-SEARCH * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "MAN: \"ssdp:discover\"\r\n" +
+                        "MX: 1\r\n" +
+                        "ST: $st\r\n\r\n"
+                    val bytes = reqStr.toByteArray(Charsets.US_ASCII)
+                    sock.send(DatagramPacket(bytes, bytes.size, mcast, 1900))
+                }
+                val deadline = System.currentTimeMillis() + timeoutMs
+                val buf = ByteArray(2048)
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        val pkt = DatagramPacket(buf, buf.size)
+                        sock.receive(pkt)
+                        val text = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                        parseSsdpLocationHeader(text)?.let { locations.add(it) }
+                    } catch (_: Exception) {
+                        // socket timeout tick
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SSDP M-SEARCH error: ${e.message}")
+        }
+
+        val devices = mutableListOf<DlnaRendererDevice>()
+        for (loc in locations) {
+            try {
+                val req = Request.Builder().url(loc).get().build()
+                soapClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val xml = res.body?.string().orEmpty()
+                        parseUpnpDescriptionXml(xml, loc)?.let { devices.add(it) }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        devices.distinctBy { it.ip }
+    }
+
+    /**
+     * Đẩy link media (hoặc link Proxy :8899 / ảnh-video cục bộ) sang bất kỳ Smart TV DLNA nào (SetAVTransportURI + Play).
+     */
+    suspend fun castToDlnaRenderer(
+        controlUrl: String,
+        mediaUrl: String,
+        title: String = "DuyBox Ultra Cast",
+        isPhoto: Boolean = false
+    ): Boolean = withContext(Dispatchers.IO) {
+        val soapUri = WirelessTvCastEngine.buildDlnaSetAvTransportEnvelope(
+            mediaUrl = mediaUrl,
+            title = title,
+            isPhoto = isPhoto
+        ).toRequestBody("text/xml; charset=utf-8".toMediaType())
+
+        val setOk = try {
+            val req = Request.Builder()
+                .url(controlUrl)
+                .addHeader("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI\"")
+                .post(soapUri)
+                .build()
+            soapClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "DLNA SetAVTransportURI failed ($controlUrl): ${e.message}")
+            false
+        }
+        if (!setOk) return@withContext false
+
+        // Gửi tiếp lệnh Play để TV Samsung / LG / Sony tự bắt đầu phát ngay lập tức
+        try {
+            val playBody = buildDlnaPlayEnvelope().toRequestBody("text/xml; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url(controlUrl)
+                .addHeader("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#Play\"")
+                .post(playBody)
+                .build()
+            soapClient.newCall(req).execute().use { /* ignore non-fatal Play ack on photo renderers */ }
+        } catch (_: Exception) {}
+        true
+    }
+
+    suspend fun sendDlnaTransportAction(controlUrl: String, action: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val body = buildDlnaSimpleActionEnvelope(action).toRequestBody("text/xml; charset=utf-8".toMediaType())
+            val req = Request.Builder()
+                .url(controlUrl)
+                .addHeader("SOAPACTION", "\"urn:schemas-upnp-org:service:AVTransport:1#$action\"")
+                .post(body)
+                .build()
+            soapClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // --- Local HTTP Stream Proxy & Media Server (:8899) ---
+
+    @Synchronized
+    fun ensureServerRunning(context: Context) {
+        if (serverJob?.isActive == true) return
+        val appCtx = context.applicationContext
+        serverJob = scope.launch {
+            while (isActive) {
+                try {
+                    val ss = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(PROXY_PORT))
+                    }
+                    serverSocket = ss
+                    Log.i(TAG, "ZeroApp Local Relay Proxy listening on :$PROXY_PORT")
+                    while (isActive && !ss.isClosed) {
+                        val client = ss.accept()
+                        if (!connGate.tryAcquire()) {
+                            try { client.close() } catch (_: Exception) {}
+                            continue
+                        }
+                        launch {
+                            try {
+                                handleProxyClient(appCtx, client)
+                            } finally {
+                                try { client.close() } catch (_: Exception) {}
+                                connGate.release()
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.w(TAG, "Relay server retry: ${e.message}")
+                } finally {
+                    try { serverSocket?.close() } catch (_: Exception) {}
+                    serverSocket = null
+                }
+                kotlinx.coroutines.delay(2500L)
+            }
+        }
+    }
+
+    private fun handleProxyClient(context: Context, socket: Socket) {
+        try {
+            socket.soTimeout = 15000
+            val out = socket.getOutputStream()
+            val remoteIp = socket.inetAddress?.hostAddress
+            if (!isPrivateOrLoopbackHost(remoteIp)) {
+                writeSimpleHttp(out, 403, "text/plain", "LAN only".toByteArray())
+                return
+            }
+            val bis = BufferedInputStream(socket.getInputStream(), 8192)
+            val headerBlock = readHeaders(bis) ?: return
+            val lines = headerBlock.split("\r\n", "\n")
+            val firstParts = lines.firstOrNull()?.trim()?.split(" ") ?: return
+            if (firstParts.size < 2) return
+            val method = firstParts[0].uppercase(Locale.ROOT)
+            val rawPath = firstParts[1]
+            val reqHeaders = mutableMapOf<String, String>()
+            for (i in 1 until lines.size) {
+                val idx = lines[i].indexOf(':')
+                if (idx > 0) reqHeaders[lines[i].substring(0, idx).trim().lowercase(Locale.ROOT)] = lines[i].substring(idx + 1).trim()
+            }
+
+            when {
+                method == "GET" && rawPath == "/status" -> {
+                    val json = JSONObject()
+                        .put("status", "ok")
+                        .put("service", "DuyBox-ZeroApp-Proxy")
+                        .put("port", PROXY_PORT)
+                        .put("local_items", localMediaMap.size)
+                        .toString()
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "GET" && rawPath == "/tv/state" -> {
+                    val s = webState
+                    val json = JSONObject()
+                        .put("media_url", s.mediaUrl)
+                        .put("media_type", s.mediaType)
+                        .put("title", s.title)
+                        .put("updated_at", s.updatedAt)
+                        .toString()
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "GET" && (rawPath == "/tv" || rawPath == "/") -> {
+                    writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml().toByteArray(Charsets.UTF_8))
+                }
+                (method == "GET" || method == "HEAD") && rawPath.startsWith("/local/") -> {
+                    val token = rawPath.removePrefix("/local/").substringBefore("?").substringBefore("/")
+                    val entry = localMediaMap[token]
+                    if (entry == null) {
+                        writeSimpleHttp(out, 404, "text/plain", "Media not found".toByteArray())
+                    } else {
+                        serveLocalContentUri(context, entry, reqHeaders["range"], method == "HEAD", out)
+                    }
+                }
+                (method == "GET" || method == "HEAD") && rawPath.startsWith("/proxy") -> {
+                    serveStreamProxy(context, rawPath, reqHeaders["range"], method == "HEAD", out)
+                }
+                else -> writeSimpleHttp(out, 404, "text/plain", "Not Found".toByteArray())
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun parseQueryParams(rawPath: String): Map<String, String> {
+        val q = rawPath.substringAfter("?", "")
+        if (q.isEmpty()) return emptyMap()
+        val map = mutableMapOf<String, String>()
+        q.split("&").forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    private fun serveStreamProxy(
+        context: Context,
+        rawPath: String,
+        rangeHeader: String?,
+        headOnly: Boolean,
+        out: OutputStream
+    ) {
+        val params = parseQueryParams(rawPath)
+        val upstreamUrl = params["url"].orEmpty().trim()
+        if (!isAllowedPublicUpstreamUrl(upstreamUrl)) {
+            writeSimpleHttp(out, 400, "text/plain", "Blocked or invalid upstream URL".toByteArray())
+            return
+        }
+        val ref = params["ref"].orEmpty().trim()
+        val ua = params["ua"].orEmpty().trim().ifBlank { DEFAULT_USER_AGENT }
+
+        val reqBuilder = Request.Builder()
+            .url(upstreamUrl)
+            .header("User-Agent", ua)
+        if (ref.isNotBlank()) reqBuilder.header("Referer", ref)
+        if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
+        if (headOnly) reqBuilder.head() else reqBuilder.get()
+
+        try {
+            httpClient.newCall(reqBuilder.build()).execute().use { res ->
+                val ctype = res.header("Content-Type") ?: "application/octet-stream"
+                val isPlaylist = upstreamUrl.substringBefore("?").endsWith(".m3u8", true) ||
+                    ctype.contains("mpegurl", ignoreCase = true)
+
+                if (isPlaylist && !headOnly && res.isSuccessful) {
+                    val bodyText = res.body?.string().orEmpty()
+                    val phoneIp = getLocalPhoneIpv4(context) ?: "127.0.0.1"
+                    val rewritten = rewriteHlsPlaylistForProxy(
+                        playlistBody = bodyText,
+                        playlistUpstreamUrl = upstreamUrl,
+                        proxyBaseUrl = "http://$phoneIp:$PROXY_PORT",
+                        referer = ref,
+                        userAgent = ua
+                    )
+                    writeSimpleHttp(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", rewritten.toByteArray(Charsets.UTF_8))
+                    return
+                }
+
+                val statusText = if (res.code == 206) "Partial Content" else "OK"
+                val hdr = StringBuilder()
+                hdr.append("HTTP/1.1 ${res.code} $statusText\r\n")
+                hdr.append("Content-Type: $ctype\r\n")
+                res.header("Content-Length")?.let { hdr.append("Content-Length: $it\r\n") }
+                res.header("Content-Range")?.let { hdr.append("Content-Range: $it\r\n") }
+                hdr.append("Accept-Ranges: bytes\r\n")
+                hdr.append("Access-Control-Allow-Origin: *\r\n")
+                hdr.append("Connection: close\r\n\r\n")
+                out.write(hdr.toString().toByteArray(Charsets.US_ASCII))
+                if (!headOnly) {
+                    res.body?.byteStream()?.use { inp ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val r = inp.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                        }
+                    }
+                }
+                out.flush()
+            }
+        } catch (e: Exception) {
+            writeSimpleHttp(out, 502, "text/plain", "Upstream error: ${e.message}".toByteArray())
+        }
+    }
+
+    private fun serveLocalContentUri(
+        context: Context,
+        entry: LocalMediaEntry,
+        rangeHeader: String?,
+        headOnly: Boolean,
+        out: OutputStream
+    ) {
+        val resolver = context.applicationContext.contentResolver
+        try {
+            val afd = resolver.openAssetFileDescriptor(entry.uri, "r")
+            val totalLen = afd?.length ?: -1L
+            afd?.close()
+
+            if (totalLen > 0L && !rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
+                val rangeSpec = rangeHeader.removePrefix("bytes=").substringBefore(",")
+                val parts = rangeSpec.split("-")
+                val start = parts.getOrNull(0)?.toLongOrNull()?.coerceIn(0L, totalLen - 1) ?: 0L
+                val end = parts.getOrNull(1)?.toLongOrNull()?.coerceIn(start, totalLen - 1) ?: (totalLen - 1)
+                val partLen = end - start + 1
+                val hdr = "HTTP/1.1 206 Partial Content\r\n" +
+                    "Content-Type: ${entry.mimeType}\r\n" +
+                    "Content-Length: $partLen\r\n" +
+                    "Content-Range: bytes $start-$end/$totalLen\r\n" +
+                    "Accept-Ranges: bytes\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                if (!headOnly) {
+                    resolver.openInputStream(entry.uri)?.use { inp ->
+                        var skipLeft = start
+                        while (skipLeft > 0) {
+                            val skipped = inp.skip(skipLeft)
+                            if (skipped <= 0) break
+                            skipLeft -= skipped
+                        }
+                        val buf = ByteArray(32 * 1024)
+                        var remaining = partLen
+                        while (remaining > 0) {
+                            val r = inp.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            remaining -= r
+                        }
+                    }
+                }
+                out.flush()
+                return
+            }
+
+            val hdr = StringBuilder("HTTP/1.1 200 OK\r\n")
+                .append("Content-Type: ${entry.mimeType}\r\n")
+                .apply { if (totalLen > 0L) append("Content-Length: $totalLen\r\n") }
+                .append("Accept-Ranges: bytes\r\n")
+                .append("Connection: close\r\n\r\n")
+                .toString()
+            out.write(hdr.toByteArray(Charsets.US_ASCII))
+            if (!headOnly) {
+                resolver.openInputStream(entry.uri)?.use { inp ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val r = inp.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            out.flush()
+        } catch (e: Exception) {
+            writeSimpleHttp(out, 500, "text/plain", "Local file read error: ${e.message}".toByteArray())
+        }
+    }
+
+    private fun readHeaders(bis: BufferedInputStream): String? {
+        val baos = ByteArrayOutputStream(1024)
+        var p3 = 0; var p2 = 0; var p1 = 0; var n = 0
+        while (n < 8192) {
+            val b = bis.read()
+            if (b == -1) return null
+            baos.write(b); n++
+            if ((p3 == 13 && p2 == 10 && p1 == 13 && b == 10) || (p1 == 10 && b == 10)) {
+                return baos.toString("UTF-8")
+            }
+            p3 = p2; p2 = p1; p1 = b
+        }
+        return null
+    }
+
+    private fun writeSimpleHttp(out: OutputStream, code: Int, contentType: String, body: ByteArray) {
+        val hdr = "HTTP/1.1 $code OK\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\n" +
+            "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        out.write(hdr.toByteArray(Charsets.US_ASCII))
+        out.write(body)
+        out.flush()
+    }
+
+    private fun buildTvReceiverHtml(): String = """
+        <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>DuyBox Ultra Zero-App TV Receiver</title>
+        <style>html,body{margin:0;background:#000;color:#fff;font-family:sans-serif;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}
+        video,img{width:100vw;height:100vh;object-fit:contain;display:none}#msg{text-align:center;color:#38bdf8;font-size:24px;font-weight:700}</style></head>
+        <body><div id="msg">📡 DuyBox Ultra Zero-App TV Receiver — Sẵn sàng nhận phim/ảnh từ điện thoại...</div>
+        <video id="v" controls autoplay playsinline></video><img id="img"/>
+        <script>let last=0;async function poll(){try{const r=await fetch('/tv/state');const s=await r.json();
+        if(s.updated_at&&s.updated_at!==last&&s.media_url){last=s.updated_at;document.getElementById('msg').style.display='none';
+        const v=document.getElementById('v'),im=document.getElementById('img');
+        if(s.media_type==='image'){v.pause();v.style.display='none';im.src=s.media_url;im.style.display='block';}
+        else{im.style.display='none';v.src=s.media_url;v.style.display='block';v.play().catch(()=>{});}}}catch(e){}}
+        setInterval(poll,1500);poll();</script></body></html>
+    """.trimIndent()
+}
