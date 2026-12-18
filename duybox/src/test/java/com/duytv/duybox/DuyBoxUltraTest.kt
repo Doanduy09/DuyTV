@@ -4,6 +4,7 @@ import android.media.AudioDeviceInfo
 import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
+import com.duytv.duybox.engine.InstalledTvAppsCatalog
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
@@ -258,5 +259,19 @@ class DuyBoxUltraTest {
         assertTrue(VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("192.168.1.218", hasExternalHdmiTv = true, continuousEnabled = true))
         assertTrue(!VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("127.0.0.1", hasExternalHdmiTv = true, continuousEnabled = true))
         assertTrue(!VoiceAntiNoiseBridge.shouldRunContinuousWakeLoop("192.168.1.218", hasExternalHdmiTv = false, continuousEnabled = false))
+
+        // 9. Thứ tự ghim Ứng dụng TV Box chuẩn Google TV / SHIELD (DuyTV -> YouTube -> Chrome -> App thường)
+        val ranked = InstalledTvAppsCatalog.rankTvBoxApps(
+            listOf(
+                InstalledTvAppsCatalog.TvAppEntry("com.example.zeta", "Zeta"),
+                InstalledTvAppsCatalog.TvAppEntry("com.android.chrome", "Chrome"),
+                InstalledTvAppsCatalog.TvAppEntry("com.google.android.youtube", "YouTube"),
+                InstalledTvAppsCatalog.TvAppEntry("com.duytv.app", "DuyTV")
+            )
+        )
+        assertEquals("com.duytv.app", ranked[0].packageName)
+        assertEquals("com.google.android.youtube", ranked[1].packageName)
+        assertEquals("com.android.chrome", ranked[2].packageName)
+        assertEquals("com.example.zeta", ranked[3].packageName)
     }
 }

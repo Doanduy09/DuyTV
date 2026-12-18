@@ -436,6 +436,16 @@ object WirelessTvCastEngine {
         val name = getActiveTargetName(context)
         val dlnaCtrl = getActiveTargetDlnaUrl(context)
 
+        if (ip == LOCAL_HOST_IP && isYt) {
+            try {
+                val ytIntent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(ytIntent)
+                return@withContext true to "▶️ Đã mở $title trực tiếp trên máy!"
+            } catch (_: Exception) {}
+        }
+
         // 1. Ưu tiên DuyTV :8888/api/cast_video (tự bật YouTube 4K/8K gốc hoặc Media3 4K trên TV!)
         val payload = JSONObject()
             .put("url", effectiveUrl)
