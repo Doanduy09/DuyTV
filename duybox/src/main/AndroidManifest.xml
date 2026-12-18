@@ -65,6 +65,7 @@
             android:name=".DuyBoxShareCastActivity"
             android:exported="true"
             android:label="📺 Chiếu lên Tivi (DuyBox)"
+            android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
             android:noHistory="true">

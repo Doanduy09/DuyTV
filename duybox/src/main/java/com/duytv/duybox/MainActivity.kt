@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -549,7 +552,7 @@ internal fun DuyBoxUltraHome(
     val disconnectCurrentTransmission: () -> Unit = {
         scope.launch {
             statusBanner = if (powerOffOnDisconnect) {
-                "🔌⏻ Đang ngắt đường truyền & tắt $activeTargetName..."
+                "🔌 Đang ngắt đường truyền & tắt $activeTargetName..."
             } else {
                 "🔌 Đang ngắt đường truyền khỏi $activeTargetName..."
             }
@@ -573,10 +576,10 @@ internal fun DuyBoxUltraHome(
             }
             scope.launch {
                 if (powerOffTv) {
-                    statusBanner = "⏻ Đang tắt $activeTargetName..."
+                    statusBanner = "🔴 Đang tắt $activeTargetName..."
                     val (_, msg) = kotlinx.coroutines.withTimeoutOrNull(2600L) {
                         WirelessTvCastEngine.disconnectSessionAndHandlePower(context, forcePowerOff = true)
-                    } ?: (false to "⏻ Đã gửi lệnh tắt $activeTargetName")
+                    } ?: (false to "🔴 Đã gửi lệnh tắt $activeTargetName")
                     sessionLocked = false
                     nextPowerToggleOn = true
                     statusBanner = msg
@@ -824,7 +827,7 @@ internal fun DuyBoxUltraHome(
                     ) {
                         Text("⚙️", fontSize = 14.sp)
                     }
-                    // Nút Tắt Tivi / Tắt Box & Thoát App luôn hiện nổi bật ở mọi màn hình
+                    // Nút Tắt Tivi / Tắt Box & Thoát App vẽ vector sắc nét 100% trên mọi font hệ thống
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -834,7 +837,7 @@ internal fun DuyBoxUltraHome(
                             .clickable { showPowerExitPanel = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("⏻", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                        PowerSymbolIcon(modifier = Modifier.size(15.dp))
                     }
                 }
             }
@@ -1267,7 +1270,7 @@ internal fun DuyBoxUltraHome(
                     powerOffOnDisconnect = enabled
                     WirelessTvCastEngine.setPowerOffOnDisconnectEnabled(context, enabled)
                     val msg = if (enabled) {
-                        "⏻ Đã BẬT: Khi ngắt đường truyền sẽ tự động Tắt Tivi & Tắt Box!"
+                        "🔴 Đã BẬT: Khi ngắt đường truyền sẽ tự động Tắt Tivi & Tắt Box!"
                     } else {
                         "⚪ Đã TẮT tự tắt Tivi khi ngắt đường truyền (giữ Tivi vẫn sáng)"
                     }
@@ -1456,35 +1459,31 @@ private fun LinkedTvSelectorStrip(
                 maxLines = 1
             )
         }
-        knownTvs.forEach { tv ->
-            val selected = sessionLocked && activeTargetIp == tv.ip
-            val savedTarget = !sessionLocked && activeTargetIp == tv.ip
-            val dot = if (tv.reachable) "🟢" else "⚪"
-            val stateWord = when {
-                selected && tv.reachable -> "· Đang giữ nối"
-                selected && !tv.reachable -> "· Chờ thức"
-                savedTarget -> "· Đã lưu"
-                else -> ""
-            }
-            val label = "${if (selected) "✓ " else ""}$dot ${tv.friendlyName} $stateWord".trim()
+        val prioritizedTvs = knownTvs.sortedWith(
+            compareByDescending<WirelessTvCastEngine.LinkedTvQuickStatus> { sessionLocked && it.ip == activeTargetIp }
+                .thenByDescending { it.reachable }
+        )
+        prioritizedTvs.firstOrNull { (sessionLocked && it.ip == activeTargetIp) || it.reachable }?.let { firstTv ->
+            val selected = sessionLocked && activeTargetIp == firstTv.ip
+            val dot = if (firstTv.reachable) "🟢" else "⚪"
+            val label = "${if (selected) "✓ " else ""}$dot ${firstTv.friendlyName}"
             val bg = when {
-                selected && tv.reachable -> Color(0xFF15803D)
-                selected && !tv.reachable -> Color(0xFFB45309)
+                selected && firstTv.reachable -> Color(0xFF15803D)
+                selected -> Color(0xFFB45309)
                 else -> Color(0xFF172033)
             }
             val border = when {
-                selected && tv.reachable -> Color(0xFF4ADE80)
-                selected && !tv.reachable -> Color(0xFFFBBF24)
-                tv.reachable -> Color(0x6638BDF8)
-                else -> Color(0x3364748B)
+                selected && firstTv.reachable -> Color(0xFF4ADE80)
+                selected -> Color(0xFFFBBF24)
+                else -> Color(0x6638BDF8)
             }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(bg)
                     .border(if (selected) 1.5.dp else 1.dp, border, RoundedCornerShape(999.dp))
-                    .clickable { onSelectTarget(tv.ip, tv.friendlyName) }
-                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                    .clickable { onSelectTarget(firstTv.ip, firstTv.friendlyName) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
@@ -1496,10 +1495,10 @@ private fun LinkedTvSelectorStrip(
                     .background(if (powerOffOnDisconnect) Color(0xFF991B1B) else Color(0xFF334155))
                     .border(1.dp, if (powerOffOnDisconnect) Color(0xFFF87171) else Color(0x6694A3B8), RoundedCornerShape(999.dp))
                     .clickable(onClick = onDisconnectSession)
-                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = if (powerOffOnDisconnect) "🔌⏻ Ngắt & Tắt TV" else "🔌 Ngắt truyền",
+                    text = if (powerOffOnDisconnect) "🔌 Ngắt & Tắt TV" else "🔌 Ngắt truyền",
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -1507,7 +1506,7 @@ private fun LinkedTvSelectorStrip(
                 )
             }
         }
-        // Nút 1 chạm Bật / Tắt Chia Sẻ Dữ Liệu USB ngay trên thanh chính (không bao giờ bị kẹt hay phải tìm sâu!)
+        // Nút 1 chạm Bật / Tắt Chia Sẻ Dữ Liệu USB ngay mặt tiền (thấy ngay không cần cuộn ngang!)
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
@@ -1524,7 +1523,7 @@ private fun LinkedTvSelectorStrip(
                     RoundedCornerShape(999.dp)
                 )
                 .clickable(onClick = onToggleUsbTether)
-                .padding(horizontal = 11.dp, vertical = 6.dp)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
         ) {
             Text(
                 text = when {
@@ -1537,6 +1536,22 @@ private fun LinkedTvSelectorStrip(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
+        }
+        val firstIp = prioritizedTvs.firstOrNull { (sessionLocked && it.ip == activeTargetIp) || it.reachable }?.ip
+        prioritizedTvs.filter { it.ip != firstIp }.forEach { tv ->
+            val selected = sessionLocked && activeTargetIp == tv.ip
+            val dot = if (tv.reachable) "🟢" else "⚪"
+            val label = "${if (selected) "✓ " else ""}$dot ${tv.friendlyName}"
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (selected) Color(0xFF15803D) else Color(0xFF172033))
+                    .border(1.dp, if (tv.reachable) Color(0x6638BDF8) else Color(0x3364748B), RoundedCornerShape(999.dp))
+                    .clickable { onSelectTarget(tv.ip, tv.friendlyName) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
         }
         val localSel = sessionLocked && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
         TargetChip(
@@ -1553,7 +1568,7 @@ private fun LinkedTvSelectorStrip(
                 .clickable(onClick = onOpenPowerMenu)
                 .padding(horizontal = 11.dp, vertical = 6.dp)
         ) {
-            Text("⏻ Tắt TV & App", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+            Text("🔴 Tắt TV & App", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
         }
     }
 }
@@ -3210,7 +3225,7 @@ private fun DuyBoxSettingsOverlay(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("⚙️ CÀI ĐẶT HỆ THỐNG DUYBOX ULTRA", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallBtn("⏻ TẮT TV/APP", onOpenPowerExit)
+                    SmallBtn("🔴 TẮT TV/APP", onOpenPowerExit)
                     SmallBtn("✕ ĐÓNG", onClose)
                 }
             }
@@ -3239,7 +3254,7 @@ private fun DuyBoxSettingsOverlay(
                 SmallBtn(if (autoUsbOnPlugOn) "🔌 Cắm cáp tự chia sẻ: BẬT" else "⚪ Cắm cáp tự chia sẻ: TẮT") {
                     onToggleAutoUsbOnPlug(!autoUsbOnPlugOn)
                 }
-                SmallBtn(if (powerOffOnDisconnectOn) "⏻ Ngắt truyền tắt TV: BẬT" else "⚪ Ngắt truyền tắt TV: TẮT") {
+                SmallBtn(if (powerOffOnDisconnectOn) "🔴 Ngắt truyền tắt TV: BẬT" else "⚪ Ngắt truyền tắt TV: TẮT") {
                     onTogglePowerOffOnDisconnect(!powerOffOnDisconnectOn)
                 }
             }
@@ -3413,6 +3428,27 @@ private fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
+private fun PowerSymbolIcon(modifier: Modifier = Modifier, tint: Color = Color.White) {
+    Canvas(modifier = modifier) {
+        val stroke = size.minDimension * 0.14f
+        drawArc(
+            color = tint,
+            startAngle = -55f,
+            sweepAngle = 290f,
+            useCenter = false,
+            style = Stroke(width = stroke, cap = StrokeCap.Round)
+        )
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(size.width / 2f, 0f),
+            end = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height * 0.48f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
 private fun SmallBtn(text: String, onClick: () -> Unit) {
     val inter = remember { MutableInteractionSource() }
     val foc by inter.collectIsFocusedAsState()
@@ -3464,7 +3500,7 @@ private fun PowerAndExitOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("⏻ TẮT TIVI / TV BOX & THOÁT APP", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                Text("🔴 TẮT TIVI / TV BOX & THOÁT APP", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
                 SmallBtn("✕ ĐÓNG", onClose)
             }
 
@@ -3492,7 +3528,7 @@ private fun PowerAndExitOverlay(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (isBusy) "⏳ ĐANG TẮT TIVI & ĐÓNG APP..." else "⏻ TẮT ${activeTargetName.uppercase(Locale.ROOT)} & THOÁT APP",
+                        text = if (isBusy) "⏳ ĐANG TẮT TIVI & ĐÓNG APP..." else "🔴 TẮT ${activeTargetName.uppercase(Locale.ROOT)} & THOÁT APP",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Black,
