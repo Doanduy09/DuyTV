@@ -1,8 +1,12 @@
 package com.duytv.duybox
 
+import android.media.AudioDeviceInfo
 import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
+import com.duytv.duybox.engine.UniversalDisplayEngine
+import com.duytv.duybox.engine.UniversalThermalPowerGuard
+import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -71,5 +75,80 @@ class DuyBoxUltraTest {
 
         val onCmd = DuyBoxHardwareCore.buildUsbTetherToggleCommand(enable = true, keepAutoShareOnPlug = true)
         assertTrue(onCmd.contains("setFunctions rndis"))
+    }
+
+    @Test
+    fun universalDisplayEngine_classifiesAll5PhoneEcosystemsAndTvDpi() {
+        assertEquals(320, UniversalDisplayEngine.computeOptimalTvDensityDpi(3840, 2160))
+        assertEquals(213, UniversalDisplayEngine.computeOptimalTvDensityDpi(1920, 1080))
+        assertEquals(160, UniversalDisplayEngine.computeOptimalTvDensityDpi(1280, 720))
+
+        assertEquals(
+            UniversalDisplayEngine.DesktopPlatform.SAMSUNG_DEX,
+            UniversalDisplayEngine.classifyPlatformFromSignals(setOf("com.sec.android.desktopmode.uiservice"), null, 35, false)
+        )
+        assertEquals(
+            UniversalDisplayEngine.DesktopPlatform.MOTOROLA_READY_FOR,
+            UniversalDisplayEngine.classifyPlatformFromSignals(setOf("com.motorola.smartconnect"), "HDMI TV", 35, true)
+        )
+        assertEquals(
+            UniversalDisplayEngine.DesktopPlatform.HUAWEI_HONOR_DESKTOP,
+            UniversalDisplayEngine.classifyPlatformFromSignals(setOf("com.huawei.desktop.explorer"), "HDMI TV", 33, true)
+        )
+        assertEquals(
+            UniversalDisplayEngine.DesktopPlatform.DISPLAYLINK_VIRTUAL,
+            UniversalDisplayEngine.classifyPlatformFromSignals(emptySet(), "DisplayLink Virtual", 34, true)
+        )
+        assertEquals(
+            UniversalDisplayEngine.DesktopPlatform.ANDROID_DESKTOP_WINDOWING,
+            UniversalDisplayEngine.classifyPlatformFromSignals(emptySet(), "Sony Bravia 4K", 35, true)
+        )
+        assertEquals(
+            UniversalDisplayEngine.DesktopPlatform.DP_ALT_MIRROR,
+            UniversalDisplayEngine.classifyPlatformFromSignals(emptySet(), "LG OLED", 34, true)
+        )
+    }
+
+    @Test
+    fun universalThermalPowerGuard_flagsOverheatAndGivesHonestBrandAdvice() {
+        val rog = UniversalThermalPowerGuard.evaluateBrandPowerAdvice("asus", "ROG Phone 8", true, 36.0f, 4120)
+        assertTrue(rog.bypassAdvice.contains("Bypass Charging"))
+        assertTrue(!rog.isThermalWarning)
+
+        val hot = UniversalThermalPowerGuard.evaluateBrandPowerAdvice("google", "Pixel 9 Pro", true, 46.2f, 4100)
+        assertTrue(hot.isThermalCritical)
+        assertNotNull(hot.alertMessage)
+
+        val acMod = UniversalThermalPowerGuard.evaluateBrandPowerAdvice("samsung", "SM-F731B", false, 35.0f, 4100)
+        assertTrue(acMod.bypassAdvice.contains("AC Mod"))
+        assertNull(acMod.alertMessage)
+    }
+
+    @Test
+    fun voiceAntiNoiseBridge_prioritizesBtRemoteUsbAndPassthroughPause() {
+        assertEquals(
+            VoiceAntiNoiseBridge.MicRouteType.BLUETOOTH_VOICE_REMOTE,
+            VoiceAntiNoiseBridge.selectBestMicRoute(listOf(AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_USB_DEVICE))
+        )
+        assertEquals(
+            VoiceAntiNoiseBridge.MicRouteType.USB_AUDIO_MIC,
+            VoiceAntiNoiseBridge.selectBestMicRoute(listOf(AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_USB_HEADSET))
+        )
+        assertEquals(
+            VoiceAntiNoiseBridge.MicRouteType.PHONE_INTERNAL_MIC,
+            VoiceAntiNoiseBridge.selectBestMicRoute(listOf(AudioDeviceInfo.TYPE_BUILTIN_MIC))
+        )
+
+        assertEquals(
+            VoiceAntiNoiseBridge.DuckPolicy.MEDIA_SESSION_PAUSE_PASSTHROUGH,
+            VoiceAntiNoiseBridge.resolveDuckPolicy(isPassthroughMode = true)
+        )
+        assertEquals(
+            VoiceAntiNoiseBridge.DuckPolicy.AUDIO_FOCUS_DUCK_10PCT,
+            VoiceAntiNoiseBridge.resolveDuckPolicy(isPassthroughMode = false)
+        )
+
+        val riskHint = VoiceAntiNoiseBridge.evaluateAcousticRiskHint(VoiceAntiNoiseBridge.MicRouteType.PHONE_INTERNAL_MIC, hasExternalTv = true)
+        assertTrue(riskHint.contains("8888"))
     }
 }

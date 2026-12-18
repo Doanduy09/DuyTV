@@ -38,6 +38,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
+import com.duytv.duybox.engine.UniversalDisplayEngine
+import com.duytv.duybox.engine.UniversalThermalPowerGuard
+import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -46,14 +49,15 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * DuyBox Ultra OS — Giao Diện Siêu TV Box Trí Tuệ Cho Samsung Galaxy Z Flip5 / Galaxy DeX:
- * - Hội tụ tinh hoa NVIDIA SHIELD (Overscan 4 cạnh, Remote Locator, Game Hub Moonlight/RetroArch, Fan PWM)
- *   + SHARP AQUOS (Phím số 0-9 nhảy kênh tức thì, Last Channel, Picture/Sound Presets, IP Control)
- *   + Độc bản Z Flip5 (Màn phụ Cover VFD 3.4", Giám sát điện áp nguồn mod 4.10V, Bộ nhớ DuyAI "Lâm ơi").
+ * DuyBox Ultra OS v2.0 — Siêu TV Box Phổ Quát Cho Mọi Điện Thoại Xuất Màn Hình / DeX / Ready For / Desktop Mode:
+ * - Tự nhận diện 5 hệ sinh thái (Samsung DeX, Moto Ready For, Huawei Desktop, Android 15/16 DP Alt Mode, DisplayLink).
+ * - Cắm nóng HDMI tự phóng TvBoxDisplayActivity 16:9 chuẩn DPI lên TV ngoài & chuyển màn điện thoại thành OLED Trackpad/VFD.
+ * - Điều khiển giọng nói chống nhiễu loa TV (ưu tiên Mic Remote Bluetooth / USB Mic + Auto-Duck/Pause Passthrough).
  */
 class MainActivity : ComponentActivity() {
 
     private var onDigitKey: ((Int) -> Unit)? = null
+    private var onVoiceKey: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +65,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             DuyBoxUltraHome(
+                isExternalTvWindow = false,
                 registerDigitHandler = { handler -> onDigitKey = handler },
+                registerVoiceKeyHandler = { handler -> onVoiceKey = handler },
                 onLaunchCoverVfd = {
                     startActivity(Intent(this, CoverVfdActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 }
@@ -72,19 +78,11 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            val digit = when (event.keyCode) {
-                KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> 0
-                KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> 1
-                KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> 2
-                KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> 3
-                KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> 4
-                KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> 5
-                KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> 6
-                KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> 7
-                KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> 8
-                KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> 9
-                else -> -1
+            if (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
+                onVoiceKey?.invoke()
+                return true
             }
+            val digit = mapKeyCodeToDigit(event.keyCode)
             if (digit in 0..9) {
                 onDigitKey?.invoke(digit)
                 return true
@@ -103,6 +101,20 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+internal fun mapKeyCodeToDigit(keyCode: Int): Int = when (keyCode) {
+    KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> 0
+    KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> 1
+    KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> 2
+    KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> 3
+    KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> 4
+    KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> 5
+    KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> 6
+    KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> 7
+    KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> 8
+    KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> 9
+    else -> -1
+}
+
 private data class BoxTile(
     val id: String,
     val icon: String,
@@ -112,8 +124,10 @@ private data class BoxTile(
 )
 
 @Composable
-private fun DuyBoxUltraHome(
+internal fun DuyBoxUltraHome(
+    isExternalTvWindow: Boolean,
     registerDigitHandler: ((Int) -> Unit) -> Unit,
+    registerVoiceKeyHandler: (() -> Unit) -> Unit,
     onLaunchCoverVfd: () -> Unit
 ) {
     val context = LocalContext.current
@@ -121,27 +135,69 @@ private fun DuyBoxUltraHome(
 
     var overscan by remember { mutableStateOf(DuyBoxHardwareCore.getOverscan(context)) }
     var telemetry by remember { mutableStateOf(DuyBoxHardwareCore.readTelemetry(context)) }
+    var powerGuard by remember { mutableStateOf(UniversalThermalPowerGuard.readUniversalPowerGuard(context)) }
+    var externalTv by remember { mutableStateOf(UniversalDisplayEngine.inspectExternalDisplays(context).firstOrNull()) }
+    var platform by remember { mutableStateOf(UniversalDisplayEngine.detectDesktopPlatform(context, externalTv)) }
+    var micRoute by remember { mutableStateOf(VoiceAntiNoiseBridge.detectActiveMicRoute(context)) }
     var picturePreset by remember { mutableStateOf(DuyBoxHardwareCore.getPicturePreset(context)) }
     var soundPreset by remember { mutableStateOf(DuyBoxHardwareCore.getSoundPreset(context)) }
     var usbTetherOn by remember { mutableStateOf(DuyBoxHardwareCore.isUsbTetheringActive()) }
     var usbTetherBusy by remember { mutableStateOf(false) }
-    val dexSupported = remember { DuyBoxHardwareCore.isSamsungDexSupported(context) }
     var clockStr by remember { mutableStateOf("--:--") }
     var statusBanner by remember {
-        mutableStateOf(
-            if (dexSupported) "Sẵn sàng · Snapdragon 8 Gen 2 · Samsung DeX 100% · AV1 4K60"
-            else "Sẵn sàng · Snapdragon 8 Gen 2 · AV1 4K60 · Wi-Fi 6E"
-        )
+        mutableStateOf("${platform.label} · ${micRoute.badge}")
     }
     var showSettingsPanel by remember { mutableStateOf(false) }
     var showAiPanel by remember { mutableStateOf(false) }
+    var lastAutoLaunchedDisplayId by remember { mutableIntStateOf(-1) }
+    var cancelVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // Sharp 0–9 Direct Channel Number Dialer Buffer
+    val startVoiceCommand: () -> Unit = {
+        cancelVoice?.invoke()
+        cancelVoice = VoiceAntiNoiseBridge.startVietnameseVoiceCapture(
+            context = context,
+            scope = scope,
+            onStatus = { s -> statusBanner = s },
+            onTranscript = { spoken ->
+                scope.launch {
+                    statusBanner = VoiceAntiNoiseBridge.executeNaturalCommand(context, spoken)
+                }
+            }
+        )
+    }
+
+    // DisplayManager.DisplayListener bắt cắm nóng HDMI / DeX / DisplayLink
+    DisposableEffect(isExternalTvWindow) {
+        val monitor = UniversalDisplayEngine.DisplayHotPlugMonitor(context) { ext ->
+            externalTv = ext
+            platform = UniversalDisplayEngine.detectDesktopPlatform(context, ext)
+            if (ext != null) {
+                statusBanner = "🖥️ Đã nối TV ngoài: ${ext.resolutionLabel()} · ${platform.shortBadge}"
+                if (!isExternalTvWindow &&
+                    UniversalDisplayEngine.isAutoLaunchExternalEnabled(context) &&
+                    ext.displayId != lastAutoLaunchedDisplayId
+                ) {
+                    lastAutoLaunchedDisplayId = ext.displayId
+                    UniversalDisplayEngine.launchTvBoxOnExternalDisplay(context, ext)
+                }
+            } else {
+                lastAutoLaunchedDisplayId = -1
+            }
+        }
+        monitor.start()
+        onDispose {
+            monitor.stop()
+            cancelVoice?.invoke()
+        }
+    }
+
+    // Sharp 0–9 Direct Channel Number Dialer + Bluetooth Voice Remote Key
     var digitBuffer by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         registerDigitHandler { d ->
             if (digitBuffer.length < 3) digitBuffer += d.toString()
         }
+        registerVoiceKeyHandler(startVoiceCommand)
     }
     LaunchedEffect(digitBuffer) {
         if (digitBuffer.isNotEmpty()) {
@@ -163,6 +219,8 @@ private fun DuyBoxUltraHome(
         while (true) {
             clockStr = timeFmt.format(Date())
             telemetry = DuyBoxHardwareCore.readTelemetry(context)
+            powerGuard = UniversalThermalPowerGuard.readUniversalPowerGuard(context)
+            micRoute = VoiceAntiNoiseBridge.detectActiveMicRoute(context)
             usbTetherOn = DuyBoxHardwareCore.isUsbTetheringActive()
             if (tick % 3 == 0) {
                 CecAndTvControlBridge.syncFanPwmToEsp32(context, telemetry.recommendedFanDutyPct)
@@ -172,9 +230,17 @@ private fun DuyBoxUltraHome(
         }
     }
 
-    val tiles = remember(picturePreset, soundPreset, telemetry, usbTetherOn, usbTetherBusy) {
+    val tiles = remember(picturePreset, soundPreset, telemetry, usbTetherOn, usbTetherBusy, externalTv, micRoute, platform) {
         listOf(
             BoxTile("duytv", "📺", "DuyTV 4K Live", "Mở ngay kênh #${DuyBoxHardwareCore.getLastChannelNumber(context)} · In-Place 0ms", Color(0xFFE50914)),
+            BoxTile("voice_cmd", "🎙️", "Giọng Nói (${micRoute.badge})", VoiceAntiNoiseBridge.evaluateAcousticRiskHint(micRoute, externalTv != null), Color(0xFFA855F7)),
+            BoxTile(
+                "tv_out",
+                "🖥️",
+                if (externalTv != null) "Phóng TV ${externalTv!!.resolutionLabel()}" else "OLED Trackpad / VFD",
+                if (externalTv != null) "Đẩy TV 16:9 chuẩn DPI · Máy làm Trackpad" else "${platform.shortBadge} · Nền đen chống burn-in",
+                Color(0xFF10B981)
+            ),
             BoxTile(
                 "usb_tether",
                 if (usbTetherOn) "🌐" else "🔌",
@@ -183,15 +249,13 @@ private fun DuyBoxUltraHome(
                 if (usbTetherOn) Color(0xFF0284C7) else Color(0xFF475569)
             ),
             BoxTile("last_ch", "↩️", "Quay Lại Kênh Trước", "Phím Last Channel kiểu Sharp TV", Color(0xFF0EA5E9)),
-            BoxTile("vfd", "🖥️", "Màn Phụ VFD 3.4\"", "Đồng hồ · Kênh · °C · 4.10V · Touchpad", Color(0xFF10B981)),
             BoxTile("cec_on", "⚡", "Bật Tivi (CEC/IP)", "Bật nguồn + nhảy cổng HDMI tự động", Color(0xFF22C55E)),
             BoxTile("cec_off", "🌙", "Tắt Tivi (CEC/IP)", "Standby TV qua ESP32-CEC / Sharp IP", Color(0xFF6366F1)),
-            BoxTile("ai", "🧠", "DuyAI \"Lâm Ơi\"", "Trí tuệ AI & Ghi nhớ việc gia đình", Color(0xFFA855F7)),
+            BoxTile("ai", "🧠", "DuyAI \"Lâm Ơi\"", "Ghi nhớ việc gia đình & lệnh thông minh", Color(0xFF9333EA)),
             BoxTile("picture", "🎨", "Ảnh: ${picturePreset.label}", "Chuyển nhanh chế độ hình kiểu Sharp", Color(0xFFF59E0B)),
             BoxTile("sound", "🔊", "Tiếng: ${soundPreset.label}", "Rõ thoại / Passthrough / DRC Đêm", Color(0xFF14B8A6)),
             BoxTile("locator", "🔔", "Tìm Remote", "Phát âm thanh định vị (kiểu Shield)", Color(0xFFEC4899)),
-            BoxTile("games", "🎮", "Game Hub 4K60", "Mở Moonlight / SmartTube / Kodi", Color(0xFF3B82F6)),
-            BoxTile("settings", "⚙️", "Overscan · CEC · Quạt", "Căn 4 cạnh TV & IP ESP32/Sharp", Color(0xFF64748B))
+            BoxTile("settings", "⚙️", "TV · Mic · Quạt · Pin", "DPI · Passthrough · CEC · Bảo vệ pin", Color(0xFF64748B))
         )
     }
 
@@ -233,10 +297,12 @@ private fun DuyBoxUltraHome(
                             )
                         }
                     }
+                    val headerAlert = powerGuard.alertMessage
                     Text(
-                        text = telemetry.voltageAlert ?: statusBanner,
-                        color = if (telemetry.voltageAlert != null) Color(0xFFEF4444) else Color(0xFF94A3B8),
-                        fontSize = 12.sp
+                        text = headerAlert ?: statusBanner,
+                        color = if (headerAlert != null) Color(0xFFEF4444) else Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                        maxLines = 1
                     )
                 }
 
@@ -277,6 +343,17 @@ private fun DuyBoxUltraHome(
                                         val ok = CecAndTvControlBridge.launchDuyTvApp(context)
                                         statusBanner = if (ok) "📺 Đang mở DuyTV 4K trên màn hình TV..." else "⚠️ Chưa cài DuyTV (com.duytv.app)"
                                     }
+                                    "voice_cmd" -> startVoiceCommand()
+                                    "tv_out" -> {
+                                        val ext = externalTv
+                                        if (ext != null && !isExternalTvWindow) {
+                                            val launched = UniversalDisplayEngine.launchTvBoxOnExternalDisplay(context, ext)
+                                            statusBanner = if (launched) "🖥️ Đã phóng TV Box 16:9 (${ext.resolutionLabel()}) lên TV ngoài!" else "⚠️ Không mở được trên màn ngoài"
+                                            onLaunchCoverVfd()
+                                        } else {
+                                            onLaunchCoverVfd()
+                                        }
+                                    }
                                     "usb_tether" -> if (!usbTetherBusy) {
                                         usbTetherBusy = true
                                         val targetEnable = !usbTetherOn
@@ -298,7 +375,6 @@ private fun DuyBoxUltraHome(
                                             statusBanner = "↩️ Đã quay lại kênh #$prev"
                                         }
                                     }
-                                    "vfd" -> onLaunchCoverVfd()
                                     "cec_on" -> scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, true) }
                                     "cec_off" -> scope.launch { statusBanner = CecAndTvControlBridge.powerTv(context, false) }
                                     "ai" -> showAiPanel = true
@@ -317,15 +393,6 @@ private fun DuyBoxUltraHome(
                                     "locator" -> {
                                         CecAndTvControlBridge.playRemoteLocatorChime()
                                         statusBanner = "🔔 Đang phát chuông định vị Remote..."
-                                    }
-                                    "games" -> {
-                                        val pkg = listOf("com.limelight", "com.liskovsoft.smarttubetv.beta", "org.xbmc.kodi", "com.google.android.youtube")
-                                            .firstOrNull { context.packageManager.getLaunchIntentForPackage(it) != null }
-                                        if (pkg != null) {
-                                            context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it) }
-                                        } else {
-                                            Toast.makeText(context, "Cài Moonlight / SmartTube / Kodi để mở tại đây", Toast.LENGTH_SHORT).show()
-                                        }
                                     }
                                     "settings" -> showSettingsPanel = true
                                 }
@@ -395,6 +462,9 @@ private fun DuyBoxSettingsOverlay(
     var curOverscan by remember { mutableStateOf(initialOverscan) }
     var fanAuto by remember { mutableStateOf(DuyBoxHardwareCore.isFanAuto(context)) }
     var fanManual by remember { mutableIntStateOf(DuyBoxHardwareCore.getManualFanDuty(context)) }
+    var autoLaunchTv by remember { mutableStateOf(UniversalDisplayEngine.isAutoLaunchExternalEnabled(context)) }
+    var passthroughAudio by remember { mutableStateOf(VoiceAntiNoiseBridge.isPassthroughAudioEnabled(context)) }
+    val powerReport = remember { UniversalThermalPowerGuard.readUniversalPowerGuard(context) }
 
     Box(
         modifier = Modifier.fillMaxSize().background(Color(0xCC000000)).padding(24.dp),
@@ -455,6 +525,19 @@ private fun DuyBoxSettingsOverlay(
             OutlinedTextField(value = sharpIp, onValueChange = { sharpIp = it }, label = { Text("IP Tivi Sharp IP Control (mặc định: 192.168.1.170)") }, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = wolMac, onValueChange = { wolMac = it }, label = { Text("MAC Wake-on-LAN Smart TV (LG/Samsung/Sony)") }, modifier = Modifier.fillMaxWidth())
 
+            Text("🔋 Bảo vệ pin (${powerReport.brandLabel}): ${powerReport.bypassAdvice}", color = Color(0xFF93C5FD), fontSize = 11.sp)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallBtn(if (autoLaunchTv) "✓ Tự Phóng TV Khi Cắm HDMI" else "Tự Phóng TV: TẮT") {
+                    autoLaunchTv = !autoLaunchTv
+                    UniversalDisplayEngine.setAutoLaunchExternalEnabled(context, autoLaunchTv)
+                }
+                SmallBtn(if (passthroughAudio) "✓ Passthrough: Pause Khi Nói" else "AudioFocus Duck Khi Nói") {
+                    passthroughAudio = !passthroughAudio
+                    VoiceAntiNoiseBridge.setPassthroughAudioEnabled(context, passthroughAudio)
+                }
+            }
+
             SmallBtn("💾 LƯU CẤU HÌNH CEC & IP") {
                 CecAndTvControlBridge.setEsp32Ip(context, esp32Ip)
                 CecAndTvControlBridge.setSharpTvIp(context, sharpIp)
@@ -503,31 +586,10 @@ private fun DuyAiMemoryOverlay(
                     val txt = inputCmd.trim()
                     if (txt.isEmpty()) return@SmallBtn
                     inputCmd = ""
-                    when (val res = DuyAiBrainEngine.classifyIntent(txt, memories)) {
-                        is DuyAiBrainEngine.AiDispatchResult.MemorySaved -> {
-                            DuyAiBrainEngine.addMemory(context, res.reply)
-                            memories = DuyAiBrainEngine.loadMemories(context)
-                            onDispatchResult("🧠 Đã ghi nhớ: ${res.reply}")
-                        }
-                        is DuyAiBrainEngine.AiDispatchResult.MemoryRecall -> onDispatchResult("📋 ${res.reply}")
-                        is DuyAiBrainEngine.AiDispatchResult.TvPower -> scope.launch {
-                            onDispatchResult(CecAndTvControlBridge.powerTv(context, res.turnOn))
-                        }
-                        is DuyAiBrainEngine.AiDispatchResult.FanSpeed -> scope.launch {
-                            DuyBoxHardwareCore.setFanAuto(context, false)
-                            DuyBoxHardwareCore.setManualFanDuty(context, res.dutyPct)
-                            CecAndTvControlBridge.syncFanPwmToEsp32(context, res.dutyPct)
-                            onDispatchResult("🌀 Đã đặt quạt tản nhiệt ${res.dutyPct}%")
-                        }
-                        is DuyAiBrainEngine.AiDispatchResult.TvVolume -> scope.launch {
-                            val ep = if (res.delta > 0) "/api/cec/vol_up" else "/api/cec/vol_down"
-                            CecAndTvControlBridge.sendEsp32CecAction(context, ep)
-                            onDispatchResult(if (res.delta > 0) "🔊 Đã tăng âm lượng Tivi (CEC)" else "🔉 Đã giảm âm lượng Tivi (CEC)")
-                        }
-                        is DuyAiBrainEngine.AiDispatchResult.ForwardToDuyTv -> scope.launch {
-                            CecAndTvControlBridge.sendCommandToLocalDuyTv(context, res.command)
-                            onDispatchResult("📺 Đã chuyển lệnh tới DuyTV: ${res.command}")
-                        }
+                    scope.launch {
+                        val reply = VoiceAntiNoiseBridge.executeNaturalCommand(context, txt)
+                        memories = DuyAiBrainEngine.loadMemories(context)
+                        onDispatchResult(reply)
                     }
                 }
                 SmallBtn("🗑️ Xóa ghi nhớ") {
