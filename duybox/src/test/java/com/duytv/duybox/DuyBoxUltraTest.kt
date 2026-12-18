@@ -7,6 +7,7 @@ import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
+import com.duytv.duybox.engine.WirelessTvCastEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -150,5 +151,34 @@ class DuyBoxUltraTest {
 
         val riskHint = VoiceAntiNoiseBridge.evaluateAcousticRiskHint(VoiceAntiNoiseBridge.MicRouteType.PHONE_INTERNAL_MIC, hasExternalTv = true)
         assertTrue(riskHint.contains("8888"))
+    }
+
+    @Test
+    fun wirelessTvCastEngine_parsesEurekaAndBuildsValidDlnaSoapXml() {
+        assertEquals(
+            "SHIELD",
+            WirelessTvCastEngine.parseEurekaDeviceName("""{"name":"SHIELD","ip_address":"192.168.1.218"}""")
+        )
+        assertEquals(
+            "AQUOS-4KTVX17",
+            WirelessTvCastEngine.parseEurekaDeviceName("""{"name":"AQUOS-4KTVX17"}""")
+        )
+        assertNull(WirelessTvCastEngine.parseEurekaDeviceName("not-json"))
+
+        val soap = WirelessTvCastEngine.buildDlnaSetAvTransportEnvelope(
+            mediaUrl = "https://cdn.example.com/live.m3u8?a=1&b=2",
+            title = "VTV1 <4K> & HDR"
+        )
+        assertTrue(soap.contains("SetAVTransportURI"))
+        assertTrue(soap.contains("live.m3u8?a=1&amp;b=2"))
+        assertTrue(soap.contains("VTV1 &amp;lt;4K&amp;gt; &amp;amp; HDR"))
+
+        val dev = WirelessTvCastEngine.WirelessTvDevice(
+            ip = "192.168.1.218",
+            name = "SHIELD",
+            duyTvOnline = true,
+            googleCastReady = true
+        )
+        assertEquals("DuyTV Wi-Fi + Google Cast", dev.protocolBadge())
     }
 }
