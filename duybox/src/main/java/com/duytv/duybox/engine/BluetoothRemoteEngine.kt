@@ -19,7 +19,10 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Động Cơ Điều Khiển Trực Tiếp Bằng Remote Bluetooth / 2.4GHz USB-HID (Chuẩn NVIDIA SHIELD & Tivi SHARP):
@@ -59,6 +62,311 @@ object BluetoothRemoteEngine {
     const val ZONE_TOP_NAV = 0
     const val ZONE_FILTER_ROW = 1
     const val ZONE_CONTENT = 2
+
+    private const val PREFS_MATRIX = "duybox_bt_remote_matrix_prefs"
+    private const val KEY_LOCKED_ROOMS_JSON = "locked_tv_rooms_json"
+    private const val KEY_REMOTE_BINDINGS_JSON = "remote_bindings_json"
+
+    /**
+     * Phiên Tivi Độc Lập Trong Ma Trận Đa Phòng (1 Điện Thoại TV Box -> 2, 3, 4 Tivi Chạy Song Song Độc Lập!):
+     * Mỗi Tivi có trạng thái khóa phiên riêng, Remote Bluetooth khóa riêng và Con trỏ / Bộ bấm số kênh 0-9 riêng.
+     */
+    data class LockedTvRoom(
+        val tvIp: String,
+        val tvName: String,
+        val lockedRemoteName: String = "",
+        val lockedRemoteDescriptors: Set<String> = emptySet(),
+        val vendorProductSiblingKey: String = ""
+    )
+
+    data class PendingRemoteLearnTarget(
+        val tvIp: String,
+        val tvName: String,
+        val expiresAtMs: Long
+    )
+
+    private val _lockedRoomsFlow = MutableStateFlow<List<LockedTvRoom>>(emptyList())
+    val lockedRoomsFlow: StateFlow<List<LockedTvRoom>> = _lockedRoomsFlow.asStateFlow()
+
+    private val _pendingLearnFlow = MutableStateFlow<PendingRemoteLearnTarget?>(null)
+    val pendingLearnFlow: StateFlow<PendingRemoteLearnTarget?> = _pendingLearnFlow.asStateFlow()
+
+    private val perTvCursorMap = ConcurrentHashMap<String, TvCursorState>()
+    private val perTvDigitBufferMap = ConcurrentHashMap<String, String>()
+    @Volatile private var matrixInitialized = false
+
+    fun ensureMatrixLoaded(context: Context) {
+        if (matrixInitialized) return
+        matrixInitialized = true
+        loadMatrixFromPrefs(context.applicationContext)
+    }
+
+    private fun loadMatrixFromPrefs(appCtx: Context) {
+        try {
+            val prefs = appCtx.getSharedPreferences(PREFS_MATRIX, Context.MODE_PRIVATE)
+            val arr = JSONArray(prefs.getString(KEY_LOCKED_ROOMS_JSON, "[]").orEmpty())
+            val rooms = mutableListOf<LockedTvRoom>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ip = o.optString("ip").trim()
+                if (ip.isEmpty() || ip == WirelessTvCastEngine.LOCAL_HOST_IP) continue
+                val descs = mutableSetOf<String>()
+                val dArr = o.optJSONArray("descriptors")
+                if (dArr != null) {
+                    for (j in 0 until dArr.length()) {
+                        dArr.optString(j)?.trim()?.takeIf { it.isNotEmpty() }?.let { descs.add(it) }
+                    }
+                }
+                rooms.add(
+                    LockedTvRoom(
+                        tvIp = ip,
+                        tvName = WirelessTvCastEngine.friendlyTvName(ip, o.optString("name", ip)),
+                        lockedRemoteName = o.optString("remoteName", ""),
+                        lockedRemoteDescriptors = descs,
+                        vendorProductSiblingKey = o.optString("vpKey", "")
+                    )
+                )
+            }
+            _lockedRoomsFlow.value = rooms
+        } catch (_: Exception) {}
+    }
+
+    private fun saveMatrixToPrefs(appCtx: Context) {
+        try {
+            val arr = JSONArray()
+            for (r in _lockedRoomsFlow.value) {
+                arr.put(
+                    JSONObject()
+                        .put("ip", r.tvIp)
+                        .put("name", r.tvName)
+                        .put("remoteName", r.lockedRemoteName)
+                        .put("vpKey", r.vendorProductSiblingKey)
+                        .put("descriptors", JSONArray(r.lockedRemoteDescriptors.toList()))
+                )
+            }
+            appCtx.getSharedPreferences(PREFS_MATRIX, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LOCKED_ROOMS_JSON, arr.toString())
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    fun lockOrAddTvRoom(context: Context, tvIp: String, tvName: String) {
+        val cleanIp = tvIp.trim()
+        if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        val friendly = WirelessTvCastEngine.friendlyTvName(cleanIp, tvName)
+        val cur = _lockedRoomsFlow.value.toMutableList()
+        val idx = cur.indexOfFirst { it.tvIp == cleanIp }
+        if (idx >= 0) {
+            cur[idx] = cur[idx].copy(tvName = friendly)
+        } else if (cur.size < 6) {
+            cur.add(LockedTvRoom(tvIp = cleanIp, tvName = friendly))
+        }
+        _lockedRoomsFlow.value = cur
+        perTvCursorMap.putIfAbsent(cleanIp, TvCursorState(cursorVisible = true))
+        saveMatrixToPrefs(appCtx)
+    }
+
+    fun unlockAndRemoveTvRoom(context: Context, tvIp: String) {
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        _lockedRoomsFlow.value = _lockedRoomsFlow.value.filterNot { it.tvIp == tvIp.trim() }
+        perTvCursorMap.remove(tvIp.trim())
+        perTvDigitBufferMap.remove(tvIp.trim())
+        if (_pendingLearnFlow.value?.tvIp == tvIp.trim()) _pendingLearnFlow.value = null
+        saveMatrixToPrefs(appCtx)
+    }
+
+    fun armLearnRemoteForTv(context: Context, tvIp: String, tvName: String) {
+        lockOrAddTvRoom(context, tvIp, tvName)
+        _pendingLearnFlow.value = PendingRemoteLearnTarget(
+            tvIp = tvIp.trim(),
+            tvName = WirelessTvCastEngine.friendlyTvName(tvIp, tvName),
+            expiresAtMs = System.currentTimeMillis() + 20_000L
+        )
+    }
+
+    fun cancelLearnRemote() {
+        _pendingLearnFlow.value = null
+    }
+
+    fun unbindRemoteFromTv(context: Context, tvIp: String) {
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        _lockedRoomsFlow.value = _lockedRoomsFlow.value.map { r ->
+            if (r.tvIp == tvIp.trim()) r.copy(lockedRemoteName = "", lockedRemoteDescriptors = emptySet(), vendorProductSiblingKey = "")
+            else r
+        }
+        saveMatrixToPrefs(appCtx)
+    }
+
+    internal fun buildVendorProductKey(vendorId: Int, productId: Int, rawName: String): String {
+        val cleanPrefix = rawName.trim().lowercase(Locale.ROOT).substringBefore(" consumer").substringBefore(" keyboard").take(18)
+        return if (vendorId == 0 && productId == 0) cleanPrefix else "$vendorId:$productId:$cleanPrefix"
+    }
+
+    /**
+     * Khóa cứng Remote Bluetooth (bao gồm tất cả HID sub-interface Keyboard + Consumer Control của cùng 1 chiếc Remote)
+     * vào đúng 1 Tivi cụ thể, đồng thời tự gỡ descriptor đó khỏi Tivi khác để đảm bảo 1 Remote = 1 Tivi độc lập tuyệt đối!
+     */
+    internal fun bindDescriptorSetToTvPure(
+        existingRooms: List<LockedTvRoom>,
+        targetTvIp: String,
+        targetTvName: String,
+        remoteName: String,
+        descriptorsToBind: Set<String>,
+        vpKey: String
+    ): List<LockedTvRoom> {
+        val cleanIp = targetTvIp.trim()
+        val cleaned = existingRooms.map { r ->
+            if (r.tvIp == cleanIp) r
+            else {
+                val remDesc = r.lockedRemoteDescriptors - descriptorsToBind
+                val sameVpOnly = remDesc.isEmpty() && r.vendorProductSiblingKey == vpKey
+                if (remDesc.size != r.lockedRemoteDescriptors.size || sameVpOnly) {
+                    r.copy(
+                        lockedRemoteDescriptors = remDesc,
+                        lockedRemoteName = if (remDesc.isEmpty()) "" else r.lockedRemoteName,
+                        vendorProductSiblingKey = if (remDesc.isEmpty()) "" else r.vendorProductSiblingKey
+                    )
+                } else r
+            }
+        }.toMutableList()
+        val idx = cleaned.indexOfFirst { it.tvIp == cleanIp }
+        val updatedRoom = if (idx >= 0) {
+            val prev = cleaned[idx]
+            prev.copy(
+                tvName = targetTvName.ifBlank { prev.tvName },
+                lockedRemoteName = remoteName,
+                lockedRemoteDescriptors = prev.lockedRemoteDescriptors + descriptorsToBind,
+                vendorProductSiblingKey = vpKey
+            )
+        } else {
+            LockedTvRoom(
+                tvIp = cleanIp,
+                tvName = targetTvName.ifBlank { cleanIp },
+                lockedRemoteName = remoteName,
+                lockedRemoteDescriptors = descriptorsToBind,
+                vendorProductSiblingKey = vpKey
+            )
+        }
+        if (idx >= 0) cleaned[idx] = updatedRoom else cleaned.add(updatedRoom)
+        return cleaned
+    }
+
+    internal fun resolveLockedTvIpPure(
+        rooms: List<LockedTvRoom>,
+        descriptor: String,
+        vpKey: String,
+        fallbackPrimaryTvIp: String
+    ): String {
+        if (descriptor.isNotBlank()) {
+            rooms.firstOrNull { descriptor in it.lockedRemoteDescriptors }?.let { return it.tvIp }
+        }
+        // Chỉ khớp theo vpKey nếu chỉ có DUY NHẤT 1 phòng đang giữ vpKey đó (chống trùng 2 Remote cùng hãng VID:PID!)
+        if (vpKey.isNotBlank()) {
+            val vpMatches = rooms.filter { it.vendorProductSiblingKey == vpKey }
+            if (vpMatches.size == 1) return vpMatches.first().tvIp
+        }
+        return fallbackPrimaryTvIp
+    }
+
+    /**
+     * Xử lý học khóa Remote hoặc tra cứu Tivi đích cho `KeyEvent` từ Remote Bluetooth:
+     * - Nếu đang mở chế độ "🔒 Bấm phím bất kỳ trên Remote để khóa vào Tivi X": tự thu thập cả các sub-interface HID anh em
+     *   (Keyboard + Consumer Control cùng VID:PID đang kết nối) và khóa vào Tivi X, trả về `Pair(learnedBanner, tvIp)`.
+     * - Bình thường: trả về `Pair(null, targetTvIp)` để định tuyến lệnh thẳng tới đúng Tivi của Remote đó!
+     */
+    fun interceptLearnOrResolveTargetTv(
+        context: Context,
+        event: KeyEvent,
+        fallbackPrimaryTvIp: String
+    ): Pair<String?, String> {
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        val dev = event.device
+        val descriptor = dev?.descriptor?.trim().orEmpty()
+        val devName = dev?.name?.trim().orEmpty().ifBlank { "Remote Bluetooth" }
+        val vpKey = if (dev != null) buildVendorProductKey(dev.vendorId, dev.productId, devName) else ""
+
+        val pending = _pendingLearnFlow.value
+        if (pending != null) {
+            if (System.currentTimeMillis() > pending.expiresAtMs) {
+                _pendingLearnFlow.value = null
+            } else if (descriptor.isNotBlank() && dev != null && isExternalRemoteOrController(dev)) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    // Gom luôn các HID sub-interface cùng chiếc Remote (nếu chỉ có 1 chiếc cùng VID:PID chưa khóa)
+                    val siblingDescs = mutableSetOf(descriptor)
+                    runCatching {
+                        val sameVidPidDevs = InputDevice.getDeviceIds().toList().mapNotNull { id -> InputDevice.getDevice(id) }
+                            .filter { d -> isExternalRemoteOrController(d) && buildVendorProductKey(d.vendorId, d.productId, d.name.orEmpty()) == vpKey }
+                        if (sameVidPidDevs.size <= 3) {
+                            sameVidPidDevs.mapNotNull { d -> d.descriptor?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                                .forEach { s -> siblingDescs.add(s) }
+                        }
+                    }
+                    _lockedRoomsFlow.value = bindDescriptorSetToTvPure(
+                        existingRooms = _lockedRoomsFlow.value,
+                        targetTvIp = pending.tvIp,
+                        targetTvName = pending.tvName,
+                        remoteName = devName,
+                        descriptorsToBind = siblingDescs,
+                        vpKey = vpKey
+                    )
+                    _pendingLearnFlow.value = null
+                    saveMatrixToPrefs(appCtx)
+                    return "🔒 Đã khóa cứng \"$devName\" ➔ ${pending.tvName} (${pending.tvIp})!" to pending.tvIp
+                }
+                return "" to pending.tvIp
+            }
+        }
+
+        val resolvedIp = resolveLockedTvIpPure(
+            rooms = _lockedRoomsFlow.value,
+            descriptor = descriptor,
+            vpKey = vpKey,
+            fallbackPrimaryTvIp = fallbackPrimaryTvIp
+        )
+        return null to resolvedIp
+    }
+
+    fun getCursorForTv(tvIp: String): TvCursorState =
+        perTvCursorMap[tvIp.trim()] ?: _cursorFlow.value
+
+    fun stepCursorForTv(
+        tvIp: String,
+        isPrimaryTv: Boolean,
+        dir: DpadDir,
+        topNavCount: Int,
+        filterCount: Int,
+        contentCount: Int,
+        gridColumns: Int
+    ): TvCursorState {
+        val cleanIp = tvIp.trim()
+        val cur = perTvCursorMap[cleanIp] ?: _cursorFlow.value
+        val next = computeNextCursor(cur, dir, topNavCount, filterCount, contentCount, gridColumns)
+        perTvCursorMap[cleanIp] = next
+        if (isPrimaryTv) {
+            _cursorFlow.value = next
+        }
+        return next
+    }
+
+    fun appendDigitForTv(tvIp: String, digit: Int): String {
+        val clean = tvIp.trim()
+        val cur = perTvDigitBufferMap[clean].orEmpty()
+        val next = if (cur.length < 3) cur + digit.toString() else cur
+        perTvDigitBufferMap[clean] = next
+        return next
+    }
+
+    fun consumeDigitBufferForTv(tvIp: String): Int {
+        val clean = tvIp.trim()
+        val raw = perTvDigitBufferMap.remove(clean).orEmpty()
+        return raw.toIntOrNull() ?: 0
+    }
 
     private val _connectedRemotesFlow = MutableStateFlow<List<String>>(emptyList())
     val connectedRemotesFlow: StateFlow<List<String>> = _connectedRemotesFlow.asStateFlow()

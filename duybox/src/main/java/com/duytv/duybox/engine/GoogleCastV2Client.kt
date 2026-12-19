@@ -77,7 +77,8 @@ object GoogleCastV2Client {
         val contentId: String = "",
         val currentTimeSec: Double = 0.0,
         val durationSec: Double = 0.0,
-        val streamType: String = ""
+        val streamType: String = "",
+        val idleReason: String = ""
     )
 
     internal data class CastEnvelope(
@@ -205,10 +206,12 @@ object GoogleCastV2Client {
             var curSec = 0.0
             var durSec = 0.0
             var sType = ""
+            var iReason = ""
             if (!mediaStatusJson.isNullOrBlank()) {
                 val ms = JSONObject(mediaStatusJson).optJSONArray("status")?.optJSONObject(0)
                 if (ms != null) {
                     pState = ms.optString("playerState", "")
+                    iReason = ms.optString("idleReason", "")
                     curSec = ms.optDouble("currentTime", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
                     val media = ms.optJSONObject("media")
                     if (media != null) {
@@ -235,7 +238,8 @@ object GoogleCastV2Client {
                 contentId = cId,
                 currentTimeSec = curSec,
                 durationSec = durSec,
-                streamType = sType
+                streamType = sType,
+                idleReason = iReason
             )
         } catch (_: Exception) {
             null
@@ -452,18 +456,19 @@ object GoogleCastV2Client {
                 val tid = ytTid ?: return@use null
                 writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
 
-                // Cobalt YouTube TV khi cold-start từ Standby cần 2–8s để khởi tạo listener MDX:
-                // Poll getMdxSessionStatus mỗi 1.2s (tối đa 9 lần ~10.8s) đến khi nhận được screenId!
-                sock.soTimeout = 1200
+                // Cobalt YouTube TV khi cold-start từ Standby cần 2–8s để đăng ký namespace urn:x-cast:com.google.youtube.mdx:
+                // Xả sạch các gói RECEIVER_STATUS / MEDIA_STATUS đầu phiên và poll getMdxSessionStatus đến khi lấy được screenId!
+                sock.soTimeout = 1300
                 var resolvedScreen: String? = null
-                for (attempt in 0 until 9) {
+                for (attempt in 0 until 10) {
                     writeCast(out, tid, NS_YOUTUBE_MDX, """{"type":"getMdxSessionStatus"}""")
-                    val deadline = System.currentTimeMillis() + 1200L
+                    val deadline = System.currentTimeMillis() + 1300L
                     while (System.currentTimeMillis() < deadline) {
                         val env = readNextEnvelope(dis, out) ?: break
-                        if (env.namespace == NS_YOUTUBE_MDX && env.payloadUtf8.contains("mdxSessionStatus")) {
+                        if (env.namespace == NS_YOUTUBE_MDX && env.payloadUtf8.contains("screenId")) {
                             val j = JSONObject(env.payloadUtf8)
                             resolvedScreen = j.optJSONObject("data")?.optString("screenId")?.takeIf { it.isNotBlank() }
+                                ?: Regex(""""screenId"\s*:\s*"([^"]+)"""").find(env.payloadUtf8)?.groupValues?.getOrNull(1)
                             if (resolvedScreen != null) break
                         }
                     }
@@ -477,9 +482,13 @@ object GoogleCastV2Client {
         } ?: return@withContext false
 
         return@withContext try {
+            val loungeUa = "Mozilla/5.0 (Linux; Android 14; SM-F731B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
             val formType = "application/x-www-form-urlencoded".toMediaType()
             val tokReq = Request.Builder()
                 .url("https://www.youtube.com/api/lounge/pairing/get_lounge_token_batch")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header("User-Agent", loungeUa)
                 .post("screen_ids=${URLEncoder.encode(screenId, "UTF-8")}".toRequestBody(formType))
                 .build()
             val loungeToken = loungeHttp.newCall(tokReq).execute().use { res ->
@@ -488,10 +497,13 @@ object GoogleCastV2Client {
                 j.optJSONArray("screens")?.optJSONObject(0)?.optString("loungeToken")?.takeIf { it.isNotBlank() }
             } ?: return@withContext false
 
-            val zx = UUID.randomUUID().toString().replace("-", "").take(12)
-            val initUrl = "https://www.youtube.com/api/lounge/bc/bind?device=REMOTE_CONTROL&id=duybox-cast&name=DuyBox%20Ultra&app=youtube-desktop&mdx-version=3&VER=8&v=2&RID=1&CVER=1&zx=$zx"
+            val zx1 = UUID.randomUUID().toString().replace("-", "").take(12)
+            val initUrl = "https://www.youtube.com/api/lounge/bc/bind?device=REMOTE_CONTROL&id=duybox-cast&name=DuyBox%20Ultra&app=youtube-desktop&mdx-version=3&VER=8&v=2&RID=10001&CVER=1&t=1&zx=$zx1"
             val initReq = Request.Builder()
                 .url(initUrl)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header("User-Agent", loungeUa)
                 .header("X-YouTube-LoungeId-Token", loungeToken)
                 .post("count=0".toRequestBody(formType))
                 .build()
@@ -500,11 +512,15 @@ object GoogleCastV2Client {
                 parseLoungeBindSessionIds(res.body?.string().orEmpty())
             } ?: return@withContext false
 
+            val zx2 = UUID.randomUUID().toString().replace("-", "").take(12)
             val playUrl = "https://www.youtube.com/api/lounge/bc/bind?device=REMOTE_CONTROL&id=duybox-cast&name=DuyBox%20Ultra&app=youtube-desktop&mdx-version=3&VER=8&v=2" +
-                "&SID=${URLEncoder.encode(sid, "UTF-8")}&gsessionid=${URLEncoder.encode(gsession, "UTF-8")}&RID=2&AID=0&CVER=1&zx=$zx"
+                "&SID=${URLEncoder.encode(sid, "UTF-8")}&gsessionid=${URLEncoder.encode(gsession, "UTF-8")}&RID=10002&AID=0&CVER=1&t=1&zx=$zx2"
             val playBody = "count=1&ofs=0&req0__sc=setPlaylist&req0_videoId=${URLEncoder.encode(videoId, "UTF-8")}&req0_currentTime=0&req0_currentIndex=0"
             val playReq = Request.Builder()
                 .url(playUrl)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header("User-Agent", loungeUa)
                 .header("X-YouTube-LoungeId-Token", loungeToken)
                 .post(playBody.toRequestBody(formType))
                 .build()

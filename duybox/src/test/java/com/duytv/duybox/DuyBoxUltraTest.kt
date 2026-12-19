@@ -1262,4 +1262,202 @@ class DuyBoxUltraTest {
         )
         assertEquals(4, cur.contentIndex)
     }
+
+    @Test
+    fun v500_headlessTvBox_screenOffFullVoice_autoNext_andWebOsJson_workCleanly() {
+        // 1. Khi ĐANG kết nối Tivi (isTvConnected = true), TẮT màn hình (isScreenInteractive = false) vẫn nhận FULL 100% lệnh giọng nói!
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "mở kênh HTV7",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false,
+                isTvConnected = true
+            )
+        )
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "ơi mở phim chiếu rạp",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false,
+                isTvConnected = true
+            )
+        )
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "vào kho phim",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false,
+                isTvConnected = true
+            )
+        )
+        // Nhưng hội thoại đời thường không phải lệnh TV vẫn bị chặn 100% kể cả khi đang kết nối Tivi!
+        assertFalse(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "hôm nay trời nắng đẹp quá em nhỉ",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false,
+                isTvConnected = true
+            )
+        )
+        // Khi CHƯA nối Tivi nào và màn hình tắt -> bắt buộc gọi đúng tên đánh thức "Lâm ơi"
+        assertFalse(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "mở kênh HTV7",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false,
+                isTvConnected = false
+            )
+        )
+        assertTrue(
+            DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
+                raw = "Lâm ơi mở kênh HTV7",
+                customWakeName = "Lâm",
+                isScreenInteractive = false,
+                inFollowUp = false,
+                isTvConnected = false
+            )
+        )
+
+        // 2. Tách câu lệnh sạch khỏi tạp âm loa Tivi dài ở đầu phiên ("... tin tức thời sự hôm nay ... Lâm ơi mở VTV3")
+        val noisy = "bản tin kinh tế thị trường chứng khoán tăng mạnh hôm nay Lâm ơi mở kênh VTV3 cho anh"
+        val extracted = DuyAiBrainEngine.extractCleanCommandFromNoisyTranscript(noisy, "Lâm")
+        assertTrue(extracted.startsWith("Lâm ơi"))
+        assertEquals("mở kênh vtv3", DuyAiBrainEngine.normalizePoliteTvCommand(extracted, "Lâm"))
+        assertEquals("mở kênh htv7", DuyAiBrainEngine.normalizePoliteTvCommand("ơi mở kênh HTV7", "Lâm"))
+
+        // 3. Khóa an toàn Auto-Boot 16:9 Home: chỉ tự chiếu khi Tivi rảnh, KHÔNG bắn đè lúc đang PLAYING / BUFFERING / YouTube
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "PLAYING",
+                activeAppId = "CC1AD845",
+                activeContentId = "http://192.168.1.114:8899/proxy?url=vtv1",
+                elapsedSinceLastMediaCastMs = 60_000L
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "IDLE",
+                activeAppId = "233637DE",
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 60_000L
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "IDLE",
+                activeAppId = "E8C28D3C",
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 60_000L
+            )
+        )
+
+        // 4. Tự động chuyển Tập N+1 khi MEDIA_STATUS báo IDLE + FINISHED (chống nhảy đúp trong 15s cooldown)
+        val snapFinished = com.duytv.duybox.engine.GoogleCastV2Client.parseLiveSnapshotFromJson(
+            receiverStatusJson = """{"type":"RECEIVER_STATUS","status":{"isStandBy":false,"volume":{"level":0.25,"muted":false},"applications":[{"appId":"CC1AD845","displayName":"Default Media Receiver"}]}}""",
+            mediaStatusJson = """{"type":"MEDIA_STATUS","status":[{"playerState":"IDLE","idleReason":"FINISHED","currentTime":0.0,"media":{"contentId":"https://cdn/ep1.m3u8","duration":2400.0}}]}""",
+            rttMs = 8
+        )!!
+        assertEquals("IDLE", snapFinished.playerState)
+        assertEquals("FINISHED", snapFinished.idleReason)
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldAutoAdvanceNextEpisode(
+                hasNextEpisode = true,
+                confirmedPlayback = true,
+                playerState = snapFinished.playerState,
+                idleReason = snapFinished.idleReason,
+                elapsedSinceLastTransitionMs = 20_000L
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldAutoAdvanceNextEpisode(
+                hasNextEpisode = true,
+                confirmedPlayback = true,
+                playerState = "IDLE",
+                idleReason = "CANCELLED",
+                elapsedSinceLastTransitionMs = 20_000L
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldAutoAdvanceNextEpisode(
+                hasNextEpisode = true,
+                confirmedPlayback = true,
+                playerState = "IDLE",
+                idleReason = "FINISHED",
+                elapsedSinceLastTransitionMs = 4_000L
+            )
+        )
+
+        // 5. Web OS :8899/tv/dashboard.json delta versioning (trả unchanged:true khi version không đổi)
+        val curVer = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.currentStateVersion()
+        val unchangedJson = org.json.JSONObject(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.exportDashboardJson(clientKnownVersion = curVer)
+        )
+        assertTrue(unchangedJson.getBoolean("unchanged"))
+        val fullJson = org.json.JSONObject(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.exportDashboardJson(clientKnownVersion = -1L)
+        )
+        assertFalse(fullJson.getBoolean("unchanged"))
+        assertTrue(fullJson.has("tabLabels") && fullJson.has("cards"))
+
+        // 6. Ma trận Đa Tivi Độc Lập (1 Điện Thoại -> 2..4 Tivi) + Khóa cứng Remote Bluetooth riêng cho từng Tivi!
+        var rooms = emptyList<com.duytv.duybox.engine.BluetoothRemoteEngine.LockedTvRoom>()
+        rooms = com.duytv.duybox.engine.BluetoothRemoteEngine.bindDescriptorSetToTvPure(
+            existingRooms = rooms,
+            targetTvIp = "192.168.1.218",
+            targetTvName = "SHIELD TV",
+            remoteName = "SHIELD Remote #1",
+            descriptorsToBind = setOf("desc_rem1_kbd", "desc_rem1_consumer"),
+            vpKey = "2389:29184:shield remote"
+        )
+        rooms = com.duytv.duybox.engine.BluetoothRemoteEngine.bindDescriptorSetToTvPure(
+            existingRooms = rooms,
+            targetTvIp = "192.168.1.169",
+            targetTvName = "Tivi SHARP",
+            remoteName = "AQUOS Remote #2",
+            descriptorsToBind = setOf("desc_rem2_kbd", "desc_rem2_consumer"),
+            vpKey = "1234:5678:aquos remote"
+        )
+        rooms = com.duytv.duybox.engine.BluetoothRemoteEngine.bindDescriptorSetToTvPure(
+            existingRooms = rooms,
+            targetTvIp = "192.168.1.185",
+            targetTvName = "Tivi Phòng Ngủ 3",
+            remoteName = "BT Remote #3",
+            descriptorsToBind = setOf("desc_rem3_kbd"),
+            vpKey = "1234:5678:aquos remote" // Trùng VID:PID với Remote #2 nhưng descriptor (MAC hash) khác nhau!
+        )
+        assertEquals(3, rooms.size)
+        // Remote #1 (cả phím D-Pad lẫn phím Vol/CH consumer) định tuyến 100% sang SHIELD TV
+        assertEquals(
+            "192.168.1.218",
+            com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(rooms, "desc_rem1_consumer", "2389:29184:shield remote", "127.0.0.1")
+        )
+        // Remote #2 và Remote #3 trùng VID:PID nhưng vẫn phân biệt chính xác 100% sang Tivi SHARP và Tivi Phòng Ngủ 3!
+        assertEquals(
+            "192.168.1.169",
+            com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(rooms, "desc_rem2_kbd", "1234:5678:aquos remote", "127.0.0.1")
+        )
+        assertEquals(
+            "192.168.1.185",
+            com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(rooms, "desc_rem3_kbd", "1234:5678:aquos remote", "127.0.0.1")
+        )
+        // Nếu chuyển Remote #2 sang khóa vào Tivi #4 (192.168.1.199) -> tự động gỡ khỏi Tivi SHARP (.169) để 0 bao giờ bắn đúp 2 TV!
+        rooms = com.duytv.duybox.engine.BluetoothRemoteEngine.bindDescriptorSetToTvPure(
+            existingRooms = rooms,
+            targetTvIp = "192.168.1.199",
+            targetTvName = "Tivi Phòng Ăn 4",
+            remoteName = "AQUOS Remote #2",
+            descriptorsToBind = setOf("desc_rem2_kbd", "desc_rem2_consumer"),
+            vpKey = "1234:5678:aquos remote"
+        )
+        assertEquals(
+            "192.168.1.199",
+            com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(rooms, "desc_rem2_kbd", "1234:5678:aquos remote", "127.0.0.1")
+        )
+        assertTrue(rooms.first { it.tvIp == "192.168.1.169" }.lockedRemoteDescriptors.isEmpty())
+    }
 }

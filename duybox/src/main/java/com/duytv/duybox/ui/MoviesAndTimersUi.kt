@@ -122,10 +122,12 @@ internal fun HomeMoviesPreviewShelf(
 internal fun GoogleTvNativeMoviesTab(
     targetTvName: String,
     gridMinWidthDp: Int,
+    posterHeightDp: Int = 204,
     selectedCategory: DuyBoxMovieCatalogEngine.MovieCategory,
     cursorState: BluetoothRemoteEngine.TvCursorState = BluetoothRemoteEngine.TvCursorState(),
     remoteConfirmTick: Int = 0,
     onMoviesLoaded: (List<DuyBoxMovieCatalogEngine.MovieSummary>) -> Unit = {},
+    onSearchBarVisibilityChange: (Boolean) -> Unit = {},
     onSelectCategory: (DuyBoxMovieCatalogEngine.MovieCategory) -> Unit,
     onVoiceSearchRequest: ((onSpokenQuery: (String) -> Unit) -> Unit),
     onCastMovieStream: (title: String, m3u8Url: String) -> Unit,
@@ -135,10 +137,15 @@ internal fun GoogleTvNativeMoviesTab(
     val gridState = rememberLazyGridState()
     var searchQuery by remember { mutableStateOf("") }
     var committedSearch by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
     var movies by remember { mutableStateOf<List<DuyBoxMovieCatalogEngine.MovieSummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadingSlug by remember { mutableStateOf("") }
     var episodePickerDetail by remember { mutableStateOf<DuyBoxMovieCatalogEngine.MovieDetail?>(null) }
+
+    LaunchedEffect(showSearchBar, episodePickerDetail) {
+        onSearchBarVisibilityChange(showSearchBar || episodePickerDetail != null)
+    }
 
     LaunchedEffect(selectedCategory, committedSearch) {
         loading = true
@@ -176,6 +183,7 @@ internal fun GoogleTvNativeMoviesTab(
                 } else {
                     val first = detail.firstPlayableEpisode()
                     if (first != null) {
+                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
                         onCastMovieStream("🎬 ${detail.summary.title}", first.second.m3u8Url)
                     } else {
                         onStatusMessage("⚠️ Phim \"${movie.title}\" chưa có luồng phát HLS.")
@@ -192,10 +200,17 @@ internal fun GoogleTvNativeMoviesTab(
             val activeDetail = episodePickerDetail
             if (activeDetail != null) {
                 val eps = activeDetail.servers.firstOrNull()?.episodes.orEmpty()
-                val chosenEp = eps.getOrNull(cursorState.contentIndex.coerceIn(0, (eps.size - 1).coerceAtLeast(0)))
+                val safeIdx = cursorState.contentIndex.coerceIn(0, (eps.size - 1).coerceAtLeast(0))
+                val chosenEp = eps.getOrNull(safeIdx)
                 if (chosenEp != null) {
                     episodePickerDetail = null
-                    val epSuffix = if (activeDetail.summary.isSeries || activeDetail.totalEpisodeCount() > 1) " - ${chosenEp.name}" else ""
+                    val isMultiEp = activeDetail.summary.isSeries || eps.size > 1
+                    if (isMultiEp) {
+                        DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(activeDetail.summary.title, eps, safeIdx)
+                    } else {
+                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
+                    }
+                    val epSuffix = if (isMultiEp) " - ${chosenEp.name}" else ""
                     onCastMovieStream("🎬 ${activeDetail.summary.title}$epSuffix", chosenEp.m3u8Url)
                 }
             } else if (cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW) {
@@ -214,83 +229,101 @@ internal fun GoogleTvNativeMoviesTab(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // 1. Thanh Danh Mục Phim Mặc Định (Mới cập nhật · Phim Chiếu Rạp · Phim Lẻ · Phim Bộ · Hoạt Hình)
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DuyBoxMovieCatalogEngine.MovieCategory.entries.forEachIndexed { catIdx, cat ->
-                    val active = committedSearch.isBlank() && selectedCategory == cat
-                    val remoteFocused = cursorState.cursorVisible &&
-                        episodePickerDetail == null &&
-                        cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW &&
-                        cursorState.filterIndex == catIdx
-                    Box(
-                        modifier = Modifier
-                            .tvRemoteFocusRing(remoteFocused, RoundedCornerShape(999.dp))
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) Color(0xFFD97706) else Color(0xFF172033))
-                            .border(1.dp, if (active) Color(0xFFFDE68A) else Color(0x4464748B), RoundedCornerShape(999.dp))
-                            .clickable {
-                                BluetoothRemoteEngine.revealCursorAndSync(
-                                    zone = BluetoothRemoteEngine.ZONE_FILTER_ROW,
-                                    filterIndex = catIdx
-                                )
-                                searchQuery = ""
-                                committedSearch = ""
-                                onSelectCategory(cat)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = cat.label,
-                            color = Color.White,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-
-            // 2. Ô tìm kiếm phim nhanh + Tìm giọng nói
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 1. Thanh Danh Mục Phim Gọn 1 Hàng + Nút 🔍 / 🎙️ Thu Gọn (0 chiếm diện tích màn hình Cover Z Flip5!)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    label = { Text("Tìm phim lẻ, phim bộ, chiếu rạp... → phát trên $targetTvName") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = Color(0xFFFBBF24),
-                        focusedBorderColor = Color(0xFFFBBF24),
-                        unfocusedBorderColor = Color(0xFF475569),
-                        focusedLabelColor = Color(0xFFFDE68A),
-                        unfocusedLabelColor = Color(0xFF94A3B8)
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-                MovieSmallActionBtn("🔍 Tìm") {
-                    committedSearch = searchQuery.trim()
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DuyBoxMovieCatalogEngine.MovieCategory.entries.forEachIndexed { catIdx, cat ->
+                        val active = committedSearch.isBlank() && selectedCategory == cat
+                        val remoteFocused = cursorState.cursorVisible &&
+                            episodePickerDetail == null &&
+                            cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW &&
+                            cursorState.filterIndex == catIdx
+                        Box(
+                            modifier = Modifier
+                                .tvRemoteFocusRing(remoteFocused, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) Color(0xFFD97706) else Color(0xFF172033))
+                                .border(1.dp, if (active) Color(0xFFFDE68A) else Color(0x4464748B), RoundedCornerShape(999.dp))
+                                .clickable {
+                                    BluetoothRemoteEngine.revealCursorAndSync(
+                                        zone = BluetoothRemoteEngine.ZONE_FILTER_ROW,
+                                        filterIndex = catIdx
+                                    )
+                                    searchQuery = ""
+                                    committedSearch = ""
+                                    showSearchBar = false
+                                    onSelectCategory(cat)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = cat.label,
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+                MovieSmallActionBtn(
+                    text = if (committedSearch.isNotBlank()) "🔍 ${committedSearch.take(8)}" else "🔍 Tìm",
+                    bg = if (showSearchBar || committedSearch.isNotBlank()) Color(0xFF0369A1) else Color(0xFF1E293B)
+                ) {
+                    showSearchBar = !showSearchBar
                 }
                 MovieSmallActionBtn("🎙️") {
                     onVoiceSearchRequest { spoken ->
                         searchQuery = spoken
                         committedSearch = spoken.trim()
+                        showSearchBar = false
                     }
                 }
-                if (committedSearch.isNotBlank()) {
-                    MovieSmallActionBtn("✕") {
+                if (committedSearch.isNotBlank() && !showSearchBar) {
+                    MovieSmallActionBtn("✕", bg = Color(0xFF7F1D1D)) {
                         searchQuery = ""
                         committedSearch = ""
+                    }
+                }
+            }
+
+            // 2. Ô tìm kiếm 1 dòng siêu gọn CHỈ mở ra khi người dùng chủ động bấm "🔍 Tìm"
+            if (showSearchBar) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Nhập tên phim → phát trên $targetTvName", fontSize = 12.sp, maxLines = 1) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = Color(0xFFFBBF24),
+                            focusedBorderColor = Color(0xFFFBBF24),
+                            unfocusedBorderColor = Color(0xFF475569)
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    MovieSmallActionBtn("✅ Mở", bg = Color(0xFF0284C7)) {
+                        committedSearch = searchQuery.trim()
+                        showSearchBar = false
+                    }
+                    MovieSmallActionBtn("✕") {
+                        showSearchBar = false
                     }
                 }
             }
@@ -335,7 +368,7 @@ internal fun GoogleTvNativeMoviesTab(
                                 movie = movie,
                                 isBusy = loadingSlug == movie.slug,
                                 isRemoteFocused = remoteFocused,
-                                modifier = Modifier.fillMaxWidth().height(212.dp),
+                                modifier = Modifier.fillMaxWidth().height(posterHeightDp.dp),
                                 onClick = {
                                     BluetoothRemoteEngine.revealCursorAndSync(
                                         zone = BluetoothRemoteEngine.ZONE_CONTENT,
@@ -363,9 +396,15 @@ internal fun GoogleTvNativeMoviesTab(
                 detail = detail,
                 targetTvName = targetTvName,
                 focusedEpisodeIndex = if (cursorState.cursorVisible) cursorState.contentIndex else -1,
-                onPlayEpisode = { ep ->
+                onPlayEpisode = { serverEpisodes, epIndex, ep ->
                     episodePickerDetail = null
-                    val epSuffix = if (detail.summary.isSeries || detail.totalEpisodeCount() > 1) " - ${ep.name}" else ""
+                    val isMulti = detail.summary.isSeries || serverEpisodes.size > 1
+                    if (isMulti) {
+                        DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(detail.summary.title, serverEpisodes, epIndex)
+                    } else {
+                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
+                    }
+                    val epSuffix = if (isMulti) " - ${ep.name}" else ""
                     onCastMovieStream("🎬 ${detail.summary.title}$epSuffix", ep.m3u8Url)
                 },
                 onClose = { episodePickerDetail = null }
@@ -473,7 +512,7 @@ internal fun MovieEpisodePickerOverlay(
     detail: DuyBoxMovieCatalogEngine.MovieDetail,
     targetTvName: String,
     focusedEpisodeIndex: Int = -1,
-    onPlayEpisode: (DuyBoxMovieCatalogEngine.MovieEpisode) -> Unit,
+    onPlayEpisode: (List<DuyBoxMovieCatalogEngine.MovieEpisode>, Int, DuyBoxMovieCatalogEngine.MovieEpisode) -> Unit,
     onClose: () -> Unit
 ) {
     var selectedServerIdx by remember { mutableIntStateOf(0) }
@@ -537,7 +576,7 @@ internal fun MovieEpisodePickerOverlay(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFDC2626))
-                        .clickable { onPlayEpisode(firstEp) }
+                        .clickable { onPlayEpisode(activeServer.episodes, 0, firstEp) }
                         .padding(vertical = 11.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -593,7 +632,7 @@ internal fun MovieEpisodePickerOverlay(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (epFocused) Color(0xFF0369A1) else Color(0xFF1E293B))
                             .border(1.dp, if (epFocused) Color(0xFF00E5FF) else Color(0x5538BDF8), RoundedCornerShape(10.dp))
-                            .clickable { onPlayEpisode(ep) }
+                            .clickable { onPlayEpisode(activeServer.episodes, epIdx, ep) }
                             .padding(vertical = 9.dp, horizontal = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {

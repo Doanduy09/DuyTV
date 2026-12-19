@@ -319,7 +319,7 @@ object SilentWakeEarEngine {
                         cleaned = true
                         earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
                         watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-                        vadCooldownUntilMs.set(System.currentTimeMillis() + 260L)
+                        vadCooldownUntilMs.set(System.currentTimeMillis() + 45L)
                         if (destroyInstance) {
                             try { recognizer.destroy() } catch (_: Exception) {}
                             if (warmRecognizer === recognizer) warmRecognizer = null
@@ -342,76 +342,88 @@ object SilentWakeEarEngine {
                         return
                     }
                     val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
+                    val cleanSpoken = DuyAiBrainEngine.extractCleanCommandFromNoisyTranscript(spoken, wakeName)
                     val inFollowUp = sessionInFollowUp || System.currentTimeMillis() < followUpWindowUntilMs.get()
                     val isScreenInteractive = try {
                         (appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
                     } catch (_: Exception) { true }
+                    val isTvConnected = WirelessTvCastEngine.isWifiSessionActive(appCtx) || hasExternalHdmiTv
+                    val fullVoiceActive = isScreenInteractive || isTvConnected || inFollowUp
 
-                    // Nếu màn hình đang bật và Anh Duy nói ngắt nhịp câu dẫn lịch sự ("Em hãy..." -> tạm nghỉ lấy hơi -> "...mở YouTube cho anh"),
-                    // giữ mở cửa sổ nghe nối tiếp 6.5 giây êm lặng (0 phát TTS cắt ngang lời anh!)
-                    if ((isScreenInteractive || inFollowUp) && DuyAiBrainEngine.isBarePoliteLeadIn(spoken, wakeName)) {
-                        Log.i(TAG, "SilentEar polite lead-in continuation ('$spoken') -> extending listen 6.5s")
+                    // Cho dù TẮT hay MỞ màn hình điện thoại: hễ đang kết nối Tivi là mở FULL 100% tính năng giọng nói!
+                    if (fullVoiceActive && DuyAiBrainEngine.isBarePoliteLeadIn(cleanSpoken, wakeName)) {
+                        Log.i(TAG, "SilentEar polite lead-in continuation ('$cleanSpoken') -> extending listen 6.5s")
                         followUpWindowUntilMs.set(System.currentTimeMillis() + 6500L)
-                        VoiceAntiNoiseBridge.publishOverlayListening(appCtx, "$spoken ...", isFollowUp = true)
-                        onStatus("🟢 Đang nghe tiếp lệnh của anh: \"$spoken ...\"")
+                        VoiceAntiNoiseBridge.publishOverlayListening(appCtx, "$cleanSpoken ...", isFollowUp = true)
+                        DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, "🎙️ Đang nghe tiếp: \"$cleanSpoken ...\"")
+                        onStatus("🟢 Đang nghe tiếp lệnh của anh: \"$cleanSpoken ...\"")
                         mainHandler.postDelayed({
                             if (!stopped.get() && myLoopGen == loopGenerationSeq.get()) {
                                 launchLiveSilentRecognition(allowAudioErrorRetry = true)
                             } else {
                                 recognizerOrTtsBusy.set(false)
                             }
-                        }, 60L)
+                        }, 50L)
                         return
                     }
 
                     // Chặn mảnh từ cụt ('đài') hoặc tiếng dội đếm ngược ('còn 33') lọt vào cửa sổ follow-up -> 0 bao giờ bắn rác sang Tivi!
-                    if (DuyAiBrainEngine.isDanglingOrEchoFragment(spoken, wakeName)) {
-                        Log.i(TAG, "SilentEar ignored dangling/echo fragment='$spoken' inFollowUp=$inFollowUp")
+                    if (DuyAiBrainEngine.isDanglingOrEchoFragment(cleanSpoken, wakeName)) {
+                        Log.i(TAG, "SilentEar ignored dangling/echo fragment='$cleanSpoken' inFollowUp=$inFollowUp")
+                        DuyBoxSmartFeaturesEngine.restoreDuckedTvVolumeIfNeeded(appCtx)
                         recognizerOrTtsBusy.set(false)
                         publishIdleStandbyBanner()
                         return
                     }
 
-                    val hasWake = DuyAiBrainEngine.containsWakeWord(spoken, wakeName)
-                    val isDirectTv = DuyAiBrainEngine.isDirectTvVoiceIntent(spoken, wakeName)
+                    val hasWake = DuyAiBrainEngine.containsWakeWord(cleanSpoken, wakeName)
+                    val isDirectTv = DuyAiBrainEngine.isDirectTvVoiceIntent(cleanSpoken, wakeName)
                     val accepted = DuyAiBrainEngine.shouldAcceptVoiceForScreenState(
-                        raw = spoken,
+                        raw = cleanSpoken,
                         customWakeName = wakeName,
                         isScreenInteractive = isScreenInteractive,
-                        inFollowUp = inFollowUp
+                        inFollowUp = inFollowUp,
+                        isTvConnected = isTvConnected
                     )
-                    Log.i(TAG, "SilentEar live decoded='$spoken' screenOn=$isScreenInteractive inFollowUp=$inFollowUp hasWake=$hasWake isDirectTv=$isDirectTv accepted=$accepted")
+                    Log.i(TAG, "SilentEar live decoded='$cleanSpoken' screenOn=$isScreenInteractive tvConn=$isTvConnected inFollowUp=$inFollowUp hasWake=$hasWake isDirectTv=$isDirectTv accepted=$accepted")
 
                     if (!accepted) {
-                        // Khi tắt màn hình (24/24) mà không gọi đúng tên "Lâm ơi", hoặc tiếng nói chuyện nền -> bỏ qua êm lặng 100%!
+                        DuyBoxSmartFeaturesEngine.restoreDuckedTvVolumeIfNeeded(appCtx)
                         recognizerOrTtsBusy.set(false)
                         return
                     }
 
-                    if (!isScreenInteractive && hasWake) {
-                        // Đánh thức ngay màn hình điện thoại trong 10s khi gọi đúng tên "Lâm ơi" lúc máy đang tắt màn hình!
+                    // Giữ màn hình điện thoại TẮT tối ưu khi đang nối Tivi (mọi thông báo đã chiếu lên màn hình Tivi + trả lời giọng nói!);
+                    // chỉ đánh thức màn hình điện thoại nếu chưa nối Tivi nào.
+                    if (!isScreenInteractive && !isTvConnected && hasWake) {
                         VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(appCtx)
                     }
 
                     VoiceAntiNoiseBridge.triggerVoiceHapticTick(appCtx)
-                    VoiceAntiNoiseBridge.publishOverlayProcessing(appCtx, spoken)
+                    VoiceAntiNoiseBridge.publishOverlayProcessing(appCtx, cleanSpoken)
+                    DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, "🎙️ Nghe lệnh: \"$cleanSpoken\"")
 
                     scope.launch(Dispatchers.Main) {
                         val outcome = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
                             context = appCtx,
-                            rawText = spoken,
-                            requireWakeWord = !inFollowUp
+                            rawText = cleanSpoken,
+                            requireWakeWord = !inFollowUp && !isTvConnected
                         )
                         if (outcome.openFollowUpWindow) {
                             followUpWindowUntilMs.set(System.currentTimeMillis() + 18_000L)
-                        } else if (outcome.spokenReply.isNotBlank()) {
-                            followUpWindowUntilMs.set(0L)
+                            DuyBoxSmartFeaturesEngine.duckTvVolumeForVoiceCapture(appCtx)
+                        } else {
+                            DuyBoxSmartFeaturesEngine.restoreDuckedTvVolumeIfNeeded(appCtx)
+                            if (outcome.spokenReply.isNotBlank()) {
+                                followUpWindowUntilMs.set(0L)
+                            }
                         }
 
                         if (!stopped.get() && myLoopGen == loopGenerationSeq.get()) {
                             onWakeCommandExecuted(outcome.uiBanner)
+                            DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, outcome.uiBanner, autoClearMs = 4500L)
                             VoiceAntiNoiseBridge.publishOverlayResult(
-                                heardText = spoken,
+                                heardText = cleanSpoken,
                                 replyBanner = outcome.uiBanner,
                                 isFollowUpGreeting = outcome.openFollowUpWindow
                             )
@@ -488,6 +500,7 @@ object SilentWakeEarEngine {
                         earlyCommitRunnable?.let { mainHandler.removeCallbacks(it) }
 
                         val wakeName = DuyAiBrainEngine.getWakeName(appCtx)
+                        val cleanPart = DuyAiBrainEngine.extractCleanCommandFromNoisyTranscript(part, wakeName)
                         if (System.currentTimeMillis() < followUpWindowUntilMs.get()) {
                             sessionInFollowUp = true
                             followUpWindowUntilMs.set(System.currentTimeMillis() + 10_000L)
@@ -496,28 +509,35 @@ object SilentWakeEarEngine {
                         val isScreenInteractive = try {
                             (appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
                         } catch (_: Exception) { true }
-                        val canPreviewOrCommit = if (isScreenInteractive || inFollowUp) {
-                            inFollowUp || DuyAiBrainEngine.isDirectTvVoiceIntent(part, wakeName) || DuyAiBrainEngine.isBarePoliteLeadIn(part, wakeName)
+                        val isTvConnected = WirelessTvCastEngine.isWifiSessionActive(appCtx) || hasExternalHdmiTv
+                        val hasWakeInPart = DuyAiBrainEngine.containsWakeWord(cleanPart, wakeName)
+                        if (hasWakeInPart) {
+                            DuyBoxSmartFeaturesEngine.duckTvVolumeForVoiceCapture(appCtx)
+                        }
+                        val canPreviewOrCommit = if (isScreenInteractive || isTvConnected || inFollowUp) {
+                            inFollowUp || hasWakeInPart ||
+                                DuyAiBrainEngine.isDirectTvVoiceIntent(cleanPart, wakeName) ||
+                                DuyAiBrainEngine.isBarePoliteLeadIn(cleanPart, wakeName)
                         } else {
-                            // Khi màn hình tắt: chỉ bắt sớm khi nghe đúng tên đánh thức "Lâm ơi"!
-                            DuyAiBrainEngine.containsWakeWord(part, wakeName)
+                            hasWakeInPart
                         }
                         if (canPreviewOrCommit) {
-                            onStatus("👂 Nghe thấy: \"$part\"")
-                            VoiceAntiNoiseBridge.publishOverlayListening(appCtx, part, isFollowUp = inFollowUp)
+                            onStatus("👂 Nghe thấy: \"$cleanPart\"")
+                            VoiceAntiNoiseBridge.publishOverlayListening(appCtx, cleanPart, isFollowUp = inFollowUp)
+                            DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, "🎙️ \"$cleanPart\"")
                         }
-                        val commitDelay = if (!isScreenInteractive && !inFollowUp && !DuyAiBrainEngine.containsWakeWord(part, wakeName)) {
+                        val commitDelay = if (!isScreenInteractive && !isTvConnected && !inFollowUp && !hasWakeInPart) {
                             -1L
                         } else {
-                            computePartialEarlyCommitDelayMs(part, wakeName, inFollowUp)
+                            computePartialEarlyCommitDelayMs(cleanPart, wakeName, inFollowUp || isTvConnected)
                         }
                         if (commitDelay > 0L) {
                             val task = Runnable {
                                 if (mySessionId == sessionSeq.get() && isCommitted.compareAndSet(false, true)) {
-                                    Log.i(TAG, "SilentEar fast partial commit (${commitDelay}ms): '$part'")
+                                    Log.i(TAG, "SilentEar fast partial commit (${commitDelay}ms): '$cleanPart'")
                                     try { recognizer.cancel() } catch (_: Exception) {}
                                     cleanup(false)
-                                    finishAndProcessTranscript(part)
+                                    finishAndProcessTranscript(cleanPart)
                                 }
                             }
                             earlyCommitRunnable = task
@@ -653,6 +673,7 @@ object SilentWakeEarEngine {
                 try {
                     record.startRecording()
                     var speechStreak = 0
+                    var consecutiveSilentZeroFrames = 0
                     while (isActive && !stopped.get() && !recognizerOrTtsBusy.get() && !VoiceAntiNoiseBridge.isExternalAiHoldingMic()) {
                         val read = record.read(frameShorts, 0, FRAME_SAMPLES)
                         if (read <= 0) {
@@ -661,9 +682,20 @@ object SilentWakeEarEngine {
                         }
                         if (VoiceAntiNoiseBridge.isTtsCurrentlyActive() || System.currentTimeMillis() < vadCooldownUntilMs.get()) {
                             speechStreak = 0
+                            consecutiveSilentZeroFrames = 0
                             continue
                         }
                         val rms = computeFrameRms(frameShorts, read)
+                        if (rms <= 0.001f) {
+                            consecutiveSilentZeroFrames++
+                            // Watchdog chống ROM Xiaomi/OPPO/Samsung âm thầm mute AudioRecord sau nhiều phút tắt màn hình
+                            if (consecutiveSilentZeroFrames >= 180) {
+                                Log.w(TAG, "Zero-byte AudioRecord watchdog triggered -> re-opening mic stream cleanly")
+                                break
+                            }
+                        } else {
+                            consecutiveSilentZeroFrames = 0
+                        }
                         val zcr = computeZeroCrossingRate(frameShorts, read)
                         if (isLikelyHumanSpeechFrame(rms, zcr, noiseFloor)) {
                             speechStreak++

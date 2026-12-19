@@ -43,6 +43,8 @@ class TvBoxDisplayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val disp = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+        UniversalDisplayEngine.enableMax120HzRefreshRate(window, disp)
         VoiceAntiNoiseBridge.warmUpTts(this)
         hideSystemBars()
 

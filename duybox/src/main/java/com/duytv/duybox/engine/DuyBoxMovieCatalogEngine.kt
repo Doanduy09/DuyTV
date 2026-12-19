@@ -6,6 +6,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -100,7 +103,13 @@ object DuyBoxMovieCatalogEngine {
 
     private data class CachedMovies(val tsMs: Long, val items: List<MovieSummary>)
     private val categoryCache = ConcurrentHashMap<String, CachedMovies>()
-    private val posterCache = object : LruCache<String, ImageBitmap>(64) {}
+    // Giới hạn cứng 5MB RAM chuẩn RGB_565 (~140KB/poster) chống OOM trên máy Android RAM 3GB
+    private val posterCache = object : LruCache<String, ImageBitmap>(5 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            val bytes = value.width * value.height * 2
+            return (bytes / 1024).coerceAtLeast(1)
+        }
+    }
 
     internal fun normalizePosterUrl(raw: String, imageCdn: String = KKPHIM_IMG_CDN): String {
         val clean = raw.trim()
@@ -445,7 +454,16 @@ object DuyBoxMovieCatalogEngine {
                 if (res.isSuccessful) res.body?.bytes() else null
             } ?: return@withContext null
             if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) return@withContext null
-            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+            var sample = 1
+            while (boundsOpts.outWidth / sample > 340 || boundsOpts.outHeight / sample > 480) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample.coerceAtLeast(1)
+                inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+            }
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
                 ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             if (bmp != null) {
@@ -454,6 +472,15 @@ object DuyBoxMovieCatalogEngine {
             bmp
         } catch (_: Exception) {
             null
+        }
+    }
+
+    suspend fun preloadTopPostersForTv(movies: List<MovieSummary>, limit: Int = 8) = withContext(Dispatchers.IO) {
+        coroutineScope {
+            movies.take(limit)
+                .filter { it.posterUrl.startsWith("http", true) }
+                .map { m -> async { loadPosterBitmap(m.posterUrl) } }
+                .awaitAll()
         }
     }
 
