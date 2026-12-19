@@ -360,10 +360,17 @@ object DuyBoxSmartFeaturesEngine {
         }
     }
 
-    internal suspend fun executeScheduledWakeUp(context: Context) {
+    private val timerFireLock = Any()
+
+    internal suspend fun executeScheduledWakeUp(context: Context) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
         val appCtx = context.applicationContext
-        val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val cmd = prefs.getString(KEY_WAKE_CHANNEL_CMD, "mở kênh vtv1").orEmpty().ifBlank { "mở kênh vtv1" }
+        val cmd: String
+        synchronized(timerFireLock) {
+            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getLong(KEY_WAKE_DEADLINE_MS, 0L) <= 0L) return@withContext
+            cmd = prefs.getString(KEY_WAKE_CHANNEL_CMD, "mở kênh vtv1").orEmpty().ifBlank { "mở kênh vtv1" }
+            prefs.edit().remove(KEY_WAKE_DEADLINE_MS).apply()
+        }
         cancelWakeTimer(appCtx)
         CecAndTvControlBridge.powerTv(appCtx, turnOn = true)
         WirelessTvCastEngine.lockSession()
@@ -393,8 +400,13 @@ object DuyBoxSmartFeaturesEngine {
         }
     }
 
-    internal suspend fun executeScheduledSleepShutdown(context: Context) {
+    internal suspend fun executeScheduledSleepShutdown(context: Context) = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
         val appCtx = context.applicationContext
+        synchronized(timerFireLock) {
+            val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getLong(KEY_SLEEP_DEADLINE_MS, 0L) <= 0L) return@withContext
+            prefs.edit().remove(KEY_SLEEP_DEADLINE_MS).apply()
+        }
         cancelSleepTimer(appCtx)
         stopPrivateListening(appCtx, unmuteTv = false)
         WirelessTvCastEngine.disconnectSessionAndHandlePower(appCtx, forcePowerOff = true)
