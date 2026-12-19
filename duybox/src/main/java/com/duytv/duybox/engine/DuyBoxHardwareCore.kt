@@ -672,4 +672,51 @@ object DuyBoxHardwareCore {
             } catch (_: Exception) {}
         }
     }
+
+    /**
+     * Phân biệt Điện thoại / Tablet lắp SIM với Máy tính bảng Android Wi-Fi Only (không có modem di động).
+     */
+    fun hasCellularModem(context: Context): Boolean {
+        return try {
+            val hasFeature = context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TELEPHONY)
+            val tm = context.applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+            hasFeature && tm != null && tm.phoneType != android.telephony.TelephonyManager.PHONE_TYPE_NONE
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Kiểm tra & xin miễn tối ưu pin nền chuẩn AOSP cho Xiaomi HyperOS / OPPO ColorOS / Vivo / Samsung / Tablet
+     * để chế độ trực giọng nói "Lâm ơi" 24/24 tắt màn hình không bị hệ điều hành hãng giết ngầm.
+     */
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return try {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    @android.annotation.SuppressLint("BatteryLife")
+    fun requestIgnoreBatteryOptimizations(context: Context): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || isIgnoringBatteryOptimizations(context)) {
+            return "🔋 Đã được miễn giới hạn pin nền — giữ mic \"Lâm ơi\" 24/24 ổn định!"
+        }
+        val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = android.net.Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(direct) }.isSuccess) {
+            return "🔋 Hãy bấm 'Cho phép' để giữ mic \"Lâm ơi\" 24/24 không bị tắt ngầm!"
+        }
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        return "⚙️ Đã mở Cài đặt Tối ưu Pin — hãy chọn Không hạn chế cho DuyBox Ultra."
+    }
 }

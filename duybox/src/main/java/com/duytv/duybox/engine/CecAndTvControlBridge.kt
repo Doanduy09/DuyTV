@@ -208,12 +208,15 @@ object CecAndTvControlBridge {
         val volumePct: Int = -1,
         val isMuted: Boolean = false,
         val positionSec: Double = 0.0,
-        val playerStateLabel: String = ""
+        val playerStateLabel: String = "",
+        val isStandbyReachable: Boolean = false
     ) {
         fun wifiHealthBadge(): String = when {
+            isStandbyReachable && rttMs >= 0 -> "💤 Chờ bật · ${rttMs}ms"
+            isStandbyReachable -> "💤 Chờ bật"
             !online || rttMs < 0 -> ""
-            rttMs <= 35 -> "📶 ${rttMs}ms"
-            rttMs <= 110 -> "🟡 ${rttMs}ms"
+            rttMs <= 45 -> "📶 ${rttMs}ms"
+            rttMs <= 120 -> "🟡 ${rttMs}ms"
             else -> "🔴 ${rttMs}ms"
         }
     }

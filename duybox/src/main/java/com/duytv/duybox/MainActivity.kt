@@ -345,10 +345,17 @@ internal fun DuyBoxUltraHome(
     val wakeProgressBanner by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.wakeProgressFlow.collectAsState()
     val sleepRemainingSec by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.sleepRemainingSecFlow.collectAsState()
     val privateListeningActive by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.privateListeningActiveFlow.collectAsState()
+    val previousChannelByIp by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.previousChannelByIpFlow.collectAsState()
 
     val screenCfg = androidx.compose.ui.platform.LocalConfiguration.current
-    val isCoverCompact = remember(screenCfg.screenWidthDp, screenCfg.screenHeightDp) {
-        isCompactCoverScreen(screenCfg.screenWidthDp, screenCfg.screenHeightDp)
+    val uiFormTier = remember(screenCfg.screenWidthDp, screenCfg.screenHeightDp) {
+        classifyUiFormTier(screenCfg.screenWidthDp, screenCfg.screenHeightDp)
+    }
+    val isCoverCompact = uiFormTier == UiFormTier.COVER_SQUARE
+    val hasCellularModem = remember { DuyBoxHardwareCore.hasCellularModem(context) }
+    val hasSpeechService = remember { VoiceAntiNoiseBridge.isSpeechRecognitionSupported(context) }
+    var isBatteryOptimizationExempt by remember {
+        mutableStateOf(DuyBoxHardwareCore.isIgnoringBatteryOptimizations(context))
     }
 
     LaunchedEffect(wakeProgressBanner) {
@@ -396,7 +403,8 @@ internal fun DuyBoxUltraHome(
     }
 
     LaunchedEffect(Unit) {
-        if (!hasAudioPerm) audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.syncPreviousChannelsOnResume(context)
+        if (hasSpeechService && !hasAudioPerm) audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -465,7 +473,9 @@ internal fun DuyBoxUltraHome(
                 Lifecycle.Event.ON_RESUME -> {
                     VoiceAntiNoiseBridge.clearExternalAiMicHold()
                     isActivityResumed = true
+                    isBatteryOptimizationExempt = DuyBoxHardwareCore.isIgnoringBatteryOptimizations(context)
                     com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.syncSleepTimerOnResume(context)
+                    com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.syncPreviousChannelsOnResume(context)
                     if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) {
                         VoiceAntiNoiseBridge.setStandby24x7Armed(context, true)
                     }
@@ -1127,6 +1137,7 @@ internal fun DuyBoxUltraHome(
                 sessionLocked = sessionLocked,
                 autoScanningLan = autoScanningLan,
                 powerOffOnDisconnect = powerOffOnDisconnect,
+                showUsbTetherPill = hasCellularModem || usbTetherOn,
                 usbTetherOn = usbTetherOn,
                 usbTetherBusy = usbTetherBusy,
                 onSelectTarget = selectTvTarget,
@@ -1140,13 +1151,14 @@ internal fun DuyBoxUltraHome(
             Spacer(Modifier.height(5.dp))
 
             SmartLivingRoomQuickBar(
-                isCoverCompact = isCoverCompact,
+                uiFormTier = uiFormTier,
                 wifiHealthBadge = activeTvLive.wifiHealthBadge(),
                 tvVolumePct = activeTvLive.volumePct,
                 tvIsMuted = activeTvLive.isMuted,
-                previousChannelTitle = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.getPreviousChannelTitle(context),
+                previousChannelTitle = previousChannelByIp[activeTargetIp].orEmpty(),
                 privateListeningActive = privateListeningActive,
                 sleepRemainingSec = sleepRemainingSec,
+                showBatteryKeepAlivePill = !isBatteryOptimizationExempt && hasSpeechService,
                 onRecallPreviousChannel = {
                     scope.launch {
                         val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
@@ -1176,6 +1188,10 @@ internal fun DuyBoxUltraHome(
                         statusBanner = "⚡ Đang kích hoạt ${scene.title}..."
                         statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.executeSmartScene(context, scene)
                     }
+                },
+                onRequestBatteryKeepAlive = {
+                    statusBanner = DuyBoxHardwareCore.requestIgnoreBatteryOptimizations(context)
+                    isBatteryOptimizationExempt = DuyBoxHardwareCore.isIgnoringBatteryOptimizations(context)
                 }
             )
 
@@ -1226,6 +1242,7 @@ internal fun DuyBoxUltraHome(
             when (activeTab) {
                 GoogleTvTab.FOR_YOU -> {
                     TvBoxLauncherContent(
+                        uiFormTier = uiFormTier,
                         activeTargetIp = activeTargetIp,
                         activeTargetName = activeTargetName,
                         externalTv = externalTv,
@@ -1297,6 +1314,7 @@ internal fun DuyBoxUltraHome(
                 }
                 GoogleTvTab.LIVE_TV -> {
                     GoogleTvLiveChannelsTab(
+                        uiFormTier = uiFormTier,
                         targetTvName = if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) "Tivi USB-HDMI" else activeTargetName,
                         channels = tvChannelsCatalog,
                         onPickChannel = { ch ->
@@ -1371,6 +1389,7 @@ internal fun DuyBoxUltraHome(
                 }
                 GoogleTvTab.APPS -> {
                     GoogleTvAppsGridTab(
+                        uiFormTier = uiFormTier,
                         apps = installedApps,
                         targetLabel = when {
                             externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ->
@@ -1383,6 +1402,7 @@ internal fun DuyBoxUltraHome(
                 }
                 GoogleTvTab.REMOTE -> {
                     SmartTvRemoteContent(
+                        uiFormTier = uiFormTier,
                         wakeName = wakeName,
                         isMuted = isMuted,
                         isAtvPaired = AtvRemoteV2Client.isPaired(context, activeTargetIp),
@@ -1760,6 +1780,7 @@ private fun LinkedTvSelectorStrip(
     sessionLocked: Boolean,
     autoScanningLan: Boolean,
     powerOffOnDisconnect: Boolean,
+    showUsbTetherPill: Boolean,
     usbTetherOn: Boolean,
     usbTetherBusy: Boolean,
     onSelectTarget: (String, String) -> Unit,
@@ -1844,36 +1865,38 @@ private fun LinkedTvSelectorStrip(
                 )
             }
         }
-        // Nút 1 chạm Bật / Tắt Chia Sẻ Dữ Liệu USB ngay mặt tiền (thấy ngay không cần cuộn ngang!)
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(
-                    when {
-                        usbTetherBusy -> Color(0xFF92400E)
-                        usbTetherOn -> Color(0xFF0369A1)
-                        else -> Color(0xFF1E293B)
-                    }
+        // Nút 1 chạm Bật / Tắt Chia Sẻ Dữ Liệu USB ngay mặt tiền (ẩn tự động trên Máy Tính Bảng Wi-Fi không có modem SIM di động!)
+        if (showUsbTetherPill) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        when {
+                            usbTetherBusy -> Color(0xFF92400E)
+                            usbTetherOn -> Color(0xFF0369A1)
+                            else -> Color(0xFF1E293B)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        if (usbTetherOn) Color(0xFF38BDF8) else Color(0x5564748B),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable(onClick = onToggleUsbTether)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = when {
+                        usbTetherBusy -> "⏳ USB..."
+                        usbTetherOn -> "🌐 USB: BẬT"
+                        else -> "🔌 USB: TẮT"
+                    },
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
-                .border(
-                    1.dp,
-                    if (usbTetherOn) Color(0xFF38BDF8) else Color(0x5564748B),
-                    RoundedCornerShape(999.dp)
-                )
-                .clickable(onClick = onToggleUsbTether)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = when {
-                    usbTetherBusy -> "⏳ USB..."
-                    usbTetherOn -> "🌐 USB: BẬT"
-                    else -> "🔌 USB: TẮT"
-                },
-                color = Color.White,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
+            }
         }
         val firstIp = prioritizedTvs.firstOrNull { (sessionLocked && it.ip == activeTargetIp) || it.reachable }?.ip
         prioritizedTvs.filter { it.ip != firstIp }.forEach { tv ->
@@ -1915,6 +1938,7 @@ private fun LinkedTvSelectorStrip(
 
 @Composable
 private fun TvBoxLauncherContent(
+    uiFormTier: UiFormTier,
     activeTargetIp: String,
     activeTargetName: String,
     externalTv: UniversalDisplayEngine.ExternalDisplayInfo?,
@@ -2032,7 +2056,7 @@ private fun TvBoxLauncherContent(
                 Text(
                     text = heroTitle,
                     color = Color.White,
-                    fontSize = 18.sp,
+                    fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 21.sp else 18.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2109,13 +2133,14 @@ private fun TvBoxLauncherContent(
             LaunchedEffect(installedApps.size) {
                 if (installedApps.isNotEmpty()) appsRowState.scrollToItem(0)
             }
+            val maxQuickApps = if (uiFormTier == UiFormTier.LARGE_TABLET) 14 else 10
             LazyRow(
                 state = appsRowState,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
-                items(installedApps.take(10), key = { it.packageName }) { app ->
-                    AppDockTile(app = app, onClick = { onLaunchApp(app) })
+                items(installedApps.take(maxQuickApps), key = { it.packageName }) { app ->
+                    AppDockTile(app = app, uiFormTier = uiFormTier, onClick = { onLaunchApp(app) })
                 }
                 if (installedApps.isNotEmpty()) {
                     item(key = "all_apps_more") {
@@ -2163,7 +2188,7 @@ private fun TvBoxLauncherContent(
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
                 items(nationalChannels, key = { it.id }) { card ->
-                    ChannelPosterTile(card = card, onClick = { onSelectChannel(card) })
+                    ChannelPosterTile(card = card, uiFormTier = uiFormTier, onClick = { onSelectChannel(card) })
                 }
             }
         }
@@ -2177,14 +2202,14 @@ private fun TvBoxLauncherContent(
             ) {
                 item(key = "cinema_4k") {
                     val movieCard = QuickChannelCard("movies", "🎬 RẠP PHIM 4K", "Kho Phim 4K", "Phim chiếu rạp mới", Color(0xFFB45309), Color(0xFF451A03), command = "mở phim")
-                    ChannelPosterTile(card = movieCard, onClick = { onSelectChannel(movieCard) })
+                    ChannelPosterTile(card = movieCard, uiFormTier = uiFormTier, onClick = { onSelectChannel(movieCard) })
                 }
                 item(key = "football_live") {
                     val sportCard = QuickChannelCard("sport", "⚽ TRỰC TIẾP", "Bóng Đá", "Các trận cầu nóng", Color(0xFF15803D), Color(0xFF052E16), command = "mở bóng đá")
-                    ChannelPosterTile(card = sportCard, onClick = { onSelectChannel(sportCard) })
+                    ChannelPosterTile(card = sportCard, uiFormTier = uiFormTier, onClick = { onSelectChannel(sportCard) })
                 }
                 items(sctvRegionalChannels, key = { it.id }) { card ->
-                    ChannelPosterTile(card = card, onClick = { onSelectChannel(card) })
+                    ChannelPosterTile(card = card, uiFormTier = uiFormTier, onClick = { onSelectChannel(card) })
                 }
             }
         }
@@ -2195,6 +2220,7 @@ private fun TvBoxLauncherContent(
 
 @Composable
 private fun GoogleTvLiveChannelsTab(
+    uiFormTier: UiFormTier,
     targetTvName: String,
     channels: List<YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem>,
     onPickChannel: (YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem) -> Unit,
@@ -2248,7 +2274,7 @@ private fun GoogleTvLiveChannelsTab(
         )
 
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 138.dp),
+            columns = GridCells.Adaptive(minSize = uiFormTier.channelGridMinDp.dp),
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2399,6 +2425,7 @@ private fun GoogleTvMoviesAndCastTab(
 
 @Composable
 private fun GoogleTvAppsGridTab(
+    uiFormTier: UiFormTier,
     apps: List<InstalledTvAppsCatalog.TvAppEntry>,
     targetLabel: String,
     onLaunchApp: (InstalledTvAppsCatalog.TvAppEntry) -> Unit
@@ -2419,25 +2446,32 @@ private fun GoogleTvAppsGridTab(
             modifier = Modifier.fillMaxWidth()
         )
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 92.dp),
+            columns = GridCells.Adaptive(minSize = uiFormTier.appGridMinDp.dp),
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(shown, key = { it.packageName }) { app ->
-                AppDockTile(app = app, onClick = { onLaunchApp(app) })
+                AppDockTile(app = app, uiFormTier = uiFormTier, onClick = { onLaunchApp(app) })
             }
         }
     }
 }
 
 @Composable
-private fun AppDockTile(app: InstalledTvAppsCatalog.TvAppEntry, onClick: () -> Unit) {
+private fun AppDockTile(
+    app: InstalledTvAppsCatalog.TvAppEntry,
+    uiFormTier: UiFormTier = UiFormTier.COMPACT_LANDSCAPE,
+    onClick: () -> Unit
+) {
     val inter = remember { MutableInteractionSource() }
     val foc by inter.collectIsFocusedAsState()
+    val tileW = if (uiFormTier == UiFormTier.LARGE_TABLET) 104.dp else 86.dp
+    val tileH = if (uiFormTier == UiFormTier.LARGE_TABLET) 108.dp else 92.dp
+    val iconSz = if (uiFormTier == UiFormTier.LARGE_TABLET) 52.dp else 44.dp
     Column(
         modifier = Modifier
-            .size(width = 86.dp, height = 92.dp)
+            .size(width = tileW, height = tileH)
             .scale(if (foc) 1.08f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .background(if (foc) Color(0xFF1E3A5F) else Color(0xFF151E30))
@@ -2453,13 +2487,13 @@ private fun AppDockTile(app: InstalledTvAppsCatalog.TvAppEntry, onClick: () -> U
                 contentDescription = app.label,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(iconSz)
                     .clip(RoundedCornerShape(11.dp))
             )
         } else {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(iconSz)
                     .clip(RoundedCornerShape(11.dp))
                     .background(Color(0xFF334155)),
                 contentAlignment = Alignment.Center
@@ -2471,7 +2505,7 @@ private fun AppDockTile(app: InstalledTvAppsCatalog.TvAppEntry, onClick: () -> U
         Text(
             text = app.label,
             color = Color.White,
-            fontSize = 11.sp,
+            fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 12.sp else 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2481,12 +2515,16 @@ private fun AppDockTile(app: InstalledTvAppsCatalog.TvAppEntry, onClick: () -> U
 }
 
 @Composable
-private fun ChannelPosterTile(card: QuickChannelCard, onClick: () -> Unit) {
+private fun ChannelPosterTile(
+    card: QuickChannelCard,
+    uiFormTier: UiFormTier = UiFormTier.COMPACT_LANDSCAPE,
+    onClick: () -> Unit
+) {
     val inter = remember { MutableInteractionSource() }
     val foc by inter.collectIsFocusedAsState()
     Column(
         modifier = Modifier
-            .size(width = 148.dp, height = 88.dp)
+            .size(width = uiFormTier.posterWidthDp.dp, height = uiFormTier.posterHeightDp.dp)
             .scale(if (foc) 1.06f else 1f)
             .clip(RoundedCornerShape(14.dp))
             .background(Brush.linearGradient(listOf(card.gradientStart, card.gradientEnd)))
@@ -2497,7 +2535,13 @@ private fun ChannelPosterTile(card: QuickChannelCard, onClick: () -> Unit) {
     ) {
         Text(card.badge, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.Bold)
         Column {
-            Text(card.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1)
+            Text(
+                card.title,
+                color = Color.White,
+                fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 16.sp else 15.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 1
+            )
             Text(card.subtitle, color = Color(0xCCFFFFFF), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -2507,6 +2551,7 @@ private fun ChannelPosterTile(card: QuickChannelCard, onClick: () -> Unit) {
 
 @Composable
 private fun SmartTvRemoteContent(
+    uiFormTier: UiFormTier,
     wakeName: String,
     isMuted: Boolean,
     isAtvPaired: Boolean,
@@ -2532,6 +2577,7 @@ private fun SmartTvRemoteContent(
         ) {
             // Cột trái: Âm lượng (VOL + / MUTE / VOL -)
             RemoteRockerColumn(
+                rockerHeightDp = uiFormTier.rockerHeightDp,
                 topLabel = "🔊 +",
                 midLabel = if (isMuted) "🔈" else "🔇",
                 botLabel = "🔉 -",
@@ -2541,10 +2587,10 @@ private fun SmartTvRemoteContent(
                 onBot = { onCommand("giảm âm lượng") }
             )
 
-            // Trung tâm: Vòng D-Pad Tròn Di Chuyển Con Trỏ Lên/Xuống/Trái/Phải/OK Chuẩn Android TV!
+            // Trung tâm: Vòng D-Pad Tròn Di Chuyển Con Trỏ Lên/Xuống/Trái/Phải/OK Chuẩn Android TV (co giãn mượt từ Cover 3.4" -> Phone -> Tablet 11")!
             Box(
                 modifier = Modifier
-                    .size(210.dp)
+                    .size(uiFormTier.dpadDiameterDp.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.radialGradient(listOf(Color(0xFF243047), Color(0xFF131B2E)))
@@ -2552,21 +2598,22 @@ private fun SmartTvRemoteContent(
                     .border(2.dp, Color(0x5538BDF8), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                DPadDirButton("▲", Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
+                DPadDirButton("▲", Modifier.align(Alignment.TopCenter).padding(top = 6.dp)) {
                     onDpad("UP")
                 }
-                DPadDirButton("▼", Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)) {
+                DPadDirButton("▼", Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)) {
                     onDpad("DOWN")
                 }
-                DPadDirButton("◄", Modifier.align(Alignment.CenterStart).padding(start = 8.dp)) {
+                DPadDirButton("◄", Modifier.align(Alignment.CenterStart).padding(start = 6.dp)) {
                     onDpad("LEFT")
                 }
-                DPadDirButton("►", Modifier.align(Alignment.CenterEnd).padding(end = 8.dp)) {
+                DPadDirButton("►", Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
                     onDpad("RIGHT")
                 }
+                val centerSz = if (uiFormTier == UiFormTier.LARGE_TABLET) 94.dp else if (uiFormTier == UiFormTier.COVER_SQUARE) 68.dp else 78.dp
                 Box(
                     modifier = Modifier
-                        .size(82.dp)
+                        .size(centerSz)
                         .clip(CircleShape)
                         .background(Brush.verticalGradient(listOf(Color(0xFF0284C7), Color(0xFF1D4ED8))))
                         .border(2.dp, Color(0xAA93C5FD), CircleShape)
@@ -2582,6 +2629,7 @@ private fun SmartTvRemoteContent(
 
             // Cột phải: Chuyển Kênh (CH + / DuyTV / CH -)
             RemoteRockerColumn(
+                rockerHeightDp = uiFormTier.rockerHeightDp,
                 topLabel = "CH ▲",
                 midLabel = "📺 TV",
                 botLabel = "CH ▼",
@@ -2642,6 +2690,7 @@ private fun SmartTvRemoteContent(
 
 @Composable
 private fun RemoteRockerColumn(
+    rockerHeightDp: Int = 198,
     topLabel: String,
     midLabel: String,
     botLabel: String,
@@ -2653,8 +2702,8 @@ private fun RemoteRockerColumn(
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(
             modifier = Modifier
-                .width(74.dp)
-                .height(198.dp)
+                .width(if (rockerHeightDp <= 184) 68.dp else 76.dp)
+                .height(rockerHeightDp.dp)
                 .clip(RoundedCornerShape(37.dp))
                 .background(Color(0xFF151E30))
                 .border(1.5.dp, Color(0x4464748B), RoundedCornerShape(37.dp)),
@@ -3860,36 +3909,66 @@ private fun SmallBtn(text: String, onClick: () -> Unit) {
     }
 }
 
+internal enum class UiFormTier(
+    val channelGridMinDp: Int,
+    val appGridMinDp: Int,
+    val posterWidthDp: Int,
+    val posterHeightDp: Int,
+    val dpadDiameterDp: Int,
+    val rockerHeightDp: Int
+) {
+    COVER_SQUARE(130, 82, 140, 82, 168, 164),
+    PHONE_PORTRAIT(146, 88, 152, 90, 184, 184),
+    COMPACT_LANDSCAPE(164, 96, 162, 94, 210, 198),
+    LARGE_TABLET(196, 112, 188, 106, 246, 224)
+}
+
 internal fun isCompactCoverScreen(widthDp: Int, heightDp: Int): Boolean {
     if (widthDp <= 0 || heightDp <= 0) return false
     val ratio = widthDp.toFloat() / heightDp.toFloat()
-    return widthDp <= 430 && heightDp <= 450 && ratio in 0.75f..1.35f
+    return widthDp <= 430 && heightDp <= 480 && ratio in 0.72f..1.38f
 }
 
+internal fun classifyUiFormTier(widthDp: Int, heightDp: Int): UiFormTier {
+    if (isCompactCoverScreen(widthDp, heightDp)) return UiFormTier.COVER_SQUARE
+    return when {
+        widthDp < 600 -> UiFormTier.PHONE_PORTRAIT
+        widthDp < 840 -> UiFormTier.COMPACT_LANDSCAPE
+        else -> UiFormTier.LARGE_TABLET
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SmartLivingRoomQuickBar(
-    isCoverCompact: Boolean,
+    uiFormTier: UiFormTier,
     wifiHealthBadge: String,
     tvVolumePct: Int,
     tvIsMuted: Boolean,
     previousChannelTitle: String,
     privateListeningActive: Boolean,
     sleepRemainingSec: Long,
+    showBatteryKeepAlivePill: Boolean,
     onRecallPreviousChannel: () -> Unit,
     onTogglePrivateListening: () -> Unit,
     onNudgeAudioSyncMs: (Int) -> Unit,
     onCycleSleepTimer: () -> Unit,
-    onTriggerScene: (com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene) -> Unit
+    onTriggerScene: (com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene) -> Unit,
+    onRequestBatteryKeepAlive: () -> Unit
 ) {
-    val vPad = if (isCoverCompact) 7.dp else 5.dp
-    val fSize = if (isCoverCompact) 11.sp else 10.5.sp
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    val isCoverOrPortrait = uiFormTier == UiFormTier.COVER_SQUARE || uiFormTier == UiFormTier.PHONE_PORTRAIT
+    val vPad = when (uiFormTier) {
+        UiFormTier.LARGE_TABLET -> 6.dp
+        UiFormTier.COVER_SQUARE -> 6.dp
+        else -> 5.dp
+    }
+    val fSize = when (uiFormTier) {
+        UiFormTier.LARGE_TABLET -> 11.5.sp
+        UiFormTier.COVER_SQUARE -> 10.5.sp
+        else -> 10.5.sp
+    }
+
+    val renderChips: @Composable () -> Unit = {
         if (wifiHealthBadge.isNotBlank() || tvVolumePct in 0..100) {
             val volPart = when {
                 tvIsMuted -> " · 🔇"
@@ -3974,6 +4053,37 @@ private fun SmartLivingRoomQuickBar(
                 fontSize = fSize,
                 onClick = { onTriggerScene(scene) }
             )
+        }
+
+        if (showBatteryKeepAlivePill) {
+            QuickPillAction(
+                text = "🔋 Giữ mic 24/24",
+                active = true,
+                activeColor = Color(0xFF047857),
+                verticalPad = vPad,
+                fontSize = fSize,
+                onClick = onRequestBatteryKeepAlive
+            )
+        }
+    }
+
+    if (isCoverOrPortrait) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            renderChips()
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            renderChips()
         }
     }
 }

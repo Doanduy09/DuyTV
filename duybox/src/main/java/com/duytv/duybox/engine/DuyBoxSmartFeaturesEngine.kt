@@ -47,6 +47,7 @@ object DuyBoxSmartFeaturesEngine {
     private const val KEY_PREV_CH_TITLE = "last_ch_prev_title"
     private const val KEY_PREV_CH_PAYLOAD = "last_ch_prev_payload"
     private const val KEY_PREV_CH_IS_URL = "last_ch_prev_is_url"
+    private const val KEY_PER_TV_RECALL_JSON = "per_tv_channel_recall_json"
     private const val KEY_RESUME_JSON = "resume_positions_json"
     const val ACTION_SLEEP_TIMER_FIRE = "com.duytv.duybox.ACTION_SLEEP_TIMER_FIRE"
 
@@ -238,6 +239,7 @@ object DuyBoxSmartFeaturesEngine {
     @Volatile private var privatePlayer: MediaPlayer? = null
     @Volatile private var noisyReceiverRegistered = false
     @Volatile private var usingLoudspeakerWithoutHeadset = false
+    @Volatile private var nightSyncJob: Job? = null
 
     private val noisyAudioReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -349,6 +351,8 @@ object DuyBoxSmartFeaturesEngine {
     }
 
     suspend fun stopPrivateListening(context: Context, unmuteTv: Boolean = true) = withContext(Dispatchers.IO) {
+        nightSyncJob?.cancel()
+        nightSyncJob = null
         val appCtx = context.applicationContext
         val wasActive = _privateListeningActiveFlow.value
         stopPrivatePlayerOnly(appCtx)
@@ -362,6 +366,38 @@ object DuyBoxSmartFeaturesEngine {
             }
         }
         VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(appCtx)
+    }
+
+    /**
+     * Tự động đồng bộ Tai nghe đêm khi người dùng đổi sang kênh HLS mới (khớp môi sau 850ms),
+     * hoặc tự động tắt Nghe riêng + mở lại tiếng Tivi (unmute) khi chuyển sang YouTube / thoát phiên!
+     */
+    fun onActiveMediaSwitched(
+        context: Context,
+        newStreamUrl: String?,
+        newTitle: String,
+        isYouTubeOrNonHls: Boolean
+    ) {
+        if (!_privateListeningActiveFlow.value) return
+        nightSyncJob?.cancel()
+        val appCtx = context.applicationContext
+        val unwrapped = newStreamUrl?.let { extractOriginalStreamFromProxyUrl(it) ?: it }?.trim().orEmpty()
+        if (isYouTubeOrNonHls || unwrapped.isBlank() || WirelessTvCastEngine.isYouTubeUrl(unwrapped)) {
+            nightSyncJob = scope.launch {
+                stopPrivateListening(appCtx, unmuteTv = true)
+            }
+        } else {
+            nightSyncJob = scope.launch {
+                delay(850L)
+                if (_privateListeningActiveFlow.value) {
+                    startPrivateListening(
+                        context = appCtx,
+                        explicitStreamUrl = unwrapped,
+                        explicitTitle = newTitle
+                    )
+                }
+            }
+        }
     }
 
     fun nudgePrivateListeningSyncMs(deltaMs: Int): String {
@@ -416,46 +452,109 @@ object DuyBoxSmartFeaturesEngine {
         }
     }
 
-    // --- 4. Last-Channel Recall / Ping-Pong ("↺ Kênh Vừa Nãy") ---
+    // --- 4. Last-Channel Recall / Ping-Pong ("↺ Kênh Vừa Nãy" — Tách riêng theo từng IP Tivi & Reactive 0ms) ---
+    private val _previousChannelByIpFlow = MutableStateFlow<Map<String, String>>(emptyMap())
+    val previousChannelByIpFlow: StateFlow<Map<String, String>> = _previousChannelByIpFlow.asStateFlow()
+
+    fun syncPreviousChannelsOnResume(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = try { JSONObject(prefs.getString(KEY_PER_TV_RECALL_JSON, "{}").orEmpty()) } catch (_: Exception) { JSONObject() }
+        val map = LinkedHashMap<String, String>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val ip = keys.next()
+            val prevTitle = root.optJSONObject(ip)?.optString("prevTitle", "").orEmpty()
+            if (prevTitle.isNotBlank()) {
+                map[ip] = prevTitle
+            }
+        }
+        if (map.isEmpty()) {
+            val legacyPrev = prefs.getString(KEY_PREV_CH_TITLE, "").orEmpty()
+            if (legacyPrev.isNotBlank()) {
+                map[WirelessTvCastEngine.getActiveTargetIp(context)] = legacyPrev
+            }
+        }
+        _previousChannelByIpFlow.value = map
+    }
+
     fun recordConfirmedChannel(
         context: Context,
         title: String,
         payloadCommandOrUrl: String,
-        isDirectUrl: Boolean
+        isDirectUrl: Boolean,
+        targetIp: String = WirelessTvCastEngine.getActiveTargetIp(context)
     ) {
         val cleanPayload = payloadCommandOrUrl.trim()
         val cleanTitle = title.trim().ifBlank { cleanPayload }
+        val cleanIp = targetIp.trim().ifBlank { WirelessTvCastEngine.LOCAL_HOST_IP }
         if (cleanPayload.isEmpty()) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val curPayload = prefs.getString(KEY_CUR_CH_PAYLOAD, "").orEmpty()
-        val curTitle = prefs.getString(KEY_CUR_CH_TITLE, "").orEmpty()
-        val curIsUrl = prefs.getBoolean(KEY_CUR_CH_IS_URL, false)
+        val root = try { JSONObject(prefs.getString(KEY_PER_TV_RECALL_JSON, "{}").orEmpty()) } catch (_: Exception) { JSONObject() }
+        val entry = root.optJSONObject(cleanIp) ?: JSONObject()
+
+        val curPayload = entry.optString("curPayload", "").ifBlank {
+            prefs.getString(KEY_CUR_CH_PAYLOAD, "").orEmpty().takeIf { root.length() == 0 }.orEmpty()
+        }
+        val curTitle = entry.optString("curTitle", "").ifBlank {
+            prefs.getString(KEY_CUR_CH_TITLE, "").orEmpty().takeIf { root.length() == 0 }.orEmpty()
+        }
+        val curIsUrl = if (entry.has("curIsUrl")) entry.optBoolean("curIsUrl", false) else prefs.getBoolean(KEY_CUR_CH_IS_URL, false)
 
         // Chỉ đôn kênh hiện tại xuống "Kênh trước" khi thực sự đổi sang kênh khác (chống Auto-Failover ghi đè!)
+        val editor = prefs.edit()
         if (curPayload.isNotEmpty() && !curTitle.equals(cleanTitle, ignoreCase = true) && curPayload != cleanPayload) {
-            prefs.edit()
-                .putString(KEY_PREV_CH_TITLE, curTitle)
+            entry.put("prevTitle", curTitle)
+            entry.put("prevPayload", curPayload)
+            entry.put("prevIsUrl", curIsUrl)
+            editor.putString(KEY_PREV_CH_TITLE, curTitle)
                 .putString(KEY_PREV_CH_PAYLOAD, curPayload)
                 .putBoolean(KEY_PREV_CH_IS_URL, curIsUrl)
-                .putString(KEY_CUR_CH_TITLE, cleanTitle)
-                .putString(KEY_CUR_CH_PAYLOAD, cleanPayload)
-                .putBoolean(KEY_CUR_CH_IS_URL, isDirectUrl)
-                .apply()
-        } else {
-            prefs.edit()
-                .putString(KEY_CUR_CH_TITLE, cleanTitle)
-                .putString(KEY_CUR_CH_PAYLOAD, cleanPayload)
-                .putBoolean(KEY_CUR_CH_IS_URL, isDirectUrl)
-                .apply()
+        }
+        entry.put("curTitle", cleanTitle)
+        entry.put("curPayload", cleanPayload)
+        entry.put("curIsUrl", isDirectUrl)
+        root.put(cleanIp, entry)
+
+        editor.putString(KEY_CUR_CH_TITLE, cleanTitle)
+            .putString(KEY_CUR_CH_PAYLOAD, cleanPayload)
+            .putBoolean(KEY_CUR_CH_IS_URL, isDirectUrl)
+            .putString(KEY_PER_TV_RECALL_JSON, root.toString())
+            .apply()
+
+        val prevNow = entry.optString("prevTitle", "")
+        if (prevNow.isNotBlank()) {
+            _previousChannelByIpFlow.value = _previousChannelByIpFlow.value.toMutableMap().apply {
+                put(cleanIp, prevNow)
+            }
         }
     }
 
-    fun getPreviousChannelTitle(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_PREV_CH_TITLE, "").orEmpty()
-
-    private fun getCurrentRecalledStreamUrl(context: Context): String? {
+    fun getPreviousChannelTitle(
+        context: Context,
+        targetIp: String = WirelessTvCastEngine.getActiveTargetIp(context)
+    ): String {
+        val cleanIp = targetIp.trim().ifBlank { WirelessTvCastEngine.LOCAL_HOST_IP }
+        _previousChannelByIpFlow.value[cleanIp]?.takeIf { it.isNotBlank() }?.let { return it }
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = try { JSONObject(prefs.getString(KEY_PER_TV_RECALL_JSON, "{}").orEmpty()) } catch (_: Exception) { JSONObject() }
+        return root.optJSONObject(cleanIp)?.optString("prevTitle", "")
+            ?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_PREV_CH_TITLE, "").orEmpty()
+    }
+
+    private fun getCurrentRecalledStreamUrl(
+        context: Context,
+        targetIp: String = WirelessTvCastEngine.getActiveTargetIp(context)
+    ): String? {
+        val cleanIp = targetIp.trim().ifBlank { WirelessTvCastEngine.LOCAL_HOST_IP }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = try { JSONObject(prefs.getString(KEY_PER_TV_RECALL_JSON, "{}").orEmpty()) } catch (_: Exception) { JSONObject() }
+        val entry = root.optJSONObject(cleanIp)
+        if (entry != null) {
+            val payload = entry.optString("curPayload", "")
+            val isUrl = entry.optBoolean("curIsUrl", false)
+            if (isUrl && payload.startsWith("http", true)) return payload
+        }
         val payload = prefs.getString(KEY_CUR_CH_PAYLOAD, "").orEmpty()
         val isUrl = prefs.getBoolean(KEY_CUR_CH_IS_URL, false)
         return if (isUrl && payload.startsWith("http", true)) payload else null
@@ -463,12 +562,18 @@ object DuyBoxSmartFeaturesEngine {
 
     suspend fun recallPreviousChannel(context: Context): Pair<Boolean, String> {
         val appCtx = context.applicationContext
+        val targetIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
         val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val prevTitle = prefs.getString(KEY_PREV_CH_TITLE, "").orEmpty()
-        val prevPayload = prefs.getString(KEY_PREV_CH_PAYLOAD, "").orEmpty()
-        val prevIsUrl = prefs.getBoolean(KEY_PREV_CH_IS_URL, false)
+        val root = try { JSONObject(prefs.getString(KEY_PER_TV_RECALL_JSON, "{}").orEmpty()) } catch (_: Exception) { JSONObject() }
+        val entry = root.optJSONObject(targetIp)
+        val prevTitle = entry?.optString("prevTitle", "")?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_PREV_CH_TITLE, "").orEmpty()
+        val prevPayload = entry?.optString("prevPayload", "")?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_PREV_CH_PAYLOAD, "").orEmpty()
+        val prevIsUrl = entry?.optBoolean("prevIsUrl", false)
+            ?: prefs.getBoolean(KEY_PREV_CH_IS_URL, false)
         if (prevPayload.isBlank()) {
-            return false to "⚠️ Chưa có kênh vừa xem trước đó để quay lại"
+            return false to "⚠️ Chưa có kênh vừa xem trước đó trên ${WirelessTvCastEngine.getActiveTargetName(appCtx)} để quay lại"
         }
         return if (prevIsUrl) {
             val (ok, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
