@@ -193,6 +193,9 @@ object VoiceAntiNoiseBridge {
     var onRequestOpenYouTubeTvHub: (() -> Unit)? = null
 
     @Volatile
+    var onRequestOpenMovieCategory: ((DuyBoxMovieCatalogEngine.MovieCategory) -> Unit)? = null
+
+    @Volatile
     var onReleaseMicForExternalAi: (() -> Unit)? = null
 
     @Volatile
@@ -737,14 +740,47 @@ object VoiceAntiNoiseBridge {
             WirelessTvCastEngine.lockSession()
         }
 
-        // Nhánh thực thi siêu tốc các tính năng thông minh thế hệ mới (Hẹn giờ tắt · Nghe tai nghe đêm · Cảnh 1 chạm · Kênh trước · Tua)
+        // Nhánh thực thi siêu tốc các tính năng thông minh thế hệ mới (Hẹn giờ bật/tắt · Kho phim · Nghe tai nghe đêm · Cảnh 1 chạm · Kênh trước · Tua)
         val strippedForSmart = DuyAiBrainEngine.stripWakeWord(rawText, wakeName).trim()
         if (strippedForSmart.isNotEmpty() && !isAssistantGreetingOnlySafe(rawText, wakeName)) {
+            DuyBoxSmartFeaturesEngine.parseWakeTimerFromVoice(strippedForSmart)?.let { spec ->
+                return when {
+                    spec.cancel -> {
+                        DuyBoxSmartFeaturesEngine.cancelWakeTimer(context)
+                        CommandExecutionOutcome(
+                            uiBanner = "⏹️ Đã hủy hẹn giờ bật Tivi",
+                            spokenReply = "Dạ, em đã hủy hẹn giờ bật Tivi cho anh ạ."
+                        )
+                    }
+                    spec.clockHour24 != null -> {
+                        val banner = DuyBoxSmartFeaturesEngine.armWakeTimerAtClock(context, spec.clockHour24, spec.clockMinute)
+                        CommandExecutionOutcome(
+                            uiBanner = banner,
+                            spokenReply = "Dạ, em đã hẹn %02d giờ %02d phút tự động bật $targetName cho anh ạ.".format(Locale.US, spec.clockHour24, spec.clockMinute)
+                        )
+                    }
+                    spec.delayMinutes != null -> {
+                        val banner = DuyBoxSmartFeaturesEngine.armWakeTimerMinutes(context, spec.delayMinutes)
+                        CommandExecutionOutcome(
+                            uiBanner = banner,
+                            spokenReply = "Dạ, em đã hẹn ${spec.delayMinutes} phút nữa tự động bật $targetName cho anh ạ."
+                        )
+                    }
+                    else -> CommandExecutionOutcome("⏰ Hãy chọn giờ bật Tivi", "")
+                }
+            }
             DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice(strippedForSmart)?.let { mins ->
                 val banner = DuyBoxSmartFeaturesEngine.armSleepTimer(context, mins)
                 val spoken = if (mins <= 0) "Dạ, em đã hủy hẹn giờ tắt Tivi cho anh ạ."
                 else "Dạ, em đã hẹn $mins phút nữa tự động tắt $targetName cho anh ạ."
                 return CommandExecutionOutcome(uiBanner = banner, spokenReply = spoken)
+            }
+            DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand(strippedForSmart)?.let { cat ->
+                mainHandler.post { onRequestOpenMovieCategory?.invoke(cat) }
+                return CommandExecutionOutcome(
+                    uiBanner = "🎬 Đã mở Kho Phim: ${cat.label} — chạm poster bất kỳ để phát ngay lên $targetName!",
+                    spokenReply = "Dạ, em đã mở mục ${VoiceAntiNoiseBridge.sanitizeTextForTts(cat.label)} cho anh chọn phim ạ."
+                )
             }
             val foldedSmart = DuyAiBrainEngine.foldVietnamese(strippedForSmart)
             if (foldedSmart.contains("nghe rieng") || foldedSmart.contains("tai nghe dem") || foldedSmart.contains("che do nghe dem")) {
@@ -801,22 +837,12 @@ object VoiceAntiNoiseBridge {
             }
             is DuyAiBrainEngine.AiDispatchResult.OpenTvApp -> {
                 if (res.target.equals("youtube", ignoreCase = true) || res.target.equals("youtube_home", ignoreCase = true)) {
-                    val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(context) != null
-                    if (hasExtHdmi || targetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                        val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
-                        CommandExecutionOutcome(
-                            uiBanner = msg,
-                            spokenReply = "Dạ, em đã mở màn hình chính YouTube cho anh ạ."
-                        )
-                    } else {
-                        // Chế độ điều khiển Tivi qua Wi-Fi: mở thẳng Màn hình chính YouTube TV (🏠 Đề xuất) trên Tivi & bật bảng điều khiển YouTube đồng bộ trong DuyBox!
-                        val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "Trang Chủ YouTube TV")
-                        mainHandler.post { onRequestOpenYouTubeTvHub?.invoke() }
-                        CommandExecutionOutcome(
-                            uiBanner = "$msg · Chọn video hoặc bấm D-Pad điều khiển YouTube TV",
-                            spokenReply = "Dạ, đã mở thẳng màn hình chính YouTube trên $targetName cho anh ạ."
-                        )
-                    }
+                    // Mở thẳng App YouTube Mặc Định trên Điện thoại/Tablet & đồng bộ đánh thức YouTube TV gốc trên Tivi (0 bật popup danh sách link nhỏ!)
+                    val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+                    CommandExecutionOutcome(
+                        uiBanner = msg,
+                        spokenReply = "Dạ, em đã mở ứng dụng YouTube mặc định cho anh ạ."
+                    )
                 } else {
                     val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, res.target, res.label)
                     CommandExecutionOutcome(

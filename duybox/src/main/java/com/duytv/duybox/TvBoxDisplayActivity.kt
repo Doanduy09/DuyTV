@@ -11,8 +11,11 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.duytv.duybox.engine.BluetoothRemoteEngine
+import com.duytv.duybox.engine.DuyBoxTvPresentationEngine
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
+import com.duytv.duybox.engine.WirelessTvCastEngine
 
 /**
  * Activity Chuyên Biệt Cho Màn Hình TV Ngoài (16:9 Fullscreen):
@@ -27,6 +30,7 @@ class TvBoxDisplayActivity : ComponentActivity() {
     private var onDigitKey: ((Int) -> Unit)? = null
     private var onVoiceKey: (() -> Unit)? = null
     private var onMediaActionKey: ((String) -> Unit)? = null
+    private var onRemoteIntentKey: ((BluetoothRemoteEngine.RemoteKeyIntent) -> Unit)? = null
 
     override fun attachBaseContext(newBase: Context) {
         val ext = UniversalDisplayEngine.inspectExternalDisplays(newBase).firstOrNull()
@@ -48,6 +52,7 @@ class TvBoxDisplayActivity : ComponentActivity() {
                 registerDigitHandler = { handler -> onDigitKey = handler },
                 registerVoiceKeyHandler = { handler -> onVoiceKey = handler },
                 registerMediaActionHandler = { handler -> onMediaActionKey = handler },
+                registerRemoteIntentHandler = { handler -> onRemoteIntentKey = handler },
                 onLaunchCoverVfd = {
                     startActivity(Intent(this, CoverVfdActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 }
@@ -57,27 +62,25 @@ class TvBoxDisplayActivity : ComponentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
-                onVoiceKey?.invoke()
-                return true
-            }
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                    onMediaActionKey?.invoke("kênh tiếp theo"); return true
-                }
-                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                    onMediaActionKey?.invoke("kênh trước"); return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    onMediaActionKey?.invoke("tạm dừng"); return true
-                }
-            }
-            val digit = mapKeyCodeToDigit(event.keyCode)
-            if (digit in 0..9) {
-                onDigitKey?.invoke(digit)
-                return true
-            }
+        val isEditingText = currentFocus is android.widget.EditText
+        if (isEditingText &&
+            event.keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+            event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
+            event.keyCode != KeyEvent.KEYCODE_CHANNEL_UP &&
+            event.keyCode != KeyEvent.KEYCODE_CHANNEL_DOWN
+        ) {
+            return super.dispatchKeyEvent(event)
+        }
+        val interceptVol = (WirelessTvCastEngine.isWifiSessionActive(this) ||
+            DuyBoxTvPresentationEngine.isPresentationMountedFlow.value) &&
+            !VoiceAntiNoiseBridge.isTtsCurrentlyActive()
+        val translated = BluetoothRemoteEngine.translateKeyEvent(
+            event = event,
+            interceptVolumeKeys = interceptVol
+        )
+        if (translated != null) {
+            onRemoteIntentKey?.invoke(translated)
+            return true
         }
         return super.dispatchKeyEvent(event)
     }

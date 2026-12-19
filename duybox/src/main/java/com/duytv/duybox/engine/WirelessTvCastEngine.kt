@@ -65,6 +65,8 @@ object WirelessTvCastEngine {
     private val cachedProfilesByIp = ConcurrentHashMap<String, WirelessTvDevice>()
     private val lastBg8888ProbeMsByIp = ConcurrentHashMap<String, Long>()
     private val bg8888ProbeInFlight = ConcurrentHashMap<String, AtomicBoolean>()
+    @Volatile private var lastChannelStepMs: Long = 0L
+    @Volatile private var lastKnownZeroAppPaused: Boolean = false
 
     /**
      * Đường cao tốc 0ms cho Tivi / TV Box KHÔNG cài DuyTV (Zero-App Fast-Path):
@@ -1360,11 +1362,13 @@ object WirelessTvCastEngine {
                 }
             }
             val fallback = when (norm) {
-                "BACK" -> "quay lại"
-                "HOME" -> "về trang chủ"
+                "BACK" -> "dừng"
+                "HOME" -> "mở vtv1"
                 "UP" -> "kênh tiếp"
                 "DOWN" -> "kênh trước"
-                else -> "tạm dừng"
+                "LEFT" -> "tua lùi 15 giây"
+                "RIGHT" -> "tua tới 15 giây"
+                else -> "phát dừng"
             }
             sendCommandToActiveTv(context, fallback)
         }
@@ -1459,20 +1463,48 @@ object WirelessTvCastEngine {
                         return@withContext true to "🔇 Đã tắt tiếng (Zero-App Cast) trên $name!"
                     }
                 }
+                lowerCmd.contains("bật tiếng") || lowerCmd.contains("mở tiếng") -> {
+                    if (GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, mute = false)) {
+                        return@withContext true to "🔊 Đã mở lại tiếng (Zero-App Cast) trên $name!"
+                    }
+                }
+                lowerCmd == "phát dừng" || lowerCmd == "phát hoặc dừng" -> {
+                    val liveSnap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip)
+                    val isPausedNow = liveSnap?.playerState.equals("PAUSED", true) ||
+                        (liveSnap?.playerState.isNullOrBlank() && lastKnownZeroAppPaused)
+                    val nextAction = if (isPausedNow) "PLAY" else "PAUSE"
+                    if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, nextAction)) {
+                        lastKnownZeroAppPaused = (nextAction == "PAUSE")
+                        return@withContext true to if (nextAction == "PLAY") {
+                            "▶️ Đã phát tiếp trên $name!"
+                        } else {
+                            "⏸️ Đã tạm dừng trên $name!"
+                        }
+                    }
+                }
                 lowerCmd.contains("tạm dừng") || lowerCmd == "pause" || lowerCmd == "dừng lại" -> {
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "PAUSE")) {
+                        lastKnownZeroAppPaused = true
                         return@withContext true to "⏸️ Đã tạm dừng (Zero-App Cast) trên $name!"
                     }
                 }
                 lowerCmd.contains("tiếp tục") || lowerCmd == "play" || lowerCmd.contains("phát tiếp") -> {
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "PLAY")) {
+                        lastKnownZeroAppPaused = false
                         return@withContext true to "▶️ Đã phát tiếp (Zero-App Cast) trên $name!"
                     }
                 }
                 lowerCmd == "dừng" || lowerCmd == "stop" || lowerCmd == "thoát ra" -> {
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "STOP")) {
+                        lastKnownZeroAppPaused = false
                         return@withContext true to "⏹️ Đã dừng phát (Zero-App Cast) trên $name!"
                     }
+                }
+                lowerCmd == "kênh tiếp" || lowerCmd == "kênh sau" || lowerCmd == "ch+" -> {
+                    return@withContext stepZeroAppChannel(context, ip, name, delta = +1)
+                }
+                lowerCmd == "kênh trước" || lowerCmd == "kênh lùi" || lowerCmd == "ch-" -> {
+                    return@withContext stepZeroAppChannel(context, ip, name, delta = -1)
                 }
             }
 
@@ -1547,9 +1579,74 @@ object WirelessTvCastEngine {
                 return@withContext ok to "$msg$backupSuffix"
             }
 
+            // 4. Mở Phim Lẻ / Phim Bộ / Phim Chiếu Rạp / Hoạt Hình / Tìm Phim trực tiếp cho Tivi Không Cài App (Zero-App Movie Cast!)
+            DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand(command)?.let { cat ->
+                val list = DuyBoxMovieCatalogEngine.fetchMoviesByCategory(cat)
+                for (movie in list.take(5)) {
+                    val detail = DuyBoxMovieCatalogEngine.fetchMovieDetail(movie.slug, movie.source) ?: continue
+                    val (_, ep) = detail.firstPlayableEpisode() ?: continue
+                    val epLabel = if (detail.summary.isSeries) " (${ep.name})" else ""
+                    return@withContext castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = ep.m3u8Url,
+                        title = "🎬 ${detail.summary.title}$epLabel",
+                        usePhoneProxy = true,
+                        isLiveStreamHint = false
+                    )
+                }
+            }
+            DuyBoxMovieCatalogEngine.extractSpecificMovieQueryFromCommand(command)?.let { movieQuery ->
+                val hits = DuyBoxMovieCatalogEngine.searchMovies(movieQuery)
+                for (movie in hits.take(4)) {
+                    val detail = DuyBoxMovieCatalogEngine.fetchMovieDetail(movie.slug, movie.source) ?: continue
+                    val (_, ep) = detail.firstPlayableEpisode() ?: continue
+                    val epLabel = if (detail.summary.isSeries) " (${ep.name})" else ""
+                    return@withContext castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = ep.m3u8Url,
+                        title = "🎬 ${detail.summary.title}$epLabel",
+                        usePhoneProxy = true,
+                        isLiveStreamHint = false
+                    )
+                }
+                return@withContext false to "⚠️ Không tìm thấy phim \"$movieQuery\" có luồng phát sẵn."
+            }
+
             cachedProfilesByIp.remove(ip)
             false to "⚠️ Không kết nối được $name ($ip) — hãy kiểm tra Tivi đã bật nguồn/Wi-Fi chưa."
         }
+
+    private suspend fun stepZeroAppChannel(
+        context: Context,
+        ip: String,
+        tvName: String,
+        delta: Int
+    ): Pair<Boolean, String> {
+        val now = System.currentTimeMillis()
+        if (now - lastChannelStepMs < 350L) {
+            return true to "⏳ Đang chuyển kênh trên $tvName..."
+        }
+        lastChannelStepMs = now
+        val catalog = YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
+        if (catalog.isEmpty()) return false to "⚠️ Danh sách kênh đang trống"
+        val curTitle = DuyBoxSmartFeaturesEngine.getCurrentChannelTitle(context, ip)
+            .ifBlank { ZeroAppTvCasterEngine.currentZeroAppState().title }
+        val foldedCur = DuyAiBrainEngine.foldVietnamese(curTitle)
+        val curIdx = if (foldedCur.isEmpty()) -1 else {
+            catalog.indexOfFirst { ch ->
+                val ft = DuyAiBrainEngine.foldVietnamese(ch.title)
+                ft == foldedCur || foldedCur.contains(ft) || ft.contains(foldedCur)
+            }
+        }
+        val nextIdx = if (curIdx < 0) 0 else (curIdx + delta + catalog.size) % catalog.size
+        val nextCh = catalog[nextIdx]
+        return sendCommandToActiveTv(
+            context = context,
+            command = nextCh.command,
+            directFallbackStreamUrl = nextCh.streamUrl,
+            directFallbackTitle = nextCh.title
+        )
+    }
 
     /**
      * Phóng trực tiếp link phim/stream 4K (HLS .m3u8 / MP4) từ điện thoại sang TV qua Wi-Fi
@@ -1591,7 +1688,14 @@ object WirelessTvCastEngine {
         } else {
             cleanUrl
         }
-        if (!isYt) ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title)
+        if (!isYt) {
+            ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title)
+            if (!cleanUrl.contains("/tvbox-screen.jpg")) {
+                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2()
+            }
+        } else {
+            DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2()
+        }
 
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)

@@ -27,7 +27,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -61,21 +65,28 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.duytv.duybox.engine.AtvRemoteV2Client
+import com.duytv.duybox.engine.BluetoothRemoteEngine
 import com.duytv.duybox.engine.CecAndTvControlBridge
 import com.duytv.duybox.engine.DuyAiBrainEngine
 import com.duytv.duybox.engine.DuyBoxHardwareCore
+import com.duytv.duybox.engine.DuyBoxTvPresentationEngine
 import com.duytv.duybox.engine.DuyTvLiveSyncEngine
 import com.duytv.duybox.engine.InstalledTvAppsCatalog
 import com.duytv.duybox.engine.PhoneGeminiBridgeEngine
+import com.duytv.duybox.engine.TvBoxProjectionAndRemoteOverlay
 import com.duytv.duybox.engine.UniversalDisplayEngine
 import com.duytv.duybox.engine.UniversalThermalPowerGuard
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
 import com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine
 import com.duytv.duybox.engine.ZeroAppTvCasterEngine
+import com.duytv.duybox.engine.tvRemoteFocusRing
 import com.duytv.duybox.ui.AtvPinPairingOverlay
 import com.duytv.duybox.ui.ContinueWatchingAndLiveFootballSection
+import com.duytv.duybox.ui.DualSleepWakeTimerOverlay
 import com.duytv.duybox.ui.GeminiSharedSuggestionsOverlay
+import com.duytv.duybox.ui.GoogleTvNativeMoviesTab
+import com.duytv.duybox.ui.HomeMoviesPreviewShelf
 import com.duytv.duybox.ui.PhoneGeminiCoPilotOverlay
 import com.duytv.duybox.ui.PowerAndExitOverlay
 import com.duytv.duybox.ui.UsbShareAssistOverlay
@@ -99,7 +110,7 @@ class MainActivity : ComponentActivity() {
     private var onDigitKey: ((Int) -> Unit)? = null
     private var onVoiceKey: (() -> Unit)? = null
     private var onMediaActionKey: ((String) -> Unit)? = null
-    private var lastHwVolStepMs: Long = 0L
+    private var onRemoteIntentKey: ((BluetoothRemoteEngine.RemoteKeyIntent) -> Unit)? = null
     private var requestedOpenTabState = mutableIntStateOf(-1)
     private var requestedOpenTabTick = mutableIntStateOf(0)
 
@@ -112,6 +123,7 @@ class MainActivity : ComponentActivity() {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
         }
         ZeroAppTvCasterEngine.ensureServerRunning(this)
+        BluetoothRemoteEngine.ensureInputMonitor(this)
         VoiceAntiNoiseBridge.warmUpTts(this)
         if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(this)) {
             // Bật app lên là tự kích hoạt chạy cùng app & trực 24/24 chờ gọi "Lâm ơi" kể cả khi tắt màn hình!
@@ -137,6 +149,7 @@ class MainActivity : ComponentActivity() {
                 registerDigitHandler = { handler -> onDigitKey = handler },
                 registerVoiceKeyHandler = { handler -> onVoiceKey = handler },
                 registerMediaActionHandler = { handler -> onMediaActionKey = handler },
+                registerRemoteIntentHandler = { handler -> onRemoteIntentKey = handler },
                 onLaunchCoverVfd = {
                     startActivity(Intent(this, CoverVfdActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 },
@@ -160,6 +173,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        DuyBoxTvPresentationEngine.dismissPresentation()
         VoiceAntiNoiseBridge.onRequestExitApp = null
         super.onDestroy()
     }
@@ -178,42 +192,25 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // Phím cứng Âm lượng điện thoại điều khiển thẳng Tivi đang giữ kết nối Wi-Fi (Throttle 150ms, nhường TTS "Lâm ơi")
-        if ((event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
-            WirelessTvCastEngine.isWifiSessionActive(this) &&
-            !VoiceAntiNoiseBridge.isTtsCurrentlyActive()
+        val isEditingText = currentFocus is android.widget.EditText
+        if (isEditingText &&
+            event.keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+            event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
+            event.keyCode != KeyEvent.KEYCODE_CHANNEL_UP &&
+            event.keyCode != KeyEvent.KEYCODE_CHANNEL_DOWN
         ) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                val now = System.currentTimeMillis()
-                if (now - lastHwVolStepMs >= 150L) {
-                    lastHwVolStepMs = now
-                    val cmd = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) "tăng âm lượng" else "giảm âm lượng"
-                    onMediaActionKey?.invoke(cmd)
-                }
-            }
-            return true
+            return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST || event.keyCode == KeyEvent.KEYCODE_SEARCH) {
-                onVoiceKey?.invoke()
-                return true
-            }
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
-                    onMediaActionKey?.invoke("kênh tiếp"); return true
-                }
-                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                    onMediaActionKey?.invoke("kênh trước"); return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                    onMediaActionKey?.invoke("tạm dừng"); return true
-                }
-            }
-            val digit = mapKeyCodeToDigit(event.keyCode)
-            if (digit in 0..9) {
-                onDigitKey?.invoke(digit)
-                return true
-            }
+        val interceptVol = (WirelessTvCastEngine.isWifiSessionActive(this) ||
+            DuyBoxTvPresentationEngine.isPresentationMountedFlow.value) &&
+            !VoiceAntiNoiseBridge.isTtsCurrentlyActive()
+        val translated = BluetoothRemoteEngine.translateKeyEvent(
+            event = event,
+            interceptVolumeKeys = interceptVol
+        )
+        if (translated != null) {
+            onRemoteIntentKey?.invoke(translated)
+            return true
         }
         return super.dispatchKeyEvent(event)
     }
@@ -243,9 +240,9 @@ internal fun mapKeyCodeToDigit(keyCode: Int): Int = when (keyCode) {
 }
 
 private enum class GoogleTvTab(val label: String) {
-    FOR_YOU("🏠 Đề xuất"),
+    FOR_YOU("🏠 Trang chủ"),
     LIVE_TV("📡 Truyền hình"),
-    MOVIES_CAST("🎬 Phim & 4K"),
+    MOVIES_CAST("🎬 Kho Phim"),
     APPS("⊞ Ứng dụng"),
     REMOTE("🎮 Điều khiển")
 }
@@ -275,6 +272,7 @@ internal fun DuyBoxUltraHome(
     registerDigitHandler: ((Int) -> Unit) -> Unit,
     registerVoiceKeyHandler: (() -> Unit) -> Unit,
     registerMediaActionHandler: ((String) -> Unit) -> Unit = {},
+    registerRemoteIntentHandler: ((BluetoothRemoteEngine.RemoteKeyIntent) -> Unit) -> Unit = {},
     onLaunchCoverVfd: () -> Unit,
     onExitApp: () -> Unit = {}
 ) {
@@ -332,8 +330,28 @@ internal fun DuyBoxUltraHome(
     var showAllAppsPanel by remember { mutableStateOf(false) }
     var showDuyTvHubPanel by remember { mutableStateOf(false) }
     var showYouTubeHubPanel by remember { mutableStateOf(false) }
+    var showTimerPanel by remember { mutableStateOf(false) }
+    var showProjectionPanel by remember { mutableStateOf(false) }
     var showPowerExitPanel by remember { mutableStateOf(false) }
     var powerExitBusy by remember { mutableStateOf(false) }
+    var activeMovieCategory by remember {
+        mutableStateOf(com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW)
+    }
+    var homePreviewMovies by remember {
+        mutableStateOf<List<com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieSummary>>(emptyList())
+    }
+    var currentTabMovies by remember {
+        mutableStateOf<List<com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieSummary>>(emptyList())
+    }
+    var liveTvSelectedGroup by remember { mutableStateOf("Tất cả") }
+    var remoteConfirmTick by remember { mutableIntStateOf(0) }
+    var homeMoviesLoading by remember { mutableStateOf(true) }
+
+    val connectedRemotes by BluetoothRemoteEngine.connectedRemotesFlow.collectAsState()
+    val tvCursor by BluetoothRemoteEngine.cursorFlow.collectAsState()
+    val isPresentationMounted by DuyBoxTvPresentationEngine.isPresentationMountedFlow.collectAsState()
+    val isZeroAppMenuOnTv by DuyBoxTvPresentationEngine.isZeroAppMenuProjectedFlow.collectAsState()
+    val isOledBlackout by DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.collectAsState()
 
     var lastAutoLaunchedDisplayId by remember { mutableIntStateOf(-1) }
     var cancelVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -344,6 +362,8 @@ internal fun DuyBoxUltraHome(
     val geminiSuggestions by PhoneGeminiBridgeEngine.pendingGeminiSuggestions.collectAsState()
     val wakeProgressBanner by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.wakeProgressFlow.collectAsState()
     val sleepRemainingSec by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.sleepRemainingSecFlow.collectAsState()
+    val wakeRemainingSec by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.wakeRemainingSecFlow.collectAsState()
+    val wakeChannelLabel by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.wakeChannelLabelFlow.collectAsState()
     val privateListeningActive by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.privateListeningActiveFlow.collectAsState()
     val previousChannelByIp by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.previousChannelByIpFlow.collectAsState()
 
@@ -356,6 +376,12 @@ internal fun DuyBoxUltraHome(
     val hasSpeechService = remember { VoiceAntiNoiseBridge.isSpeechRecognitionSupported(context) }
     var isBatteryOptimizationExempt by remember {
         mutableStateOf(DuyBoxHardwareCore.isIgnoringBatteryOptimizations(context))
+    }
+
+    LaunchedEffect(activeTvLive.isMuted, activeTvLive.online) {
+        if (activeTvLive.online) {
+            isMuted = activeTvLive.isMuted
+        }
     }
 
     LaunchedEffect(wakeProgressBanner) {
@@ -413,6 +439,12 @@ internal fun DuyBoxUltraHome(
         installedApps = withContext(Dispatchers.IO) { InstalledTvAppsCatalog.loadInstalledApps(context) }
         launch {
             tvChannelsCatalog = YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
+        }
+        launch {
+            homePreviewMovies = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.fetchMoviesByCategory(
+                com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW
+            )
+            homeMoviesLoading = false
         }
         launch {
             liveHubSnapshot = DuyTvLiveSyncEngine.fetchLiveHub(context)
@@ -554,15 +586,29 @@ internal fun DuyBoxUltraHome(
         VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(context)
     }
 
-    // Cắm nóng HDMI / DeX tự phóng TvBoxDisplayActivity 16:9 lên TV ngoài
+    // Cắm nóng HDMI / Smart View / Google Cast Screen / Miracast tự bung DuyBoxNative16x9Presentation 1920x1080 60fps tràn viền 16:9 lên Tivi (0 viền đen!)
     DisposableEffect(isExternalTvWindow) {
+        val act = context as? ComponentActivity
         val monitor = UniversalDisplayEngine.DisplayHotPlugMonitor(context) { ext ->
             externalTv = ext
             platform = UniversalDisplayEngine.detectDesktopPlatform(context, ext)
+            if (!isExternalTvWindow && act != null) {
+                val mounted = DuyBoxTvPresentationEngine.syncExternalPresentation(act) {
+                    DuyBoxUltraHome(
+                        isExternalTvWindow = true,
+                        registerDigitHandler = {},
+                        registerVoiceKeyHandler = {},
+                        onLaunchCoverVfd = onLaunchCoverVfd,
+                        onExitApp = onExitApp
+                    )
+                }
+                if (mounted && ext != null) {
+                    statusBanner = "📺 Đang chiếu Full 16:9 60fps lên ${ext.name} (${ext.resolutionLabel()}) — dùng Remote Bluetooth điều khiển trực tiếp!"
+                }
+            }
             if (ext != null) {
                 activeTab = GoogleTvTab.FOR_YOU
-                statusBanner = "🖥️ Đã nối TV USB-HDMI: ${ext.resolutionLabel()} · ${platform.shortBadge}"
-                if (!isExternalTvWindow &&
+                if (!isPresentationMounted && !isExternalTvWindow &&
                     UniversalDisplayEngine.isAutoLaunchExternalEnabled(context) &&
                     ext.displayId != lastAutoLaunchedDisplayId
                 ) {
@@ -580,28 +626,54 @@ internal fun DuyBoxUltraHome(
         }
     }
 
-    // Sharp 0–9 Channel Dialer + Phím Mic / Media trên Remote Bluetooth
+    // Sharp 0–9 Channel Dialer + Phím Mic / Media / D-Pad trên Remote Bluetooth
     var digitBuffer by remember { mutableStateOf("") }
+    val tuneChannelByNumberNow: (Int) -> Unit = { num ->
+        if (num > 0) {
+            DuyBoxHardwareCore.recordTunedChannel(context, num)
+            val matchedCh = YouTubeAndLiveTvCatalogEngine.findChannelByNumber(num, tvChannelsCatalog)
+            if (matchedCh != null && DuyBoxTvPresentationEngine.playStreamInsidePresentation(
+                    context = context,
+                    title = "#%02d · %s".format(num, matchedCh.title),
+                    subtitle = matchedCh.group,
+                    rawStreamUrl = matchedCh.streamUrl
+                )
+            ) {
+                statusBanner = "📺 Đang phát #%02d ${matchedCh.title} trực tiếp 16:9 trên Tivi!".format(num)
+            } else {
+                val label = matchedCh?.title ?: "kênh #$num"
+                statusBanner = "📺 Mở kênh #$num ($label)..."
+                scope.launch {
+                    val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(
+                        context = context,
+                        command = matchedCh?.command ?: "mở kênh $num",
+                        directFallbackStreamUrl = matchedCh?.streamUrl,
+                        directFallbackTitle = matchedCh?.title
+                    )
+                    statusBanner = msg
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         registerDigitHandler { d -> if (digitBuffer.length < 3) digitBuffer += d.toString() }
         registerVoiceKeyHandler(startVoiceCommand)
         registerMediaActionHandler { mediaCmd ->
-            scope.launch {
-                val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, mediaCmd)
-                statusBanner = msg
+            if (mediaCmd.isNotBlank()) {
+                scope.launch {
+                    val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, mediaCmd)
+                    statusBanner = msg
+                }
             }
         }
     }
     LaunchedEffect(digitBuffer) {
         if (digitBuffer.isNotEmpty()) {
-            delay(1400L)
+            delay(1200L)
             val num = digitBuffer.toIntOrNull() ?: 0
             digitBuffer = ""
-            if (num > 0) {
-                DuyBoxHardwareCore.recordTunedChannel(context, num)
-                statusBanner = "📺 Nhảy tới kênh số #$num..."
-                WirelessTvCastEngine.sendCommandToActiveTv(context, "mở kênh $num")
-            }
+            tuneChannelByNumberNow(num)
         }
     }
 
@@ -814,32 +886,71 @@ internal fun DuyBoxUltraHome(
     }
 
     DisposableEffect(Unit) {
-        VoiceAntiNoiseBridge.onRequestOpenYouTubeTvHub = {
-            showYouTubeHubPanel = true
+        VoiceAntiNoiseBridge.onRequestOpenMovieCategory = { cat ->
+            activeMovieCategory = cat
+            activeTab = GoogleTvTab.MOVIES_CAST
         }
         onDispose {
-            VoiceAntiNoiseBridge.onRequestOpenYouTubeTvHub = null
+            VoiceAntiNoiseBridge.onRequestOpenMovieCategory = null
         }
     }
 
     val openRealYouTubeNow: () -> Unit = {
-        val hasExtHdmi = externalTv != null
-        if (hasExtHdmi || activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
-            val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
-            statusBanner = msg
+        // Luôn mở thẳng ứng dụng YouTube mặc định toàn màn hình trên máy & đánh thức đồng bộ YouTube TV gốc trên Tivi (0 bật bảng link nhỏ!)
+        statusBanner = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+    }
+
+    val castMovieHlsToTv: (String, String) -> Unit = { movieTitle, m3u8Url ->
+        if (DuyBoxTvPresentationEngine.playStreamInsidePresentation(
+                context = context,
+                title = movieTitle,
+                subtitle = "Kho Phim DuyBox Ultra 16:9",
+                rawStreamUrl = m3u8Url
+            )
+        ) {
+            statusBanner = "📺 Đang phát $movieTitle toàn màn hình 16:9 trực tiếp trên Tivi!"
+        } else if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
+            val ok = CecAndTvControlBridge.launchDuyTvApp(context, streamUrl = m3u8Url, channelName = movieTitle)
+            statusBanner = if (ok) "🖥️ Đang chiếu $movieTitle 16:9 lên HDMI!" else "⚠️ Chưa cài DuyTV"
         } else {
-            // Đang điều khiển Tivi qua Wi-Fi (SHIELD TV / Tivi SHARP): mở YouTube TV trên Tivi & bật Bảng Điều Khiển + Chọn Video YouTube đồng bộ ngay trong DuyBox (không nhảy sang YouTube di động lệch giao diện!)
-            showYouTubeHubPanel = true
-            scope.launch {
-                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
-                statusBanner = "$msg · Chọn video hoặc dùng D-Pad điều khiển trực tiếp Tivi"
+            dispatchWithTvChoice(movieTitle) { ip, _ ->
+                if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    val ok = CecAndTvControlBridge.launchDuyTvApp(context, streamUrl = m3u8Url, channelName = movieTitle)
+                    if (ok) "📱 Đang phát $movieTitle..." else {
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(m3u8Url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            "📱 Đang phát $movieTitle trên máy..."
+                        } catch (_: Exception) {
+                            "⚠️ Chọn một Tivi Wi-Fi phía trên để chiếu phim lên màn hình lớn!"
+                        }
+                    }
+                } else {
+                    val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = m3u8Url,
+                        title = movieTitle,
+                        usePhoneProxy = true,
+                        isLiveStreamHint = false
+                    )
+                    msg
+                }
             }
         }
     }
 
     val playChannelCardSmart: (QuickChannelCard) -> Unit = { card ->
         val hasExtHdmi = externalTv != null
-        if (hasExtHdmi && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
+        if (card.streamUrl != null && DuyBoxTvPresentationEngine.playStreamInsidePresentation(
+                context = context,
+                title = card.title,
+                subtitle = card.subtitle,
+                rawStreamUrl = card.streamUrl
+            )
+        ) {
+            statusBanner = "📺 Đang phát ${card.title} toàn màn hình 16:9 trực tiếp trên Tivi!"
+        } else if (hasExtHdmi && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
             val ok = CecAndTvControlBridge.launchDuyTvApp(context, streamUrl = card.streamUrl, channelName = card.title)
             statusBanner = if (ok) "🖥️ Đang phát ${card.title} toàn màn hình 16:9 qua USB-HDMI!" else "⚠️ Chưa cài DuyTV"
         } else {
@@ -950,57 +1061,134 @@ internal fun DuyBoxUltraHome(
                 end = (14 + overscan.rightDp).dp
             )
     ) {
+        val triggerZeroAppDashboardProjection: () -> Unit = {
+            scope.launch {
+                statusBanner = "📺 Đang chiếu toàn bộ giao diện TV Box 16:9 lên $activeTargetName..."
+                val (_, msg) = DuyBoxTvPresentationEngine.projectDashboardToWifiTvNow(context)
+                statusBanner = msg
+            }
+        }
+        val digitPreviewCh = remember(digitBuffer, tvChannelsCatalog) {
+            val n = digitBuffer.toIntOrNull() ?: 0
+            if (n > 0) YouTubeAndLiveTvCatalogEngine.findChannelByNumber(n, tvChannelsCatalog)?.title.orEmpty() else ""
+        }
+
         Column(modifier = Modifier.fillMaxSize()) {
-            // ================= TOP BAR CHUẨN GOOGLE TV OS (LAUNCHERX 10-FOOT UI) =================
+            val activeWifiTvInfo = knownTvsStatus.firstOrNull { it.ip == activeTargetIp }
+            val isActiveTargetReachable = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
+                activeWifiTvInfo?.reachable == true ||
+                activeTvLive.online
+
+            val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
+                WirelessTvCastEngine.setActiveTarget(context, ip, friendly, lockCurrentSession = true)
+                activeTargetIp = ip
+                activeTargetName = WirelessTvCastEngine.friendlyTvName(ip, friendly)
+                sessionLocked = true
+                scope.launch {
+                    knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                    activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
+                }
+                statusBanner = if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    "📱 Đã chọn phát trực tiếp trên máy này"
+                } else {
+                    "🟢 Đã giữ kết nối ${WirelessTvCastEngine.friendlyTvName(ip, friendly)} ($ip)!"
+                }
+            }
+
+            // ================= THANH ĐỈNH TỐI GIẢN 1 HÀNG (LOGO · CHỌN TIVI · HẸN GIỜ · GIỌNG NÓI · CÀI ĐẶT · NGUỒN) =================
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("DUY", color = Color(0xFFE50914), fontSize = 17.sp, fontWeight = FontWeight.Black)
-                        Text("TV ", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
-                        Text("OS", color = Color(0xFF38BDF8), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("DUY", color = Color(0xFFE50914), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        Text("TV", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
                     }
-                    if (externalTv != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color(0x3316A34A))
-                                .border(1.dp, Color(0xFF4ADE80), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                        ) {
-                            Text("🖥️ HDMI", color = Color(0xFF86EFAC), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                        }
+
+                    // Nút Chọn / Đổi Tivi gọn 1 chạm ngay trên đỉnh (kèm trạng thái RTT thật)
+                    val tvDot = when {
+                        activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP -> "📱"
+                        activeTvLive.isStandbyReachable -> "💤"
+                        isActiveTargetReachable -> "🟢"
+                        else -> "⚪"
+                    }
+                    val rttShort = if (activeTvLive.rttMs in 1..999 && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        " · ${activeTvLive.rttMs}ms"
+                    } else ""
+                    val topTvLabel = "$tvDot $activeTargetName$rttShort ▾"
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (isActiveTargetReachable && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) Color(0xFF14532D) else Color(0xFF1E293B))
+                            .border(1.dp, if (isActiveTargetReachable) Color(0xFF4ADE80) else Color(0xFF475569), RoundedCornerShape(999.dp))
+                            .clickable { showWirelessPanel = true }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = topTvLabel,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    // Nút liên kết trực tiếp Google Gemini trên điện thoại (1 chạm bật Gemini Live Nổi & Co-Pilot)
+                    // Nút Chiếu Toàn Bộ Giao Diện TV Box 16:9 Lên Tivi & Remote Bluetooth
+                    val projectingActive = isPresentationMounted || isZeroAppMenuOnTv
+                    val projectBtnLabel = when {
+                        isPresentationMounted -> if (isCoverCompact) "📺60fps" else "📺 16:9 Live"
+                        isZeroAppMenuOnTv -> if (isCoverCompact) "📺TV" else "📺 Trên TV"
+                        connectedRemotes.isNotEmpty() -> if (isCoverCompact) "📺🎮" else "📺 Chiếu·🎮BT"
+                        isCoverCompact -> "📺"
+                        else -> "📺 Chiếu TV"
+                    }
+                    val topProjectFocused = tvCursor.cursorVisible &&
+                        tvCursor.zone == BluetoothRemoteEngine.ZONE_TOP_NAV &&
+                        tvCursor.topNavIndex == 5
+                    Box(
+                        modifier = Modifier
+                            .tvRemoteFocusRing(topProjectFocused, RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (projectingActive) Color(0xFF065F46) else Color(0xFF172554))
+                            .border(1.dp, if (projectingActive) Color(0xFF34D399) else Color(0xFF38BDF8), RoundedCornerShape(999.dp))
+                            .clickable { showProjectionPanel = true }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    ) {
+                        Text(projectBtnLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+
+                    // Nút Hẹn Giờ Tắt & Hẹn Giờ Bật 1 chạm
+                    val timerActive = sleepRemainingSec > 0L || wakeRemainingSec > 0L
+                    val timerLabel = when {
+                        sleepRemainingSec > 0L -> com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatSleepCountdown(sleepRemainingSec)
+                        wakeRemainingSec > 0L -> com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatWakeCountdown(wakeRemainingSec)
+                        isCoverCompact -> "⏰"
+                        else -> "⏰ Hẹn giờ"
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF6D28D9), Color(0xFF1D4ED8))))
-                            .border(1.dp, Color(0xFFC4B5FD), RoundedCornerShape(999.dp))
-                            .clickable { showGeminiPanel = true }
+                            .background(if (timerActive) Color(0xFFB45309) else Color(0xFF1E293B))
+                            .border(1.dp, if (timerActive) Color(0xFFFDE68A) else Color(0xFF475569), RoundedCornerShape(999.dp))
+                            .clickable { showTimerPanel = true }
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
-                        Text(
-                            text = "✨ Gemini",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1
-                        )
+                        Text(timerLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
-                    // Nút Mic "Lâm ơi" nổi bật gọn gàng
+
+                    // Nút Mic "Lâm ơi"
                     val micActive = canAutoListenNow && hasAudioPerm
                     Box(
                         modifier = Modifier
@@ -1008,91 +1196,111 @@ internal fun DuyBoxUltraHome(
                             .background(if (micActive) Color(0x3316A34A) else Color(0xFF1E293B))
                             .border(1.dp, if (micActive) Color(0xFF22C55E) else Color(0xFF475569), RoundedCornerShape(999.dp))
                             .clickable(onClick = startVoiceCommand)
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = if (micActive) "🤫 🎙️ $wakeName" else "🎙️ $wakeName",
+                            text = "🎙️ $wakeName",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+
+                    if (!isCoverCompact) {
+                        Text(
+                            text = clockStr,
+                            color = Color(0xFFE2E8F0),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
                             maxLines = 1
                         )
                     }
-                    Text(
-                        text = clockStr,
-                        color = Color(0xFFE2E8F0),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    // Nút Cài Đặt duy nhất (gom Pin, Quạt, USB Internet, OLED, CEC, Đổi tên AI)
+
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(31.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF1E293B))
                             .border(1.dp, Color(0x4494A3B8), CircleShape)
                             .clickable { showSettingsPanel = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("⚙️", fontSize = 14.sp)
+                        Text("⚙️", fontSize = 13.sp)
                     }
-                    // Nút Tắt Tivi / Tắt Box & Thoát App vẽ vector sắc nét 100% trên mọi font hệ thống
+
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(31.dp)
                             .clip(CircleShape)
                             .background(Color(0xFFDC2626))
                             .border(1.5.dp, Color(0xFFFCA5A5), CircleShape)
                             .clickable { showPowerExitPanel = true },
                         contentAlignment = Alignment.Center
                     ) {
-                        PowerSymbolIcon(modifier = Modifier.size(15.dp))
+                        PowerSymbolIcon(modifier = Modifier.size(14.dp))
                     }
                 }
             }
 
-    val anyOverlayOpen = showSettingsPanel || showAiPanel || showGeminiPanel || showWirelessPanel ||
-        showAllAppsPanel || showDuyTvHubPanel || showYouTubeHubPanel ||
-        showPowerExitPanel || usbRootPrompt != null || pendingCastRequest != null || geminiSuggestions.isNotEmpty()
-    BackHandler(enabled = anyOverlayOpen) {
-        if (geminiSuggestions.isNotEmpty()) {
-            PhoneGeminiBridgeEngine.clearSharedSuggestions()
-        } else if (usbRootPrompt != null) {
-            usbRootPrompt = null
-        } else if (showPowerExitPanel) {
-            showPowerExitPanel = false
-        } else {
-            pendingCastRequest = null
-            showDuyTvHubPanel = false
-            showYouTubeHubPanel = false
-            showSettingsPanel = false
-            showAiPanel = false
-            showGeminiPanel = false
-            showWirelessPanel = false
-            showAllAppsPanel = false
-        }
-    }
+            val anyOverlayOpen = showSettingsPanel || showAiPanel || showGeminiPanel || showWirelessPanel ||
+                showAllAppsPanel || showDuyTvHubPanel || showYouTubeHubPanel || showTimerPanel || showProjectionPanel ||
+                showPowerExitPanel || usbRootPrompt != null || pendingCastRequest != null || geminiSuggestions.isNotEmpty()
+            BackHandler(enabled = anyOverlayOpen) {
+                if (geminiSuggestions.isNotEmpty()) {
+                    PhoneGeminiBridgeEngine.clearSharedSuggestions()
+                } else if (usbRootPrompt != null) {
+                    usbRootPrompt = null
+                } else if (showPowerExitPanel) {
+                    showPowerExitPanel = false
+                } else if (showProjectionPanel) {
+                    showProjectionPanel = false
+                } else if (showTimerPanel) {
+                    showTimerPanel = false
+                } else {
+                    pendingCastRequest = null
+                    showDuyTvHubPanel = false
+                    showYouTubeHubPanel = false
+                    showSettingsPanel = false
+                    showAiPanel = false
+                    showGeminiPanel = false
+                    showWirelessPanel = false
+                    showAllAppsPanel = false
+                }
+            }
 
-            // ================= THANH 5 TAB ĐỈNH CHUẨN GOOGLE TV (LAUNCHERX: ĐỀ XUẤT · TRUYỀN HÌNH · PHIM & 4K · ỨNG DỤNG · ĐIỀU KHIỂN) =================
+            // ================= THANH 5 TAB GỌN THOÁNG CHUẨN GOOGLE TV (0 RỚT DÒNG, 0 RƯỜM RÀ, HỖ TRỢ REMOTE BLUETOOTH) =================
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp)
+                    .padding(top = 5.dp)
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GoogleTvTab.entries.forEach { tab ->
+                GoogleTvTab.entries.forEachIndexed { tabIdx, tab ->
+                    val tabRemoteFocused = tvCursor.cursorVisible &&
+                        tvCursor.zone == BluetoothRemoteEngine.ZONE_TOP_NAV &&
+                        tvCursor.topNavIndex == tabIdx
                     ModeTabPill(
                         label = tab.label,
                         selected = activeTab == tab,
-                        onClick = { activeTab = tab }
+                        isRemoteFocused = tabRemoteFocused,
+                        onClick = {
+                            activeTab = tab
+                            BluetoothRemoteEngine.revealCursorAndSync(
+                                zone = BluetoothRemoteEngine.ZONE_TOP_NAV,
+                                topNavIndex = tabIdx,
+                                filterIndex = 0,
+                                contentIndex = 0
+                            )
+                        }
                     )
                 }
             }
 
-            // Dòng trạng thái giọng nói / thông báo mảnh, gọn (chỉ cảnh báo đỏ khi thật sự quá nhiệt >=45°C hoặc lỗi nguồn)
             val criticalAlert = if ((powerGuard.isThermalCritical && telemetry.tempC >= 44.5f) ||
                 powerGuard.alertMessage?.contains("NGUỒN") == true
             ) {
@@ -1107,116 +1315,342 @@ internal fun DuyBoxUltraHome(
                     wakeProgressBanner.isNotBlank() -> Color(0xFFFBBF24)
                     else -> Color(0xFF93C5FD)
                 },
-                fontSize = if (isCoverCompact) 12.sp else 11.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp, bottom = 5.dp)
             )
 
-            // ================= THANH LIÊN KẾT & GIỮ KẾT NỐI TIVI (CHỌN 1 LẦN · TỰ NỐI BẬT/TẮT 1 CHẠM!) =================
-            val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
-                WirelessTvCastEngine.setActiveTarget(context, ip, friendly, lockCurrentSession = true)
-                activeTargetIp = ip
-                activeTargetName = WirelessTvCastEngine.friendlyTvName(ip, friendly)
-                sessionLocked = true
-                scope.launch {
-                    knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
-                    activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
-                }
-                statusBanner = if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                    "📱 Đã khóa phiên phát trực tiếp trên máy này"
-                } else {
-                    "🟢 Đã giữ kết nối ${WirelessTvCastEngine.friendlyTvName(ip, friendly)} ($ip) — bấm mọi kênh/phim truyền ngay không hỏi lại!"
+            val nationalShelf = remember(tvChannelsCatalog) {
+                tvChannelsCatalog.mapIndexedNotNull { index, ch ->
+                    if (ch.group.contains("VTV", true) || ch.group.contains("HTV", true) || ch.group.contains("THVL", true)) {
+                        val isHtv = ch.title.contains("HTV", true) || ch.title.contains("THVL", true)
+                        val numBadge = "%02d".format(index + 1)
+                        QuickChannelCard(
+                            id = ch.id,
+                            badge = if (isHtv) "🟢 #$numBadge · LIVE" else "🔴 #$numBadge · VTV",
+                            title = ch.title,
+                            subtitle = ch.group,
+                            gradientStart = if (ch.title.contains("VTV3", true)) Color(0xFF1D4ED8) else if (isHtv) Color(0xFF047857) else Color(0xFFB91C1C),
+                            gradientEnd = if (ch.title.contains("VTV3", true)) Color(0xFF172554) else if (isHtv) Color(0xFF022C22) else Color(0xFF450A0A),
+                            command = ch.command,
+                            streamUrl = ch.streamUrl
+                        )
+                    } else null
                 }
             }
 
-            LinkedTvSelectorStrip(
-                activeTargetIp = activeTargetIp,
-                knownTvs = knownTvsStatus,
-                autoConnectTv = autoConnectTv,
-                sessionLocked = sessionLocked,
-                autoScanningLan = autoScanningLan,
-                powerOffOnDisconnect = powerOffOnDisconnect,
-                showUsbTetherPill = hasCellularModem || usbTetherOn,
-                usbTetherOn = usbTetherOn,
-                usbTetherBusy = usbTetherBusy,
-                onSelectTarget = selectTvTarget,
-                onToggleAutoConnect = { toggleAutoConnectTv(!autoConnectTv) },
-                onDisconnectSession = disconnectCurrentTransmission,
-                onToggleUsbTether = triggerUsbTetherToggle,
-                onScanMore = { showWirelessPanel = true },
-                onOpenPowerMenu = { showPowerExitPanel = true }
-            )
-
-            Spacer(Modifier.height(5.dp))
-
-            SmartLivingRoomQuickBar(
-                uiFormTier = uiFormTier,
-                wifiHealthBadge = activeTvLive.wifiHealthBadge(),
-                tvVolumePct = activeTvLive.volumePct,
-                tvIsMuted = activeTvLive.isMuted,
-                previousChannelTitle = previousChannelByIp[activeTargetIp].orEmpty(),
-                privateListeningActive = privateListeningActive,
-                sleepRemainingSec = sleepRemainingSec,
-                showBatteryKeepAlivePill = !isBatteryOptimizationExempt && hasSpeechService,
-                onRecallPreviousChannel = {
-                    scope.launch {
-                        val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
-                        statusBanner = msg
+            val liveTvGroups = remember { listOf("Tất cả", "VTV", "SCTV", "HTV & THVL", "Đài Tỉnh") }
+            val filteredLiveTvChannels = remember(tvChannelsCatalog, liveTvSelectedGroup) {
+                tvChannelsCatalog.filter { ch ->
+                    when (liveTvSelectedGroup) {
+                        "Tất cả" -> true
+                        "VTV" -> ch.group.contains("VTV", true)
+                        "SCTV" -> ch.group.contains("SCTV", true)
+                        "HTV & THVL" -> ch.group.contains("HTV", true) || ch.group.contains("THVL", true)
+                        else -> ch.group.contains("Tỉnh", true)
                     }
-                },
-                onTogglePrivateListening = {
-                    scope.launch {
-                        val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.togglePrivateListening(context)
-                        statusBanner = msg
-                    }
-                },
-                onNudgeAudioSyncMs = { delta ->
-                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.nudgePrivateListeningSyncMs(delta)
-                },
-                onCycleSleepTimer = {
-                    val nextMin = when {
-                        sleepRemainingSec <= 0L -> 30
-                        sleepRemainingSec <= 31 * 60L -> 60
-                        sleepRemainingSec <= 61 * 60L -> 90
-                        else -> 0
-                    }
-                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.armSleepTimer(context, nextMin)
-                },
-                onTriggerScene = { scene ->
-                    scope.launch {
-                        statusBanner = "⚡ Đang kích hoạt ${scene.title}..."
-                        statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.executeSmartScene(context, scene)
-                    }
-                },
-                onRequestBatteryKeepAlive = {
-                    statusBanner = DuyBoxHardwareCore.requestIgnoreBatteryOptimizations(context)
-                    isBatteryOptimizationExempt = DuyBoxHardwareCore.isIgnoringBatteryOptimizations(context)
                 }
-            )
+            }
 
-            Spacer(Modifier.height(6.dp))
-
-            val activeWifiTvInfo = knownTvsStatus.firstOrNull { it.ip == activeTargetIp }
-            val isActiveTargetReachable = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
-                activeWifiTvInfo?.reachable == true ||
-                activeTvLive.online
-
-            val nationalShelf = remember(tvChannelsCatalog) {
-                tvChannelsCatalog.filter {
-                    it.group.contains("VTV", true) || it.group.contains("HTV", true) || it.group.contains("THVL", true)
-                }.map { ch ->
-                    val isHtv = ch.title.contains("HTV", true) || ch.title.contains("THVL", true)
-                    QuickChannelCard(
-                        id = ch.id,
-                        badge = if (isHtv) "🟢 TRỰC TIẾP" else "🔴 VTV HD",
-                        title = ch.title,
-                        subtitle = ch.group,
-                        gradientStart = if (ch.title.contains("VTV3", true)) Color(0xFF1D4ED8) else if (isHtv) Color(0xFF047857) else Color(0xFFB91C1C),
-                        gradientEnd = if (ch.title.contains("VTV3", true)) Color(0xFF172554) else if (isHtv) Color(0xFF022C22) else Color(0xFF450A0A),
-                        command = ch.command,
-                        streamUrl = ch.streamUrl
+            LaunchedEffect(
+                activeTab, tvCursor, digitBuffer, digitPreviewCh, activeTargetName,
+                connectedRemotes, clockStr, sleepRemainingSec, wakeRemainingSec,
+                nationalShelf, filteredLiveTvChannels, liveTvSelectedGroup,
+                currentTabMovies, activeMovieCategory, homePreviewMovies, installedApps
+            ) {
+                val timerText = when {
+                    sleepRemainingSec > 0L -> com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatSleepCountdown(sleepRemainingSec)
+                    wakeRemainingSec > 0L -> com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatWakeCountdown(wakeRemainingSec)
+                    else -> ""
+                }
+                val (filters, selFilter, dashCards) = when (activeTab) {
+                    GoogleTvTab.FOR_YOU -> Triple(
+                        listOf("📡 Xem Truyền Hình", "🎬 Vào Kho Phim", "▶️ Mở YouTube", "📺 Chiếu Lên Tivi"),
+                        0,
+                        nationalShelf.map { c ->
+                            DuyBoxTvPresentationEngine.DashboardCardItem(
+                                badge = c.badge,
+                                title = c.title,
+                                subtitle = c.subtitle,
+                                accentArgb = c.gradientStart.toArgb()
+                            )
+                        }
                     )
+                    GoogleTvTab.LIVE_TV -> Triple(
+                        liveTvGroups,
+                        liveTvGroups.indexOf(liveTvSelectedGroup).coerceAtLeast(0),
+                        filteredLiveTvChannels.map { ch ->
+                            val chNo = (tvChannelsCatalog.indexOfFirst { it.id == ch.id } + 1).coerceAtLeast(1)
+                            val accent = when {
+                                ch.group.contains("SCTV", true) -> 0xFF6B21A8.toInt()
+                                ch.group.contains("HTV", true) || ch.group.contains("THVL", true) -> 0xFF047857.toInt()
+                                else -> 0xFFB91C1C.toInt()
+                            }
+                            DuyBoxTvPresentationEngine.DashboardCardItem(
+                                badge = "#%02d · %s".format(chNo, ch.group.take(10)),
+                                title = ch.title,
+                                subtitle = "Truyền hình trực tiếp HD",
+                                accentArgb = accent
+                            )
+                        }
+                    )
+                    GoogleTvTab.MOVIES_CAST -> {
+                        val cats = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.entries
+                        val shownMovies = currentTabMovies.ifEmpty { homePreviewMovies }
+                        Triple(
+                            cats.map { it.label },
+                            cats.indexOf(activeMovieCategory).coerceAtLeast(0),
+                            shownMovies.map { m ->
+                                DuyBoxTvPresentationEngine.DashboardCardItem(
+                                    badge = m.episodeBadge.ifBlank { m.quality.ifBlank { "FHD" } },
+                                    title = m.title,
+                                    subtitle = m.metaBadge().ifBlank { if (m.isSeries) "Phim bộ" else "Phim lẻ" },
+                                    posterUrl = m.posterUrl,
+                                    accentArgb = 0xFFB45309.toInt()
+                                )
+                            }
+                        )
+                    }
+                    GoogleTvTab.APPS -> Triple(
+                        emptyList(),
+                        0,
+                        installedApps.map { a ->
+                            DuyBoxTvPresentationEngine.DashboardCardItem(
+                                badge = "ỨNG DỤNG",
+                                title = a.label,
+                                subtitle = a.packageName,
+                                accentArgb = 0xFF1E3A8A.toInt()
+                            )
+                        }
+                    )
+                    GoogleTvTab.REMOTE -> Triple(
+                        emptyList(),
+                        0,
+                        nationalShelf.take(8).map { c ->
+                            DuyBoxTvPresentationEngine.DashboardCardItem(
+                                badge = c.badge,
+                                title = c.title,
+                                subtitle = "Chế độ truyền thẳng phím D-Pad sang Tivi",
+                                accentArgb = 0xFF0F766E.toInt()
+                            )
+                        }
+                    )
+                }
+                val snap = DuyBoxTvPresentationEngine.TvDashboardSnapshot(
+                    tvName = activeTargetName,
+                    remoteLabel = connectedRemotes.firstOrNull() ?: "Remote Bluetooth Sẵn Sàng",
+                    clockStr = clockStr,
+                    timerBadge = timerText,
+                    activeTabIdx = activeTab.ordinal,
+                    filterLabels = filters,
+                    selectedFilterIdx = selFilter,
+                    cards = dashCards,
+                    cursor = tvCursor,
+                    digitBuffer = digitBuffer,
+                    digitPreviewTitle = digitPreviewCh,
+                    statusBanner = statusBanner
+                )
+                DuyBoxTvPresentationEngine.updateDashboardSnapshot(
+                    context = context,
+                    snapshot = snap,
+                    triggerZeroAppRefresh = isZeroAppMenuOnTv
+                )
+            }
+
+            LaunchedEffect(
+                activeTab, nationalShelf, filteredLiveTvChannels, liveTvSelectedGroup,
+                currentTabMovies, installedApps, uiFormTier, screenCfg.screenWidthDp
+            ) {
+                registerRemoteIntentHandler { intent ->
+                    val act = context as? ComponentActivity
+                    if (isOledBlackout && intent is BluetoothRemoteEngine.RemoteKeyIntent.Back && act != null) {
+                        DuyBoxTvPresentationEngine.setOledBlackoutRemoteMode(act, false)
+                        statusBanner = "☀️ Đã bật sáng lại màn hình điện thoại"
+                        return@registerRemoteIntentHandler
+                    }
+                    when (intent) {
+                        is BluetoothRemoteEngine.RemoteKeyIntent.VoiceTrigger -> startVoiceCommand()
+                        is BluetoothRemoteEngine.RemoteKeyIntent.ToggleTvProjectionMenu -> {
+                            if (!DuyBoxTvPresentationEngine.closeEmbeddedPresentationPlayer()) {
+                                if (activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP && !isPresentationMounted) {
+                                    triggerZeroAppDashboardProjection()
+                                } else {
+                                    showProjectionPanel = !showProjectionPanel
+                                }
+                            }
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.ChannelDigit -> {
+                            if (digitBuffer.length < 3) digitBuffer += intent.digit.toString()
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand -> {
+                            if (intent.command.isNotBlank()) runRemoteCmd(intent.command)
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.ToggleMute -> {
+                            val targetMute = !isMuted
+                            isMuted = targetMute
+                            runRemoteCmd(if (targetMute) "tắt tiếng" else "bật tiếng")
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.QuickJumpTab -> {
+                            GoogleTvTab.entries.getOrNull(intent.tabIndex)?.let { t ->
+                                activeTab = t
+                                BluetoothRemoteEngine.revealCursorAndSync(
+                                    zone = BluetoothRemoteEngine.ZONE_CONTENT,
+                                    topNavIndex = t.ordinal,
+                                    filterIndex = 0,
+                                    contentIndex = 0,
+                                    visible = true
+                                )
+                            }
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.OpenTimers -> { showTimerPanel = true }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.OpenDefaultYouTube -> openRealYouTubeNow()
+                        is BluetoothRemoteEngine.RemoteKeyIntent.Back -> {
+                            when {
+                                DuyBoxTvPresentationEngine.closeEmbeddedPresentationPlayer() -> {
+                                    statusBanner = "📺 Đã quay lại Giao diện TV Box 16:9"
+                                }
+                                showProjectionPanel -> showProjectionPanel = false
+                                showTimerPanel -> showTimerPanel = false
+                                showPowerExitPanel -> showPowerExitPanel = false
+                                showSettingsPanel -> showSettingsPanel = false
+                                showWirelessPanel -> showWirelessPanel = false
+                                activeTab == GoogleTvTab.REMOTE -> runDpadKey("BACK")
+                                tvCursor.zone != BluetoothRemoteEngine.ZONE_TOP_NAV -> {
+                                    BluetoothRemoteEngine.revealCursorAndSync(
+                                        zone = BluetoothRemoteEngine.ZONE_TOP_NAV,
+                                        topNavIndex = activeTab.ordinal,
+                                        visible = true
+                                    )
+                                }
+                                activeTab != GoogleTvTab.FOR_YOU -> {
+                                    activeTab = GoogleTvTab.FOR_YOU
+                                    BluetoothRemoteEngine.revealCursorAndSync(
+                                        zone = BluetoothRemoteEngine.ZONE_TOP_NAV,
+                                        topNavIndex = 0,
+                                        visible = true
+                                    )
+                                }
+                            }
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.Navigate -> {
+                            if (activeTab == GoogleTvTab.REMOTE && tvCursor.zone != BluetoothRemoteEngine.ZONE_TOP_NAV) {
+                                val dpadName = when (intent.dir) {
+                                    BluetoothRemoteEngine.DpadDir.UP -> "UP"
+                                    BluetoothRemoteEngine.DpadDir.DOWN -> "DOWN"
+                                    BluetoothRemoteEngine.DpadDir.LEFT -> "LEFT"
+                                    BluetoothRemoteEngine.DpadDir.RIGHT -> "RIGHT"
+                                }
+                                runDpadKey(dpadName)
+                            } else {
+                                val (filterCnt, contentCnt, cols) = when (activeTab) {
+                                    GoogleTvTab.FOR_YOU -> Triple(4, nationalShelf.size, nationalShelf.size.coerceAtLeast(1))
+                                    GoogleTvTab.LIVE_TV -> {
+                                        val c = (screenCfg.screenWidthDp / uiFormTier.channelGridMinDp).coerceAtLeast(2)
+                                        Triple(liveTvGroups.size, filteredLiveTvChannels.size, c)
+                                    }
+                                    GoogleTvTab.MOVIES_CAST -> {
+                                        val mMin = when (uiFormTier) {
+                                            UiFormTier.LARGE_TABLET -> 172
+                                            UiFormTier.COMPACT_LANDSCAPE -> 148
+                                            UiFormTier.PHONE_PORTRAIT -> 136
+                                            UiFormTier.COVER_SQUARE -> 124
+                                        }
+                                        val c = (screenCfg.screenWidthDp / mMin).coerceAtLeast(2)
+                                        Triple(
+                                            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.entries.size,
+                                            currentTabMovies.size.coerceAtLeast(1),
+                                            c
+                                        )
+                                    }
+                                    GoogleTvTab.APPS -> {
+                                        val c = (screenCfg.screenWidthDp / uiFormTier.appGridMinDp).coerceAtLeast(3)
+                                        Triple(0, installedApps.size, c)
+                                    }
+                                    GoogleTvTab.REMOTE -> Triple(0, 1, 1)
+                                }
+                                val next = BluetoothRemoteEngine.stepCursor(
+                                    dir = intent.dir,
+                                    topNavCount = 6,
+                                    filterCount = filterCnt,
+                                    contentCount = contentCnt,
+                                    gridColumns = cols
+                                )
+                                if (next.zone == BluetoothRemoteEngine.ZONE_TOP_NAV && next.topNavIndex in 0..4) {
+                                    GoogleTvTab.entries.getOrNull(next.topNavIndex)?.let { newTab ->
+                                        if (activeTab != newTab) activeTab = newTab
+                                    }
+                                }
+                            }
+                        }
+                        is BluetoothRemoteEngine.RemoteKeyIntent.ConfirmShort -> {
+                            if (digitBuffer.isNotEmpty()) {
+                                val num = digitBuffer.toIntOrNull() ?: 0
+                                digitBuffer = ""
+                                tuneChannelByNumberNow(num)
+                                return@registerRemoteIntentHandler
+                            }
+                            val cur = BluetoothRemoteEngine.cursorFlow.value
+                            if (!cur.cursorVisible) {
+                                BluetoothRemoteEngine.revealCursorAndSync(visible = true)
+                                return@registerRemoteIntentHandler
+                            }
+                            if (cur.zone == BluetoothRemoteEngine.ZONE_TOP_NAV) {
+                                if (cur.topNavIndex == 5) {
+                                    showProjectionPanel = true
+                                } else {
+                                    GoogleTvTab.entries.getOrNull(cur.topNavIndex)?.let { activeTab = it }
+                                }
+                                return@registerRemoteIntentHandler
+                            }
+                            when (activeTab) {
+                                GoogleTvTab.FOR_YOU -> {
+                                    if (cur.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW) {
+                                        when (cur.filterIndex) {
+                                            0 -> activeTab = GoogleTvTab.LIVE_TV
+                                            1 -> {
+                                                activeMovieCategory = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW
+                                                activeTab = GoogleTvTab.MOVIES_CAST
+                                            }
+                                            2 -> openRealYouTubeNow()
+                                            3 -> showProjectionPanel = true
+                                        }
+                                    } else {
+                                        nationalShelf.getOrNull(cur.contentIndex)?.let { playChannelCardSmart(it) }
+                                    }
+                                }
+                                GoogleTvTab.LIVE_TV -> {
+                                    if (cur.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW) {
+                                        liveTvGroups.getOrNull(cur.filterIndex)?.let { liveTvSelectedGroup = it }
+                                    } else {
+                                        filteredLiveTvChannels.getOrNull(cur.contentIndex)?.let { ch ->
+                                            playChannelCardSmart(
+                                                QuickChannelCard(
+                                                    id = ch.id,
+                                                    badge = ch.group,
+                                                    title = ch.title,
+                                                    subtitle = ch.group,
+                                                    gradientStart = Color(0xFF1D4ED8),
+                                                    gradientEnd = Color(0xFF0F172A),
+                                                    command = ch.command,
+                                                    streamUrl = ch.streamUrl
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                GoogleTvTab.MOVIES_CAST -> {
+                                    remoteConfirmTick++
+                                }
+                                GoogleTvTab.APPS -> {
+                                    installedApps.getOrNull(cur.contentIndex)?.let { handleTvAppSelection(it) }
+                                }
+                                GoogleTvTab.REMOTE -> {
+                                    runDpadKey("CENTER")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1245,16 +1679,56 @@ internal fun DuyBoxUltraHome(
                         uiFormTier = uiFormTier,
                         activeTargetIp = activeTargetIp,
                         activeTargetName = activeTargetName,
+                        knownTvs = knownTvsStatus,
+                        sessionLocked = sessionLocked,
+                        previousChannelTitle = previousChannelByIp[activeTargetIp].orEmpty(),
+                        privateListeningActive = privateListeningActive,
                         externalTv = externalTv,
                         platformBadge = platform.shortBadge,
                         isTargetReachable = isActiveTargetReachable,
                         activeTvLive = activeTvLive,
-                        wakeName = wakeName,
                         installedApps = installedApps,
                         nationalChannels = nationalShelf,
                         sctvRegionalChannels = sctvAndRegionalShelf,
                         totalChannelCount = tvChannelsCatalog.size,
+                        homeMovies = homePreviewMovies,
+                        homeMoviesLoading = homeMoviesLoading,
                         liveHubSnapshot = liveHubSnapshot,
+                        onSelectTvQuick = selectTvTarget,
+                        onRecallPreviousChannel = {
+                            scope.launch {
+                                val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
+                                statusBanner = msg
+                            }
+                        },
+                        onTogglePrivateListening = {
+                            scope.launch {
+                                val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.togglePrivateListening(context)
+                                statusBanner = msg
+                            }
+                        },
+                        onOpenTimerPanel = { showTimerPanel = true },
+                        onOpenMovieCategory = { cat ->
+                            activeMovieCategory = cat
+                            activeTab = GoogleTvTab.MOVIES_CAST
+                        },
+                        onQuickClickHomeMovie = { movie ->
+                            if (movie.isSeries) {
+                                activeMovieCategory = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.SERIES
+                                activeTab = GoogleTvTab.MOVIES_CAST
+                            } else {
+                                scope.launch {
+                                    statusBanner = "🎬 Đang mở phim \"${movie.title}\"..."
+                                    val detail = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.fetchMovieDetail(movie.slug, movie.source)
+                                    val ep = detail?.firstPlayableEpisode()?.second
+                                    if (ep != null) {
+                                        castMovieHlsToTv("🎬 ${movie.title}", ep.m3u8Url)
+                                    } else {
+                                        activeTab = GoogleTvTab.MOVIES_CAST
+                                    }
+                                }
+                            }
+                        },
                         onResumeWatching = { cw ->
                             dispatchWithTvChoice(cw.title) { _, _ ->
                                 val (_, msg) = DuyTvLiveSyncEngine.resumeContinueWatchingOnTv(context, cw)
@@ -1279,33 +1753,10 @@ internal fun DuyBoxUltraHome(
                             }
                         },
                         onOpenTargetSelector = { showWirelessPanel = true },
-                        onOpenDuyTvHub = {
-                            if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                                val ok = CecAndTvControlBridge.launchDuyTvApp(context)
-                                statusBanner = if (ok) "🖥️ Đã mở DuyTV 4K 16:9 trên Tivi USB-HDMI!" else "⚠️ Chưa cài DuyTV"
-                            } else {
-                                dispatchWithTvChoice("DuyTV 4K Android TV") { ip, _ ->
-                                    if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                                        val ok = CecAndTvControlBridge.launchDuyTvApp(context)
-                                        if (ok) "📱 Đang mở DuyTV 4K..." else "⚠️ Chưa cài DuyTV"
-                                    } else {
-                                        activeTab = GoogleTvTab.LIVE_TV
-                                        val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "duytv", "DuyTV 4K")
-                                        msg
-                                    }
-                                }
-                            }
-                        },
+                        onOpenProjectionPanel = { showProjectionPanel = true },
+                        isProjectingToTv = isPresentationMounted || isZeroAppMenuOnTv,
+                        cursorState = tvCursor,
                         onOpenRealYouTube = openRealYouTubeNow,
-                        onOpenWirelessMirror = {
-                            val ext = externalTv
-                            if (ext != null && !isExternalTvWindow) {
-                                UniversalDisplayEngine.launchTvBoxOnExternalDisplay(context, ext)
-                                statusBanner = "🖥️ Đã phóng Google TV OS 16:9 lên Tivi USB-HDMI!"
-                            } else {
-                                statusBanner = WirelessTvCastEngine.openSystemWirelessCastOrSmartView(context)
-                            }
-                        },
                         onLaunchApp = handleTvAppSelection,
                         onOpenAllApps = { activeTab = GoogleTvTab.APPS },
                         onOpenLiveTab = { activeTab = GoogleTvTab.LIVE_TV },
@@ -1317,6 +1768,9 @@ internal fun DuyBoxUltraHome(
                         uiFormTier = uiFormTier,
                         targetTvName = if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) "Tivi USB-HDMI" else activeTargetName,
                         channels = tvChannelsCatalog,
+                        selectedGroup = liveTvSelectedGroup,
+                        onSelectGroup = { liveTvSelectedGroup = it },
+                        cursorState = tvCursor,
                         onPickChannel = { ch ->
                             playChannelCardSmart(
                                 QuickChannelCard(
@@ -1335,62 +1789,42 @@ internal fun DuyBoxUltraHome(
                     )
                 }
                 GoogleTvTab.MOVIES_CAST -> {
-                    GoogleTvMoviesAndCastTab(
-                        activeTargetName = activeTargetName,
-                        activeTargetIp = activeTargetIp,
-                        externalTv = externalTv,
-                        onRunTvCommand = { title, cmd ->
-                            if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                                CecAndTvControlBridge.launchDuyTvApp(context)
-                                statusBanner = "🖥️ Đã mở DuyTV 4K trên Tivi USB-HDMI ($title)"
-                            } else {
-                                dispatchWithTvChoice(title) { ip, _ ->
-                                    if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
-                                        CecAndTvControlBridge.launchDuyTvApp(context)
-                                        "📱 Đang mở DuyTV 4K ($title)..."
-                                    } else {
-                                        val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, cmd)
-                                        msg
-                                    }
+                    val movieGridMinDp = when (uiFormTier) {
+                        UiFormTier.LARGE_TABLET -> 172
+                        UiFormTier.COMPACT_LANDSCAPE -> 148
+                        UiFormTier.PHONE_PORTRAIT -> 136
+                        UiFormTier.COVER_SQUARE -> 124
+                    }
+                    GoogleTvNativeMoviesTab(
+                        targetTvName = if (externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP) "Tivi USB-HDMI" else activeTargetName,
+                        gridMinWidthDp = movieGridMinDp,
+                        selectedCategory = activeMovieCategory,
+                        cursorState = tvCursor,
+                        remoteConfirmTick = remoteConfirmTick,
+                        onMoviesLoaded = { loaded -> currentTabMovies = loaded },
+                        onSelectCategory = { activeMovieCategory = it },
+                        onVoiceSearchRequest = { deliverQuery ->
+                            VoiceAntiNoiseBridge.startVietnameseVoiceCapture(
+                                context = context,
+                                scope = scope,
+                                onStatus = { s -> statusBanner = s },
+                                onTranscript = { spoken ->
+                                    val clean = DuyAiBrainEngine.stripWakeWord(spoken, wakeName)
+                                        .replace(Regex("""^(?:tìm phim|mở phim|xem phim)\s+""", RegexOption.IGNORE_CASE), "")
+                                        .trim()
+                                    if (clean.isNotEmpty()) deliverQuery(clean)
                                 }
-                            }
+                            )
                         },
-                        onOpenRealYouTube = openRealYouTubeNow,
-                        onPickLocalPhotoVideo = { quickPhotoVideoCaster.launch(arrayOf("image/*", "video/*")) },
-                        onOpenSmartViewMirror = {
-                            statusBanner = WirelessTvCastEngine.openSystemWirelessCastOrSmartView(context)
-                        },
-                        onLaunchExternalHdmi = {
-                            val ext = externalTv
-                            if (ext != null) {
-                                UniversalDisplayEngine.launchTvBoxOnExternalDisplay(context, ext)
-                                statusBanner = "🖥️ Đã phóng giao diện Google TV 16:9 lên màn hình HDMI (${ext.resolutionLabel()})!"
-                            } else {
-                                statusBanner = "🔌 Hãy cắm cáp USB-C to HDMI vào điện thoại — DuyBox sẽ tự phóng 16:9 4K lên Tivi!"
-                                Toast.makeText(context, statusBanner, Toast.LENGTH_LONG).show()
-                            }
-                        },
-                        onCastDirectUrlOrText = { raw ->
-                            dispatchWithTvChoice("Chiếu lên Tivi") { _, _ ->
-                                val (_, msg) = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
-                                    WirelessTvCastEngine.castVideoUrlToActiveTv(
-                                        context,
-                                        raw,
-                                        "Chiếu từ DuyBox",
-                                        usePhoneProxy = !WirelessTvCastEngine.isYouTubeUrl(raw)
-                                    )
-                                } else {
-                                    WirelessTvCastEngine.sendCommandToActiveTv(context, raw)
-                                }
-                                msg
-                            }
-                        }
+                        onCastMovieStream = castMovieHlsToTv,
+                        onStatusMessage = { msg -> statusBanner = msg }
                     )
                 }
                 GoogleTvTab.APPS -> {
                     GoogleTvAppsGridTab(
                         uiFormTier = uiFormTier,
                         apps = installedApps,
+                        cursorState = tvCursor,
                         targetLabel = when {
                             externalTv != null && activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ->
                                 "Tivi USB-HDMI (${externalTv!!.resolutionLabel()})"
@@ -1405,14 +1839,24 @@ internal fun DuyBoxUltraHome(
                         uiFormTier = uiFormTier,
                         wakeName = wakeName,
                         isMuted = isMuted,
+                        previousChannelTitle = previousChannelByIp[activeTargetIp].orEmpty(),
                         isAtvPaired = AtvRemoteV2Client.isPaired(context, activeTargetIp),
                         onCommand = runRemoteCmd,
                         onDpad = runDpadKey,
                         onToggleMute = {
-                            isMuted = !isMuted
-                            runRemoteCmd(if (isMuted) "tắt tiếng" else "bật tiếng")
+                            val targetMute = !isMuted
+                            isMuted = targetMute
+                            runRemoteCmd(if (targetMute) "tắt tiếng" else "bật tiếng")
                         },
-                        onOpenTv = launchWatchNow,
+                        onRecallPrevChannel = {
+                            scope.launch {
+                                val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
+                                statusBanner = msg
+                            }
+                        },
+                        onOpenTimers = { showTimerPanel = true },
+                        onOpenTv = { activeTab = GoogleTvTab.LIVE_TV },
+                        onOpenMovies = { activeTab = GoogleTvTab.MOVIES_CAST },
                         onOpenYouTube = openRealYouTubeNow,
                         onOpenAtvPinPairing = { showAtvPinPanel = true },
                         onVoice = startVoiceCommand
@@ -1421,22 +1865,32 @@ internal fun DuyBoxUltraHome(
             }
         }
 
-        // Sharp 0–9 Channel Dialer OSD
+        // Sharp / SHIELD 0–9 Channel Dialer OSD (kèm tên đài xem trước & chốt tức thì khi bấm OK)
         if (digitBuffer.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .background(Color(0xEE000000), RoundedCornerShape(14.dp))
+                    .background(Color(0xF0020617), RoundedCornerShape(14.dp))
                     .border(2.dp, Color(0xFF00E676), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .padding(horizontal = 20.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = "KÊNH #$digitBuffer",
-                    color = Color(0xFF00E676),
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Black,
-                    fontFamily = FontFamily.Monospace
-                )
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "📺 KÊNH #$digitBuffer",
+                        color = Color(0xFF00E676),
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (digitPreviewCh.isNotBlank()) {
+                        Text(
+                            text = "▶ $digitPreviewCh (Bấm OK mở ngay)",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
@@ -1751,6 +2205,54 @@ internal fun DuyBoxUltraHome(
             )
         }
 
+        if (showTimerPanel) {
+            DualSleepWakeTimerOverlay(
+                targetTvName = activeTargetName,
+                sleepRemainingSec = sleepRemainingSec,
+                wakeRemainingSec = wakeRemainingSec,
+                wakeChannelLabel = wakeChannelLabel,
+                onArmSleepMinutes = { mins ->
+                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.armSleepTimer(context, mins)
+                },
+                onArmWakeMinutes = { mins, chCmd, chLabel ->
+                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.armWakeTimerMinutes(context, mins, chCmd, chLabel)
+                },
+                onArmWakeClock = { hr, mn, chCmd, chLabel ->
+                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.armWakeTimerAtClock(context, hr, mn, chCmd, chLabel)
+                },
+                onClose = { showTimerPanel = false }
+            )
+        }
+
+        if (showProjectionPanel) {
+            TvBoxProjectionAndRemoteOverlay(
+                targetTvName = activeTargetName,
+                isWifiTvSelected = activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP,
+                isPresentation60fpsActive = isPresentationMounted,
+                isZeroAppMenuOnTv = isZeroAppMenuOnTv,
+                connectedRemotes = connectedRemotes,
+                onProjectZeroAppDashboardNow = {
+                    showProjectionPanel = false
+                    triggerZeroAppDashboardProjection()
+                },
+                onOpenWirelessDisplay60fps = {
+                    showProjectionPanel = false
+                    statusBanner = WirelessTvCastEngine.openSystemWirelessCastOrSmartView(context)
+                },
+                onEnableOledBlackoutTrackpad = {
+                    showProjectionPanel = false
+                    (context as? ComponentActivity)?.let { act ->
+                        DuyBoxTvPresentationEngine.setOledBlackoutRemoteMode(act, true)
+                    }
+                },
+                onOpenBluetoothRemotePairing = {
+                    showProjectionPanel = false
+                    statusBanner = BluetoothRemoteEngine.openBluetoothPairingSettings(context)
+                },
+                onClose = { showProjectionPanel = false }
+            )
+        }
+
         if (showAtvPinPanel) {
             AtvPinPairingOverlay(
                 targetIp = activeTargetIp,
@@ -1769,6 +2271,25 @@ internal fun DuyBoxUltraHome(
                 VoiceAntiNoiseBridge.dismissLiveOverlay()
             }
         )
+        // Màn Đen OLED 0W Trên Điện Thoại Khi Đã Chiếu Lên Tivi & Cầm Remote Bluetooth Điều Khiển Từ Sofa
+        if (isOledBlackout && !isExternalTvWindow) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable {
+                        (context as? ComponentActivity)?.let { act ->
+                            DuyBoxTvPresentationEngine.setOledBlackoutRemoteMode(act, false)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("📺 Đang chiếu DuyBox TV Box lên $activeTargetName", color = Color(0xFF475569), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("🎮 Cầm Remote Bluetooth điều khiển trực tiếp · Chạm màn hình để bật sáng lại", color = Color(0xFF334155), fontSize = 10.5.sp)
+                }
+            }
+        }
     }
 }
 
@@ -1941,23 +2462,35 @@ private fun TvBoxLauncherContent(
     uiFormTier: UiFormTier,
     activeTargetIp: String,
     activeTargetName: String,
+    knownTvs: List<WirelessTvCastEngine.LinkedTvQuickStatus>,
+    sessionLocked: Boolean,
+    previousChannelTitle: String,
+    privateListeningActive: Boolean,
     externalTv: UniversalDisplayEngine.ExternalDisplayInfo?,
     platformBadge: String,
     isTargetReachable: Boolean,
     activeTvLive: CecAndTvControlBridge.DuyTvLiveStatus,
-    wakeName: String,
     installedApps: List<InstalledTvAppsCatalog.TvAppEntry>,
     nationalChannels: List<QuickChannelCard>,
     sctvRegionalChannels: List<QuickChannelCard>,
     totalChannelCount: Int,
+    homeMovies: List<com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieSummary>,
+    homeMoviesLoading: Boolean,
     liveHubSnapshot: DuyTvLiveSyncEngine.LiveHubSnapshot,
+    onSelectTvQuick: (String, String) -> Unit,
+    onRecallPreviousChannel: () -> Unit,
+    onTogglePrivateListening: () -> Unit,
+    onOpenTimerPanel: () -> Unit,
+    onOpenMovieCategory: (com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory) -> Unit,
+    onQuickClickHomeMovie: (com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieSummary) -> Unit,
     onResumeWatching: (DuyTvLiveSyncEngine.ContinueWatchingEntry) -> Unit,
     onPlayFootballMatch: (DuyTvLiveSyncEngine.LiveFootballEntry) -> Unit,
     onRefreshLiveHub: () -> Unit,
     onOpenTargetSelector: () -> Unit,
-    onOpenDuyTvHub: () -> Unit,
+    onOpenProjectionPanel: () -> Unit = {},
+    isProjectingToTv: Boolean = false,
+    cursorState: BluetoothRemoteEngine.TvCursorState = BluetoothRemoteEngine.TvCursorState(),
     onOpenRealYouTube: () -> Unit,
-    onOpenWirelessMirror: () -> Unit,
     onLaunchApp: (InstalledTvAppsCatalog.TvAppEntry) -> Unit,
     onOpenAllApps: () -> Unit,
     onOpenLiveTab: () -> Unit,
@@ -1965,41 +2498,18 @@ private fun TvBoxLauncherContent(
 ) {
     val isLocal = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
     val hasHdmi = externalTv != null
-    val heroTitle = activeTvLive.title.ifBlank { "Google TV Box · DuyTV 4K & YouTube Trực Tiếp" }
+    val heroTitle = activeTvLive.title.ifBlank { "Siêu TV Box · Truyền Hình HD · Kho Phim & YouTube" }
     val heroSub = when {
         hasHdmi && isLocal ->
             "Đang xuất thẳng 16:9 qua cáp USB-C to HDMI (${externalTv!!.resolutionLabel()} · $platformBadge)"
-        !isLocal && activeTvLive.playing && activeTvLive.episode.isNotBlank() ->
-            "${activeTvLive.episode} · Đang phát không dây trên $activeTargetName"
+        !isLocal && activeTvLive.playing ->
+            "Đang phát trực tiếp trên $activeTargetName (${activeTvLive.wifiHealthBadge().ifBlank { activeTargetIp }})"
         !isLocal && isTargetReachable ->
-            "Wi-Fi cùng mạng → $activeTargetName · Bấm hoặc nói \"Mở YouTube\" để mở YouTube 4K trên Tivi & điều khiển đồng bộ!"
+            "Đã kết nối $activeTargetName ($activeTargetIp) · Bấm Kênh, Phim hoặc Mở YouTube mặc định bên dưới"
         !isLocal ->
-            "$activeTargetName ($activeTargetIp) đang nghỉ — bấm kênh hoặc DuyTV để đánh thức Tivi"
+            "$activeTargetName ($activeTargetIp) đang chờ bật — bấm kênh hoặc phim bất kỳ để tự đánh thức Tivi"
         else ->
-            "Cắm cáp USB-C to HDMI vào Tivi Google hoặc chọn Tivi Wi-Fi phía trên để biến máy thành Siêu TV Box!"
-    }
-    val linkBadgeText = when {
-        hasHdmi && isLocal -> "🖥️ USB-C TO HDMI: ${externalTv!!.resolutionLabel()}"
-        isLocal -> "📱 CHẾ ĐỘ MÁY NÀY · BẤM CHỌN TIVI WI-FI HOẶC CẮM USB-HDMI"
-        isTargetReachable -> "🟢 WI-FI CÙNG MẠNG: ${activeTargetName.uppercase(Locale.ROOT)} ($activeTargetIp)"
-        else -> "⚪ ĐÃ GHIM: ${activeTargetName.uppercase(Locale.ROOT)} ($activeTargetIp) · CHỜ THỨC"
-    }
-    val linkBadgeBg = when {
-        hasHdmi && isLocal -> Color(0x3316A34A)
-        isLocal -> Color(0x330EA5E9)
-        isTargetReachable -> Color(0x3316A34A)
-        else -> Color(0x33D97706)
-    }
-    val linkBadgeBorder = when {
-        hasHdmi && isLocal -> Color(0xFF4ADE80)
-        isLocal -> Color(0xFF38BDF8)
-        isTargetReachable -> Color(0xFF4ADE80)
-        else -> Color(0xFFFBBF24)
-    }
-    val watchBtnLabel = when {
-        hasHdmi && isLocal -> "📺 MỞ DUYTV 4K LÊN HDMI"
-        isLocal -> "📺 MỞ DUYTV 4K"
-        else -> "📺 MỞ DUYTV TRÊN ${activeTargetName.uppercase(Locale.ROOT)}"
+            "Chọn Tivi Wi-Fi hoặc cắm cáp USB-C to HDMI để phát Truyền hình, Kho Phim & YouTube!"
     }
 
     Column(
@@ -2008,55 +2518,24 @@ private fun TvBoxLauncherContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. HERO BANNER CHUẨN GOOGLE TV (LAUNCHERX)
+        // 1. BANNER CHÍNH GỌN RÕ RÀNG: 3 NÚT TRỌNG TÂM (TRUYỀN HÌNH · KHO PHIM · YOUTUBE MẶC ĐỊNH)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(
                     Brush.linearGradient(
                         listOf(Color(0xFF1E1B4B), Color(0xFF172554), Color(0xFF0F172A))
                     )
                 )
-                .border(1.dp, Color(0x4460A5FA), RoundedCornerShape(18.dp))
-                .padding(horizontal = 15.dp, vertical = 12.dp)
+                .border(1.dp, Color(0x4460A5FA), RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 11.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(linkBadgeBg)
-                            .border(1.dp, linkBadgeBorder, RoundedCornerShape(999.dp))
-                            .clickable(onClick = onOpenTargetSelector)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = linkBadgeText,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
-                        )
-                    }
-                    if (activeTvLive.playing) {
-                        Text(
-                            text = "● ĐANG PHÁT",
-                            color = Color(0xFF4ADE80),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-                }
-
                 Text(
                     text = heroTitle,
                     color = Color.White,
-                    fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 21.sp else 18.sp,
+                    fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 20.sp else 17.sp,
                     fontWeight = FontWeight.Black,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2074,27 +2553,125 @@ private fun TvBoxLauncherContent(
                     modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
                     HeroPillButton(
-                        label = watchBtnLabel,
-                        bgColor = Color(0xFFE50914),
-                        onClick = onOpenDuyTvHub
+                        label = "📡 Xem Truyền Hình",
+                        bgColor = Color(0xFF0284C7),
+                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 0,
+                        onClick = onOpenLiveTab
                     )
                     HeroPillButton(
-                        label = if (hasHdmi || isLocal) "▶️ Mở YouTube 4K" else "▶️ YouTube 4K Trên $activeTargetName",
-                        bgColor = Color(0xFFB91C1C),
+                        label = "🎬 Vào Kho Phim",
+                        bgColor = Color(0xFFD97706),
+                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 1,
+                        onClick = { onOpenMovieCategory(com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW) }
+                    )
+                    HeroPillButton(
+                        label = "▶️ Mở YouTube",
+                        bgColor = Color(0xFFDC2626),
                         borderColor = Color(0x88FCA5A5),
+                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 2,
                         onClick = onOpenRealYouTube
                     )
                     HeroPillButton(
-                        label = if (hasHdmi) "🖥️ Phóng 16:9 USB-HDMI" else "🪞 Phản Chiếu Màn Hình TV",
-                        bgColor = Color(0xFF1E293B),
-                        borderColor = Color(0x6638BDF8),
-                        onClick = onOpenWirelessMirror
+                        label = if (isProjectingToTv) "🟢 Đang Chiếu Lên TV" else "📺 Chiếu Lên Tivi",
+                        bgColor = if (isProjectingToTv) Color(0xFF059669) else Color(0xFF4F46E5),
+                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 3,
+                        onClick = onOpenProjectionPanel
                     )
                 }
             }
         }
 
-        // 1B. KHAY ĐỒNG BỘ TRỰC TIẾP "▶️ XEM TIẾP TỪ TIVI" & "⚽ LỊCH BÓNG ĐÁ TRỰC TIẾP"
+        // 1B. HÀNG PHÍM NHANH TINH GỌN (ĐỔI TV 1 CHẠM · KÊNH TRƯỚC · TAI NGHE ĐÊM · HẸN GIỜ)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            knownTvs.forEach { tv ->
+                val sel = sessionLocked && activeTargetIp == tv.ip
+                val dot = if (tv.reachable) "🟢" else "⚪"
+                TargetChip(
+                    label = "${if (sel) "✓ " else ""}$dot ${tv.friendlyName}",
+                    selected = sel,
+                    onClick = { onSelectTvQuick(tv.ip, tv.friendlyName) }
+                )
+            }
+            TargetChip(
+                label = if (previousChannelTitle.isNotBlank()) "↺ ${previousChannelTitle.take(12)}" else "↺ Kênh trước",
+                selected = false,
+                onClick = onRecallPreviousChannel
+            )
+            TargetChip(
+                label = if (privateListeningActive) "🎧 Tai nghe: BẬT" else "🎧 Tai nghe đêm",
+                selected = privateListeningActive,
+                onClick = onTogglePrivateListening
+            )
+            TargetChip(
+                label = "⏰ Hẹn tắt / bật",
+                selected = false,
+                onClick = onOpenTimerPanel
+            )
+            TargetChip(
+                label = "🔍 Quét TV",
+                selected = false,
+                onClick = onOpenTargetSelector
+            )
+        }
+
+        // 2. KỆ TRUYỀN HÌNH QUỐC GIA & MIỀN NAM (VTV · HTV7 · HTV9 · THVL)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("📡 TRUYỀN HÌNH VTV · HTV7 · HTV9 · THVL", color = Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    text = "Tất cả $totalChannelCount kênh →",
+                    color = Color(0xFF4ADE80),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable(onClick = onOpenLiveTab)
+                )
+            }
+            val homeChannelsRowState = rememberLazyListState()
+            LaunchedEffect(cursorState.zone, cursorState.contentIndex, nationalChannels.size) {
+                if (cursorState.cursorVisible &&
+                    cursorState.zone == BluetoothRemoteEngine.ZONE_CONTENT &&
+                    cursorState.contentIndex in nationalChannels.indices
+                ) {
+                    runCatching { homeChannelsRowState.animateScrollToItem(cursorState.contentIndex) }
+                }
+            }
+            LazyRow(
+                state = homeChannelsRowState,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                itemsIndexed(nationalChannels, key = { _, it -> it.id }) { idx, card ->
+                    val remFocused = cursorState.cursorVisible &&
+                        cursorState.zone == BluetoothRemoteEngine.ZONE_CONTENT &&
+                        cursorState.contentIndex == idx
+                    ChannelPosterTile(
+                        card = card,
+                        uiFormTier = uiFormTier,
+                        isRemoteFocused = remFocused,
+                        onClick = { onSelectChannel(card) }
+                    )
+                }
+            }
+        }
+
+        // 3. KỆ KHO PHIM THẬT (POSTER MỚI CẬP NHẬT · PHIM CHIẾU RẠP · PHIM LẺ · PHIM BỘ)
+        HomeMoviesPreviewShelf(
+            movies = homeMovies,
+            loading = homeMoviesLoading,
+            posterWidthDp = if (uiFormTier == UiFormTier.LARGE_TABLET) 144 else 118,
+            onOpenMovieCategory = onOpenMovieCategory,
+            onClickMovie = onQuickClickHomeMovie
+        )
+
+        // 4. LỊCH BÓNG ĐÁ TRỰC TIẾP & XEM TIẾP
         ContinueWatchingAndLiveFootballSection(
             snapshot = liveHubSnapshot,
             targetTvName = activeTargetName,
@@ -2103,113 +2680,44 @@ private fun TvBoxLauncherContent(
             onRefreshHub = onRefreshLiveHub
         )
 
-        // 2. HÀNG ỨNG DỤNG GOOGLE TV BOX (YOUTUBE MỞ THẲNG YOUTUBE THẬT CỦA ĐIỆN THOẠI / HDMI 16:9!)
+        // 5. KỆ SCTV CÁP & ĐÀI ĐỊA PHƯƠNG
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when {
-                        hasHdmi && isLocal -> "ỨNG DỤNG TV BOX (XUẤT LÊN TIVI USB-HDMI 16:9)"
-                        isLocal -> "ỨNG DỤNG GOOGLE TV BOX"
-                        else -> "ỨNG DỤNG TV & YOUTUBE LIÊN KẾT (${activeTargetName.uppercase(Locale.ROOT)})"
-                    },
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.6.sp
-                )
-                Text(
-                    text = "Tất cả (${installedApps.size}) →",
-                    color = Color(0xFF38BDF8),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable(onClick = onOpenAllApps)
-                )
-            }
-            val appsRowState = rememberLazyListState()
-            LaunchedEffect(installedApps.size) {
-                if (installedApps.isNotEmpty()) appsRowState.scrollToItem(0)
-            }
-            val maxQuickApps = if (uiFormTier == UiFormTier.LARGE_TABLET) 14 else 10
-            LazyRow(
-                state = appsRowState,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
-            ) {
-                items(installedApps.take(maxQuickApps), key = { it.packageName }) { app ->
-                    AppDockTile(app = app, uiFormTier = uiFormTier, onClick = { onLaunchApp(app) })
-                }
-                if (installedApps.isNotEmpty()) {
-                    item(key = "all_apps_more") {
-                        val inter = remember { MutableInteractionSource() }
-                        val foc by inter.collectIsFocusedAsState()
-                        Column(
-                            modifier = Modifier
-                                .size(width = 86.dp, height = 92.dp)
-                                .scale(if (foc) 1.07f else 1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(if (foc) Color(0xFF0284C7) else Color(0xFF151E30))
-                                .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x3394A3B8), RoundedCornerShape(16.dp))
-                                .clickable(interactionSource = inter, indication = null, onClick = onOpenAllApps)
-                                .padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text("⊞", color = Color.White, fontSize = 26.sp)
-                            Spacer(Modifier.height(4.dp))
-                            Text("Tất cả App", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. KỆ GOOGLE TV 1: VTV QUỐC GIA · HTV · THVL
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("TRUYỀN HÌNH VTV · HTV · THVL", color = Color(0xFFCBD5E1), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
-                Text(
-                    text = "Lịch phát sóng $totalChannelCount kênh →",
-                    color = Color(0xFF4ADE80),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable(onClick = onOpenLiveTab)
-                )
-            }
+            Text("📺 TRUYỀN HÌNH CÁP SCTV & ĐÀI ĐỊA PHƯƠNG", color = Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 2.dp)
             ) {
-                items(nationalChannels, key = { it.id }) { card ->
-                    ChannelPosterTile(card = card, uiFormTier = uiFormTier, onClick = { onSelectChannel(card) })
-                }
-            }
-        }
-
-        // 4. KỆ GOOGLE TV 2: SCTV CÁP · RẠP PHIM 4K · BÓNG ĐÁ & ĐÀI TỈNH
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("SCTV CÁP · RẠP PHIM 4K · BÓNG ĐÁ & ĐỊA PHƯƠNG", color = Color(0xFFCBD5E1), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp)
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 2.dp)
-            ) {
-                item(key = "cinema_4k") {
-                    val movieCard = QuickChannelCard("movies", "🎬 RẠP PHIM 4K", "Kho Phim 4K", "Phim chiếu rạp mới", Color(0xFFB45309), Color(0xFF451A03), command = "mở phim")
-                    ChannelPosterTile(card = movieCard, uiFormTier = uiFormTier, onClick = { onSelectChannel(movieCard) })
-                }
-                item(key = "football_live") {
-                    val sportCard = QuickChannelCard("sport", "⚽ TRỰC TIẾP", "Bóng Đá", "Các trận cầu nóng", Color(0xFF15803D), Color(0xFF052E16), command = "mở bóng đá")
-                    ChannelPosterTile(card = sportCard, uiFormTier = uiFormTier, onClick = { onSelectChannel(sportCard) })
-                }
                 items(sctvRegionalChannels, key = { it.id }) { card ->
                     ChannelPosterTile(card = card, uiFormTier = uiFormTier, onClick = { onSelectChannel(card) })
+                }
+            }
+        }
+
+        // 6. HÀNG ỨNG DỤNG NHANH
+        if (installedApps.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("⊞ ỨNG DỤNG (${installedApps.size})", color = Color(0xFFCBD5E1), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = "Xem tất cả →",
+                        color = Color(0xFF38BDF8),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable(onClick = onOpenAllApps)
+                    )
+                }
+                val maxQuickApps = if (uiFormTier == UiFormTier.LARGE_TABLET) 14 else 10
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    items(installedApps.take(maxQuickApps), key = { it.packageName }) { app ->
+                        AppDockTile(app = app, uiFormTier = uiFormTier, onClick = { onLaunchApp(app) })
+                    }
                 }
             }
         }
@@ -2223,12 +2731,15 @@ private fun GoogleTvLiveChannelsTab(
     uiFormTier: UiFormTier,
     targetTvName: String,
     channels: List<YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem>,
+    selectedGroup: String = "Tất cả",
+    onSelectGroup: (String) -> Unit = {},
+    cursorState: BluetoothRemoteEngine.TvCursorState = BluetoothRemoteEngine.TvCursorState(),
     onPickChannel: (YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem) -> Unit,
     onCommand: (String) -> Unit
 ) {
-    var selectedGroup by remember { mutableStateOf("Tất cả") }
     var searchQuery by remember { mutableStateOf("") }
     val groups = listOf("Tất cả", "VTV", "SCTV", "HTV & THVL", "Đài Tỉnh")
+    val gridState = rememberLazyGridState()
 
     val filtered = remember(channels, selectedGroup, searchQuery) {
         val q = searchQuery.trim().lowercase(Locale.ROOT)
@@ -2245,17 +2756,30 @@ private fun GoogleTvLiveChannelsTab(
         }
     }
 
+    LaunchedEffect(cursorState.zone, cursorState.contentIndex, filtered.size) {
+        if (cursorState.cursorVisible &&
+            cursorState.zone == BluetoothRemoteEngine.ZONE_CONTENT &&
+            cursorState.contentIndex in filtered.indices
+        ) {
+            runCatching { gridState.animateScrollToItem(cursorState.contentIndex) }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            groups.forEach { grp ->
+            groups.forEachIndexed { gIdx, grp ->
+                val grpFocused = cursorState.cursorVisible &&
+                    cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW &&
+                    cursorState.filterIndex == gIdx
                 ModeTabPill(
                     label = if (grp == "Tất cả") "📡 Tất cả (${channels.size})" else grp,
                     selected = selectedGroup == grp,
-                    onClick = { selectedGroup = grp }
+                    isRemoteFocused = grpFocused,
+                    onClick = { onSelectGroup(grp) }
                 )
             }
             SmallBtn("⏮ Kênh-") { onCommand("kênh trước") }
@@ -2267,19 +2791,24 @@ private fun GoogleTvLiveChannelsTab(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            label = { Text("Tìm nhanh kênh truyền hình (VTV1, VTV3, SCTV14, HTV7, THVL1...) → phát trên $targetTvName") },
+            label = { Text("Tìm nhanh kênh hoặc bấm phím số 01..31 trên Remote Bluetooth → phát trên $targetTvName") },
             singleLine = true,
             colors = darkTextFieldColors(),
             modifier = Modifier.fillMaxWidth()
         )
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = uiFormTier.channelGridMinDp.dp),
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(filtered, key = { it.id }) { ch ->
+            itemsIndexed(filtered, key = { _, it -> it.id }) { idx, ch ->
+                val chNumber = (channels.indexOfFirst { it.id == ch.id } + 1).coerceAtLeast(1)
+                val remFocused = cursorState.cursorVisible &&
+                    cursorState.zone == BluetoothRemoteEngine.ZONE_CONTENT &&
+                    cursorState.contentIndex == idx
                 val isSctv = ch.group.contains("SCTV", true)
                 val isHtv = ch.group.contains("HTV", true) || ch.group.contains("THVL", true)
                 val bg1 = when {
@@ -2293,15 +2822,22 @@ private fun GoogleTvLiveChannelsTab(
                 Column(
                     modifier = Modifier
                         .height(74.dp)
+                        .tvRemoteFocusRing(remFocused, RoundedCornerShape(13.dp))
                         .scale(if (foc) 1.05f else 1f)
                         .clip(RoundedCornerShape(13.dp))
                         .background(Brush.linearGradient(listOf(bg1, Color(0xFF0F172A))))
                         .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x4493C5FD), RoundedCornerShape(13.dp))
-                        .clickable(interactionSource = inter, indication = null) { onPickChannel(ch) }
+                        .clickable(interactionSource = inter, indication = null) {
+                            BluetoothRemoteEngine.revealCursorAndSync(
+                                zone = BluetoothRemoteEngine.ZONE_CONTENT,
+                                contentIndex = idx
+                            )
+                            onPickChannel(ch)
+                        }
                         .padding(horizontal = 11.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(ch.group, color = Color(0xFFBAE6FD), fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("#%02d · %s".format(chNumber, ch.group), color = Color(0xFFBAE6FD), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     Text(ch.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -2427,13 +2963,23 @@ private fun GoogleTvMoviesAndCastTab(
 private fun GoogleTvAppsGridTab(
     uiFormTier: UiFormTier,
     apps: List<InstalledTvAppsCatalog.TvAppEntry>,
+    cursorState: BluetoothRemoteEngine.TvCursorState = BluetoothRemoteEngine.TvCursorState(),
     targetLabel: String,
     onLaunchApp: (InstalledTvAppsCatalog.TvAppEntry) -> Unit
 ) {
     var appFilter by remember { mutableStateOf("") }
+    val gridState = rememberLazyGridState()
     val shown = remember(apps, appFilter) {
         val q = appFilter.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) apps else apps.filter { it.label.lowercase(Locale.ROOT).contains(q) || it.packageName.lowercase(Locale.ROOT).contains(q) }
+    }
+    LaunchedEffect(cursorState.zone, cursorState.contentIndex, shown.size) {
+        if (cursorState.cursorVisible &&
+            cursorState.zone == BluetoothRemoteEngine.ZONE_CONTENT &&
+            cursorState.contentIndex in shown.indices
+        ) {
+            runCatching { gridState.animateScrollToItem(cursorState.contentIndex) }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2446,13 +2992,22 @@ private fun GoogleTvAppsGridTab(
             modifier = Modifier.fillMaxWidth()
         )
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = uiFormTier.appGridMinDp.dp),
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(shown, key = { it.packageName }) { app ->
-                AppDockTile(app = app, uiFormTier = uiFormTier, onClick = { onLaunchApp(app) })
+            itemsIndexed(shown, key = { _, it -> it.packageName }) { idx, app ->
+                val remFocused = cursorState.cursorVisible &&
+                    cursorState.zone == BluetoothRemoteEngine.ZONE_CONTENT &&
+                    cursorState.contentIndex == idx
+                AppDockTile(
+                    app = app,
+                    uiFormTier = uiFormTier,
+                    isRemoteFocused = remFocused,
+                    onClick = { onLaunchApp(app) }
+                )
             }
         }
     }
@@ -2462,6 +3017,7 @@ private fun GoogleTvAppsGridTab(
 private fun AppDockTile(
     app: InstalledTvAppsCatalog.TvAppEntry,
     uiFormTier: UiFormTier = UiFormTier.COMPACT_LANDSCAPE,
+    isRemoteFocused: Boolean = false,
     onClick: () -> Unit
 ) {
     val inter = remember { MutableInteractionSource() }
@@ -2472,6 +3028,7 @@ private fun AppDockTile(
     Column(
         modifier = Modifier
             .size(width = tileW, height = tileH)
+            .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(16.dp))
             .scale(if (foc) 1.08f else 1f)
             .clip(RoundedCornerShape(16.dp))
             .background(if (foc) Color(0xFF1E3A5F) else Color(0xFF151E30))
@@ -2518,6 +3075,7 @@ private fun AppDockTile(
 private fun ChannelPosterTile(
     card: QuickChannelCard,
     uiFormTier: UiFormTier = UiFormTier.COMPACT_LANDSCAPE,
+    isRemoteFocused: Boolean = false,
     onClick: () -> Unit
 ) {
     val inter = remember { MutableInteractionSource() }
@@ -2525,6 +3083,7 @@ private fun ChannelPosterTile(
     Column(
         modifier = Modifier
             .size(width = uiFormTier.posterWidthDp.dp, height = uiFormTier.posterHeightDp.dp)
+            .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(14.dp))
             .scale(if (foc) 1.06f else 1f)
             .clip(RoundedCornerShape(14.dp))
             .background(Brush.linearGradient(listOf(card.gradientStart, card.gradientEnd)))
@@ -2554,11 +3113,15 @@ private fun SmartTvRemoteContent(
     uiFormTier: UiFormTier,
     wakeName: String,
     isMuted: Boolean,
+    previousChannelTitle: String,
     isAtvPaired: Boolean,
     onCommand: (String) -> Unit,
     onDpad: (String) -> Unit,
     onToggleMute: () -> Unit,
+    onRecallPrevChannel: () -> Unit,
+    onOpenTimers: () -> Unit,
     onOpenTv: () -> Unit,
+    onOpenMovies: () -> Unit,
     onOpenYouTube: () -> Unit,
     onOpenAtvPinPairing: () -> Unit,
     onVoice: () -> Unit
@@ -2668,10 +3231,13 @@ private fun SmartTvRemoteContent(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SmallBtn("⏪ Lùi 15s") { onCommand("tua lùi 15 giây") }
-            SmallBtn("⏯ Phát / Dừng") { onCommand("tạm dừng") }
-            SmallBtn("⏩ Tới 15s") { onCommand("tua tới 15 giây") }
-            SmallBtn("▶️ Mở YouTube Thật") { onOpenYouTube() }
+            SmallBtn("⏪ Lùi 30s") { onCommand("tua lùi 30 giây") }
+            SmallBtn("⏯ Phát / Tiếp") { onCommand("phát dừng") }
+            SmallBtn("⏩ Tới 30s") { onCommand("tua tới 30 giây") }
+            SmallBtn(if (previousChannelTitle.isNotBlank()) "↺ ${previousChannelTitle.take(10)}" else "↺ Kênh cũ") { onRecallPrevChannel() }
+            SmallBtn("⏰ Hẹn giờ") { onOpenTimers() }
+            SmallBtn("🎬 Kho Phim") { onOpenMovies() }
+            SmallBtn("▶️ YouTube") { onOpenYouTube() }
             SmallBtn(if (isAtvPaired) "✅ Google TV (:6466)" else "🔐 Ghép PIN TV (:6466)") { onOpenAtvPinPairing() }
         }
 
@@ -2780,20 +3346,28 @@ private fun TargetChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ModeTabPill(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ModeTabPill(
+    label: String,
+    selected: Boolean,
+    isRemoteFocused: Boolean = false,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier
+            .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(999.dp))
             .clip(RoundedCornerShape(999.dp))
-            .background(if (selected) Color(0xFF0284C7) else Color.Transparent)
+            .background(if (selected) Color(0xFF0284C7) else Color(0xFF131C2E))
+            .border(1.dp, if (selected) Color(0xFF7DD3FC) else Color(0x33475569), RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 5.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) Color.White else Color(0xFF94A3B8),
+            color = if (selected) Color.White else Color(0xFFCBD5E1),
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -2803,12 +3377,14 @@ private fun HeroPillButton(
     label: String,
     bgColor: Color,
     borderColor: Color = Color(0x44FFFFFF),
+    isRemoteFocused: Boolean = false,
     onClick: () -> Unit
 ) {
     val inter = remember { MutableInteractionSource() }
     val foc by inter.collectIsFocusedAsState()
     Box(
         modifier = Modifier
+            .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(999.dp))
             .scale(if (foc) 1.05f else 1f)
             .clip(RoundedCornerShape(999.dp))
             .background(bgColor)

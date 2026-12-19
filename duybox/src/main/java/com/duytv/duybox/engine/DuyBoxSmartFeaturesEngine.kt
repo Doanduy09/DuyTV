@@ -41,6 +41,9 @@ object DuyBoxSmartFeaturesEngine {
     private const val TAG = "DuyBoxSmartFeatures"
     private const val PREFS = "duybox_smart_features_prefs"
     private const val KEY_SLEEP_DEADLINE_MS = "sleep_timer_deadline_ms"
+    private const val KEY_WAKE_DEADLINE_MS = "wake_timer_deadline_ms"
+    private const val KEY_WAKE_CHANNEL_CMD = "wake_timer_channel_cmd"
+    private const val KEY_WAKE_CHANNEL_LABEL = "wake_timer_channel_label"
     private const val KEY_CUR_CH_TITLE = "last_ch_cur_title"
     private const val KEY_CUR_CH_PAYLOAD = "last_ch_cur_payload"
     private const val KEY_CUR_CH_IS_URL = "last_ch_cur_is_url"
@@ -50,6 +53,9 @@ object DuyBoxSmartFeaturesEngine {
     private const val KEY_PER_TV_RECALL_JSON = "per_tv_channel_recall_json"
     private const val KEY_RESUME_JSON = "resume_positions_json"
     const val ACTION_SLEEP_TIMER_FIRE = "com.duytv.duybox.ACTION_SLEEP_TIMER_FIRE"
+    const val ACTION_WAKE_TIMER_FIRE = "com.duytv.duybox.ACTION_WAKE_TIMER_FIRE"
+    private const val REQ_CODE_SLEEP = 4401
+    private const val REQ_CODE_WAKE = 4402
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -104,14 +110,70 @@ object DuyBoxSmartFeaturesEngine {
         }
     }
 
-    // --- 2. Smart Sleep Timer (Hẹn Giờ Tắt Tivi) ---
+    // --- 2. Smart Sleep Timer & Wake Timer (Hẹn Giờ Tắt & Hẹn Giờ Bật Tivi) ---
     private val _sleepRemainingSecFlow = MutableStateFlow(0L)
     val sleepRemainingSecFlow: StateFlow<Long> = _sleepRemainingSecFlow.asStateFlow()
+    private val _wakeRemainingSecFlow = MutableStateFlow(0L)
+    val wakeRemainingSecFlow: StateFlow<Long> = _wakeRemainingSecFlow.asStateFlow()
+    private val _wakeChannelLabelFlow = MutableStateFlow("VTV1 HD")
+    val wakeChannelLabelFlow: StateFlow<String> = _wakeChannelLabelFlow.asStateFlow()
+
     @Volatile private var sleepTickerJob: Job? = null
+    @Volatile private var wakeTickerJob: Job? = null
+
+    data class WakeTimerVoiceSpec(
+        val cancel: Boolean = false,
+        val delayMinutes: Int? = null,
+        val clockHour24: Int? = null,
+        val clockMinute: Int = 0
+    )
+
+    fun parseWakeTimerFromVoice(raw: String): WakeTimerVoiceSpec? {
+        val f = DuyAiBrainEngine.foldVietnamese(raw)
+        if (f.isEmpty()) return null
+        val isWakeWord = f.contains("bat tivi") || f.contains("bat tv") || f.contains("mo tivi") || f.contains("mo tv") ||
+            f.contains("hen gio bat") || f.contains("hen bat") || f.contains("hen gio mo")
+        if (!isWakeWord) return null
+        if (f.contains("huy") || f.contains("bo hen")) {
+            return WakeTimerVoiceSpec(cancel = true)
+        }
+        // Dạng 1: Hẹn sau X phút / X tiếng nữa bật Tivi
+        if (f.contains("nua") || f.contains("sau ")) {
+            var totalMin = 0
+            Regex("""(\d{1,2})\s*(?:tieng|gio)""").find(f)?.let { m ->
+                totalMin += (m.groupValues[1].toIntOrNull() ?: 0) * 60
+                if (f.contains("ruoi")) totalMin += 30
+            }
+            Regex("""(\d{1,3})\s*(?:phut|p\b)""").find(f)?.let { m ->
+                totalMin += (m.groupValues[1].toIntOrNull() ?: 0)
+            }
+            if (totalMin > 0) return WakeTimerVoiceSpec(delayMinutes = totalMin.coerceIn(1, 1440))
+        }
+        // Dạng 2: Hẹn đúng giờ đồng hồ ("hẹn 6 giờ sáng bật tivi", "hẹn 18 giờ 30 bật tivi")
+        val clockMatch = Regex("""(\d{1,2})\s*(?:gio|h)(?:\s*(\d{1,2}))?""").find(f)
+        if (clockMatch != null && !f.contains("tieng")) {
+            var hr = clockMatch.groupValues[1].toIntOrNull() ?: return null
+            var mn = clockMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            if (f.contains("ruoi") && mn == 0) mn = 30
+            if ((f.contains("chieu") || f.contains("toi")) && hr in 1..11) hr += 12
+            if (f.contains("sang") && hr == 12) hr = 0
+            if (hr in 0..23 && mn in 0..59) {
+                return WakeTimerVoiceSpec(clockHour24 = hr, clockMinute = mn)
+            }
+        }
+        val minOnly = Regex("""(\d{1,3})\s*(?:phut|p\b)""").find(f)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (minOnly != null && minOnly > 0) {
+            return WakeTimerVoiceSpec(delayMinutes = minOnly.coerceIn(1, 1440))
+        }
+        return null
+    }
 
     fun parseSleepTimerMinutesFromVoice(raw: String): Int? {
         val f = DuyAiBrainEngine.foldVietnamese(raw)
         if (f.isEmpty()) return null
+        if (f.contains("bat tivi") || f.contains("bat tv") || f.contains("mo tivi") || f.contains("hen gio bat") || f.contains("hen bat")) {
+            return null
+        }
         if ((f.contains("huy") || f.contains("tat") || f.contains("bo")) && f.contains("hen gio")) {
             return 0
         }
@@ -176,13 +238,137 @@ object DuyBoxSmartFeaturesEngine {
     }
 
     fun syncSleepTimerOnResume(context: Context) {
-        val deadline = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getLong(KEY_SLEEP_DEADLINE_MS, 0L)
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val deadline = prefs.getLong(KEY_SLEEP_DEADLINE_MS, 0L)
         if (deadline > System.currentTimeMillis()) {
-            startSleepTicker(context.applicationContext)
+            startSleepTicker(appCtx)
         } else {
             _sleepRemainingSecFlow.value = 0L
         }
+        val wakeDeadline = prefs.getLong(KEY_WAKE_DEADLINE_MS, 0L)
+        _wakeChannelLabelFlow.value = prefs.getString(KEY_WAKE_CHANNEL_LABEL, "VTV1 HD").orEmpty().ifBlank { "VTV1 HD" }
+        if (wakeDeadline > System.currentTimeMillis()) {
+            startWakeTicker(appCtx)
+        } else {
+            _wakeRemainingSecFlow.value = 0L
+        }
+    }
+
+    fun armWakeTimerMinutes(
+        context: Context,
+        minutes: Int,
+        channelCommand: String = "mở kênh vtv1",
+        channelLabel: String = "VTV1 HD"
+    ): String {
+        val appCtx = context.applicationContext
+        if (minutes <= 0) {
+            cancelWakeTimer(appCtx)
+            return "⏹️ Đã hủy hẹn giờ bật Tivi"
+        }
+        val safeMin = minutes.coerceIn(1, 1440)
+        val deadline = System.currentTimeMillis() + safeMin * 60_000L
+        scheduleWakeDeadline(appCtx, deadline, channelCommand, channelLabel)
+        val tvName = WirelessTvCastEngine.getActiveTargetName(appCtx)
+        return "🌅 Đã hẹn $safeMin phút nữa tự BẬT $tvName & mở $channelLabel!"
+    }
+
+    fun armWakeTimerAtClock(
+        context: Context,
+        hour24: Int,
+        minute: Int,
+        channelCommand: String = "mở kênh vtv1",
+        channelLabel: String = "VTV1 HD"
+    ): String {
+        val appCtx = context.applicationContext
+        val cal = java.util.Calendar.getInstance().apply {
+            set(java.util.Calendar.HOUR_OF_DAY, hour24.coerceIn(0, 23))
+            set(java.util.Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis() + 5_000L) {
+                add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        scheduleWakeDeadline(appCtx, cal.timeInMillis, channelCommand, channelLabel)
+        val tvName = WirelessTvCastEngine.getActiveTargetName(appCtx)
+        val clockStr = "%02d:%02d".format(Locale.US, hour24.coerceIn(0, 23), minute.coerceIn(0, 59))
+        return "🌅 Đã hẹn $clockStr tự động BẬT $tvName & mở $channelLabel!"
+    }
+
+    private fun scheduleWakeDeadline(
+        appCtx: Context,
+        deadlineMs: Long,
+        channelCommand: String,
+        channelLabel: String
+    ) {
+        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_WAKE_DEADLINE_MS, deadlineMs)
+            .putString(KEY_WAKE_CHANNEL_CMD, channelCommand)
+            .putString(KEY_WAKE_CHANNEL_LABEL, channelLabel)
+            .apply()
+        _wakeChannelLabelFlow.value = channelLabel
+        try {
+            val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            val pi = buildWakePendingIntent(appCtx)
+            if (am != null) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, deadlineMs, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, deadlineMs, pi)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Wake AlarmManager fallback: ${e.message}")
+        }
+        startWakeTicker(appCtx)
+    }
+
+    fun cancelWakeTimer(context: Context) {
+        val appCtx = context.applicationContext
+        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove(KEY_WAKE_DEADLINE_MS)
+            .apply()
+        try {
+            val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            am?.cancel(buildWakePendingIntent(appCtx))
+        } catch (_: Exception) {}
+        wakeTickerJob?.cancel()
+        wakeTickerJob = null
+        _wakeRemainingSecFlow.value = 0L
+    }
+
+    private fun startWakeTicker(appCtx: Context) {
+        wakeTickerJob?.cancel()
+        wakeTickerJob = scope.launch {
+            while (isActive) {
+                val deadline = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getLong(KEY_WAKE_DEADLINE_MS, 0L)
+                if (deadline <= 0L) {
+                    _wakeRemainingSecFlow.value = 0L
+                    break
+                }
+                val remMs = deadline - System.currentTimeMillis()
+                if (remMs <= 0L) {
+                    _wakeRemainingSecFlow.value = 0L
+                    executeScheduledWakeUp(appCtx)
+                    break
+                }
+                _wakeRemainingSecFlow.value = (remMs + 999L) / 1000L
+                delay(1000L)
+            }
+        }
+    }
+
+    internal suspend fun executeScheduledWakeUp(context: Context) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cmd = prefs.getString(KEY_WAKE_CHANNEL_CMD, "mở kênh vtv1").orEmpty().ifBlank { "mở kênh vtv1" }
+        cancelWakeTimer(appCtx)
+        CecAndTvControlBridge.powerTv(appCtx, turnOn = true)
+        WirelessTvCastEngine.lockSession()
+        delay(1200L)
+        WirelessTvCastEngine.sendCommandToActiveTv(appCtx, cmd)
     }
 
     private fun startSleepTicker(appCtx: Context) {
@@ -220,14 +406,32 @@ object DuyBoxSmartFeaturesEngine {
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
-        return PendingIntent.getBroadcast(context, 4401, intent, flags)
+        return PendingIntent.getBroadcast(context, REQ_CODE_SLEEP, intent, flags)
+    }
+
+    private fun buildWakePendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, DuyBoxSleepTimerReceiver::class.java).apply {
+            action = ACTION_WAKE_TIMER_FIRE
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        return PendingIntent.getBroadcast(context, REQ_CODE_WAKE, intent, flags)
     }
 
     fun formatSleepCountdown(remSec: Long): String {
         if (remSec <= 0L) return ""
         val m = remSec / 60L
         val s = remSec % 60L
-        return "⏲️ %02d:%02d".format(Locale.US, m, s)
+        return "⏲️ Tắt %02d:%02d".format(Locale.US, m, s)
+    }
+
+    fun formatWakeCountdown(remSec: Long): String {
+        if (remSec <= 0L) return ""
+        val h = remSec / 3600L
+        val m = (remSec % 3600L) / 60L
+        val s = remSec % 60L
+        return if (h > 0L) "🌅 Bật %02dh%02dp".format(Locale.US, h, m)
+        else "🌅 Bật %02d:%02d".format(Locale.US, m, s)
     }
 
     // --- 3. Night Private Listening (Nghe Riêng Qua Tai Nghe Điện Thoại Ban Đêm) ---
@@ -542,6 +746,18 @@ object DuyBoxSmartFeaturesEngine {
             ?: prefs.getString(KEY_PREV_CH_TITLE, "").orEmpty()
     }
 
+    fun getCurrentChannelTitle(
+        context: Context,
+        targetIp: String = WirelessTvCastEngine.getActiveTargetIp(context)
+    ): String {
+        val cleanIp = targetIp.trim().ifBlank { WirelessTvCastEngine.LOCAL_HOST_IP }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = try { JSONObject(prefs.getString(KEY_PER_TV_RECALL_JSON, "{}").orEmpty()) } catch (_: Exception) { JSONObject() }
+        return root.optJSONObject(cleanIp)?.optString("curTitle", "")
+            ?.takeIf { it.isNotBlank() }
+            ?: prefs.getString(KEY_CUR_CH_TITLE, "").orEmpty()
+    }
+
     private fun getCurrentRecalledStreamUrl(
         context: Context,
         targetIp: String = WirelessTvCastEngine.getActiveTargetIp(context)
@@ -755,12 +971,24 @@ object DuyBoxSmartFeaturesEngine {
 
 class DuyBoxSleepTimerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
-        if (context == null || intent?.action != DuyBoxSmartFeaturesEngine.ACTION_SLEEP_TIMER_FIRE) return
+        val act = intent?.action ?: return
+        if (context == null || (act != DuyBoxSmartFeaturesEngine.ACTION_SLEEP_TIMER_FIRE && act != DuyBoxSmartFeaturesEngine.ACTION_WAKE_TIMER_FIRE)) return
+        val appCtx = context.applicationContext
         val pending = goAsync()
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val wl = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "DuyBox:TimerFireWakeLock")?.apply {
+            setReferenceCounted(false)
+            try { acquire(20_000L) } catch (_: Exception) {}
+        }
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                DuyBoxSmartFeaturesEngine.executeScheduledSleepShutdown(context.applicationContext)
+                if (act == DuyBoxSmartFeaturesEngine.ACTION_WAKE_TIMER_FIRE) {
+                    DuyBoxSmartFeaturesEngine.executeScheduledWakeUp(appCtx)
+                } else {
+                    DuyBoxSmartFeaturesEngine.executeScheduledSleepShutdown(appCtx)
+                }
             } finally {
+                try { if (wl?.isHeld == true) wl.release() } catch (_: Exception) {}
                 try { pending.finish() } catch (_: Exception) {}
             }
         }

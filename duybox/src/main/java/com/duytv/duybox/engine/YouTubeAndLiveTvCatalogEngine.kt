@@ -79,12 +79,19 @@ object YouTubeAndLiveTvCatalogEngine {
         LiveTvChannelItem("vtv4", "VTV4 HD", "VTV Quốc Gia", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8", "mở kênh vtv4"),
         LiveTvChannelItem("vtv5", "VTV5 HD", "VTV Quốc Gia", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8", "mở kênh vtv5"),
         LiveTvChannelItem("vtv7", "VTV7 HD", "VTV Quốc Gia", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8", "mở kênh vtv7"),
+        LiveTvChannelItem("htv7", "HTV7 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=193", "mở kênh htv7"),
         LiveTvChannelItem("vtv8", "VTV8 HD", "VTV Quốc Gia", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8", "mở kênh vtv8"),
-        LiveTvChannelItem("vtv9", "VTV9 HD", "VTV Quốc Gia", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8", "mở kênh vtv9"),
-        LiveTvChannelItem("qpvn", "QPVN HD", "VTV Quốc Gia", "https://qpvn.vn/live/qpvn/master.m3u8", "mở kênh qpvn"),
-        LiveTvChannelItem("htv7", "HTV7 HD", "HTV & THVL", "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8", "mở kênh htv7"),
-        LiveTvChannelItem("htv9", "HTV9 HD", "HTV & THVL", "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8", "mở kênh htv9"),
+        LiveTvChannelItem("htv9", "HTV9 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=194", "mở kênh htv9"),
         LiveTvChannelItem("thvl1", "THVL1 HD", "HTV & THVL", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/master.m3u8", "mở kênh thvl1"),
+        LiveTvChannelItem("thvl2", "THVL2 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=26", "mở kênh thvl2"),
+        LiveTvChannelItem("thvl3", "THVL3 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=219", "mở kênh thvl3"),
+        LiveTvChannelItem("thvl4", "THVL4 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=220", "mở kênh thvl4"),
+        LiveTvChannelItem("vtv9", "VTV9 HD", "VTV Quốc Gia", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8", "mở kênh vtv9"),
+        LiveTvChannelItem("htv1", "HTV1 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=190", "mở kênh htv1"),
+        LiveTvChannelItem("htv2", "HTV2 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=191", "mở kênh htv2"),
+        LiveTvChannelItem("htv3", "HTV3 HD", "HTV & THVL", "https://freem3u.xyz/api/live/play.m3u8?vid=192", "mở kênh htv3"),
+        LiveTvChannelItem("antv", "ANTV HD", "VTV Quốc Gia", "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8", "mở kênh antv"),
+        LiveTvChannelItem("qpvn", "QPVN HD", "VTV Quốc Gia", "https://qpvn.vn/live/qpvn/master.m3u8", "mở kênh qpvn"),
         LiveTvChannelItem("sctvpth", "SCTV Phim Tổng Hợp", "Truyền Hình SCTV", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8", "mở kênh sctv phim"),
         LiveTvChannelItem("sctv2", "SCTV2 HD", "Truyền Hình SCTV", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8", "mở kênh sctv2"),
         LiveTvChannelItem("sctv4", "SCTV4 HD", "Truyền Hình SCTV", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv4/master.m3u8", "mở kênh sctv4"),
@@ -93,11 +100,17 @@ object YouTubeAndLiveTvCatalogEngine {
         LiveTvChannelItem("sctv14", "SCTV14 HD", "Truyền Hình SCTV", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv14/master.m3u8", "mở kênh sctv14"),
         LiveTvChannelItem("sctv16", "SCTV16 HD", "Truyền Hình SCTV", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv16/master.m3u8", "mở kênh sctv16"),
         LiveTvChannelItem("hanoi1", "Hà Nội 1 HD", "Đài Tỉnh Thành", "https://luuchieu.truyenhinhso.vn/media/live/D8F673B9DBBAECC4D440A0B4/index.m3u8", "mở kênh hà nội 1"),
-        LiveTvChannelItem("danang1", "Đà Nẵng 1 HD", "Đài Tỉnh Thành", "http://live-hq.evgcdn.net/live/285b59a111d76974225a8e3004bfc31a509/playlist.m3u8", "mở kênh đà nẵng 1"),
+        LiveTvChannelItem("danang1", "Đà Nẵng 1 HD", "Đài Tỉnh Thành", "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8", "mở kênh đà nẵng 1"),
         LiveTvChannelItem("cantho", "Cần Thơ HD", "Đài Tỉnh Thành", "https://live.canthotv.vn/live/tv/chunklist.m3u8", "mở kênh cần thơ"),
         LiveTvChannelItem("dongthap", "Đồng Tháp 1 HD", "Đài Tỉnh Thành", "https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8", "mở kênh đồng tháp"),
         LiveTvChannelItem("nghean", "Nghệ An TV", "Đài Tỉnh Thành", "https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8", "mở kênh nghệ an")
     )
+
+    fun findChannelByNumber(channelNumber: Int, channels: List<LiveTvChannelItem> = builtInChannels): LiveTvChannelItem? {
+        if (channelNumber <= 0) return null
+        val list = channels.ifEmpty { builtInChannels }
+        return list.getOrNull(channelNumber - 1)
+    }
 
     internal fun extractBalancedJsonObject(raw: String, startSearchIndex: Int): String? {
         val openIdx = raw.indexOf('{', startSearchIndex)
@@ -291,14 +304,22 @@ object YouTubeAndLiveTvCatalogEngine {
                 if (res.isSuccessful) {
                     val parsed = parseFullM3uCatalog(res.body?.string().orEmpty())
                     if (parsed.size >= 10) {
-                        // Đảm bảo có cả HTV7 HD ngay cạnh HTV9 HD
-                        val withHtv7 = if (parsed.none { it.title.contains("HTV7", ignoreCase = true) }) {
-                            val htv7Item = builtInChannels.first { it.id == "htv7" }
-                            parsed.take(10) + listOf(htv7Item) + parsed.drop(10)
-                        } else parsed
-                        cachedChannels = withHtv7
+                        // Hợp nhất thông minh: ưu tiên luồng HTV7/HTV9/THVL1..4 1080p đã xác thực sống & bù đủ các kênh còn thiếu trên GitHub cache
+                        val byTitleKey = LinkedHashMap<String, LiveTvChannelItem>()
+                        for (b in builtInChannels) {
+                            byTitleKey[b.title.lowercase(Locale.ROOT)] = b
+                        }
+                        for (p in parsed) {
+                            val key = p.title.lowercase(Locale.ROOT)
+                            val preferBuiltIn = key.startsWith("htv")
+                            if (!preferBuiltIn || !byTitleKey.containsKey(key)) {
+                                byTitleKey[key] = p
+                            }
+                        }
+                        val merged = byTitleKey.values.toList()
+                        cachedChannels = merged
                         lastChannelsFetchMs = now
-                        return@withContext withHtv7
+                        return@withContext merged
                     }
                 }
             }

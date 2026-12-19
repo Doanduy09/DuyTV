@@ -344,12 +344,20 @@ object GoogleCastV2Client {
 
                 writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
                 val ctype = inferCastContentType(mediaUrl, explicitMimeType)
-                val streamType = if (isLiveStream) "LIVE" else "BUFFERED"
+                val isImageMedia = ctype.startsWith("image/", ignoreCase = true)
+                val streamType = when {
+                    isImageMedia -> "NONE"
+                    isLiveStream -> "LIVE"
+                    else -> "BUFFERED"
+                }
+                val metaObj = JSONObject()
+                    .put("metadataType", if (isImageMedia) 4 else 0)
+                    .put("title", title)
                 val mediaObj = JSONObject()
                     .put("contentId", mediaUrl.trim())
                     .put("streamType", streamType)
                     .put("contentType", ctype)
-                    .put("metadata", JSONObject().put("metadataType", 0).put("title", title))
+                    .put("metadata", metaObj)
 
                 // Cold-start CC1AD845 (player.html) mất ~1.5–4s sau khi có transportId mới đăng ký listener NS_MEDIA:
                 // Poll/retry LOAD mỗi 1.5s (tối đa 6 lần ~9s) đến khi nhận được MEDIA_STATUS xác nhận nạp luồng!
