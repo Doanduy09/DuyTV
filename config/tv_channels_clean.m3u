@@ -3,9 +3,6 @@
 #EXTINF:-1 tvg-id="vtv1_hd" tvg-name="VTV1 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv1.png" group-title="VTV Quốc Gia",VTV1 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8
 
-#EXTINF:-1 tvg-id="vtv1_hd_bk" tvg-name="VTV1 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv1.png" group-title="VTV Quốc Gia",VTV1 HD (Dự Phòng)
-https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8
-
 #EXTINF:-1 tvg-id="vtv2_hd" tvg-name="VTV2 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv2.png" group-title="VTV Quốc Gia",VTV2 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8
 
@@ -142,13 +139,13 @@ https://live.mediatech.vn/live/2851dc2c9af68834814a89e61db0faee561/playlist.m3u8
 https://live-hq.evgcdn.net/live/2851dc2c9af68834814a89e61db0faee561/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="lạng_sơn_tv" tvg-name="Lạng Sơn TV" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/langson.png" group-title="Đài Tỉnh Thành",Lạng Sơn TV
-https://stream.langsontv.vn/live/285dabcfc94f52b458688fe7f601524816e/chunklist.m3u8
-
-#EXTINF:-1 tvg-id="lạng_sơn_tv_bk" tvg-name="Lạng Sơn TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/langson.png" group-title="Đài Tỉnh Thành",Lạng Sơn TV (Dự Phòng)
-https://live.mediatech.vn/live/285c78da0c246524c90917842f8de03bd21/chunklist.m3u8
+https://stream.langsontv.vn/live/285c78da0c246524c90917842f8de03bd21/playlist.m3u8
 
 #EXTINF:-1 tvg-id="lạng_sơn_tv_bk" tvg-name="Lạng Sơn TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/langson.png" group-title="Đài Tỉnh Thành",Lạng Sơn TV (Dự Phòng)
 https://stream.langsontv.vn/live/285c78da0c246524c90917842f8de03bd21/chunklist.m3u8
+
+#EXTINF:-1 tvg-id="lạng_sơn_tv_bk" tvg-name="Lạng Sơn TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/langson.png" group-title="Đài Tỉnh Thành",Lạng Sơn TV (Dự Phòng)
+https://live.mediatech.vn/live/285c78da0c246524c90917842f8de03bd21/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="bắc_ninh_tv" tvg-name="Bắc Ninh TV" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/bacninh.png" group-title="Đài Tỉnh Thành",Bắc Ninh TV
 https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3u8
