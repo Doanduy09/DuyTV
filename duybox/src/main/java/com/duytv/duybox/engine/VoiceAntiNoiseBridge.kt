@@ -733,6 +733,51 @@ object VoiceAntiNoiseBridge {
         ) {
             WirelessTvCastEngine.lockSession()
         }
+
+        // Nhánh thực thi siêu tốc các tính năng thông minh thế hệ mới (Hẹn giờ tắt · Nghe tai nghe đêm · Cảnh 1 chạm · Kênh trước · Tua)
+        val strippedForSmart = DuyAiBrainEngine.stripWakeWord(rawText, wakeName).trim()
+        if (strippedForSmart.isNotEmpty() && !isAssistantGreetingOnlySafe(rawText, wakeName)) {
+            DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice(strippedForSmart)?.let { mins ->
+                val banner = DuyBoxSmartFeaturesEngine.armSleepTimer(context, mins)
+                val spoken = if (mins <= 0) "Dạ, em đã hủy hẹn giờ tắt Tivi cho anh ạ."
+                else "Dạ, em đã hẹn $mins phút nữa tự động tắt $targetName cho anh ạ."
+                return CommandExecutionOutcome(uiBanner = banner, spokenReply = spoken)
+            }
+            val foldedSmart = DuyAiBrainEngine.foldVietnamese(strippedForSmart)
+            if (foldedSmart.contains("nghe rieng") || foldedSmart.contains("tai nghe dem") || foldedSmart.contains("che do nghe dem")) {
+                return if (foldedSmart.startsWith("tat ") || foldedSmart.contains("tat nghe")) {
+                    DuyBoxSmartFeaturesEngine.stopPrivateListening(context, unmuteTv = true)
+                    CommandExecutionOutcome(
+                        uiBanner = "🔊 Đã tắt Nghe riêng tai nghe & mở lại tiếng $targetName!",
+                        spokenReply = "Dạ, em đã tắt nghe riêng và mở lại tiếng $targetName ạ."
+                    )
+                } else {
+                    val (ok, msg) = DuyBoxSmartFeaturesEngine.startPrivateListening(context)
+                    val spoken = if (ok) "Dạ, em đã tắt tiếng $targetName và chuyển âm thanh sang điện thoại cho anh ạ."
+                    else "Dạ, anh hãy mở một kênh truyền hình hoặc phim trước khi bật nghe riêng nhé."
+                    CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
+                }
+            }
+            DuyBoxSmartFeaturesEngine.parseSmartSceneFromVoice(strippedForSmart)?.let { scene ->
+                val msg = DuyBoxSmartFeaturesEngine.executeSmartScene(context, scene)
+                return CommandExecutionOutcome(
+                    uiBanner = msg,
+                    spokenReply = "Dạ, em đã kích hoạt ${scene.title} trên $targetName cho anh ạ."
+                )
+            }
+            if (DuyBoxSmartFeaturesEngine.isLastChannelRecallVoice(strippedForSmart)) {
+                val (ok, msg) = DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
+                val spoken = if (ok) "Dạ, em đã quay lại kênh vừa xem trên $targetName cho anh ạ."
+                else "Dạ, hiện chưa có kênh vừa xem trước đó để quay lại ạ."
+                return CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
+            }
+            if (DuyBoxSmartFeaturesEngine.parseVoiceSeekSpec(strippedForSmart) != null) {
+                val (ok, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, strippedForSmart)
+                val spoken = if (ok) "Dạ, em đã tua theo yêu cầu của anh trên $targetName ạ."
+                else "Dạ, nội dung đang phát hiện không hỗ trợ tua ạ."
+                return CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
+            }
+        }
         val memories = DuyAiBrainEngine.loadMemories(context)
         return when (val res = DuyAiBrainEngine.classifyIntent(rawText, memories, wakeName)) {
             is DuyAiBrainEngine.AiDispatchResult.WakeGreeting -> {
@@ -1148,12 +1193,47 @@ object VoiceAntiNoiseBridge {
 
     fun isGlobalContinuousVoiceRunning(): Boolean = globalLoopStop != null
 
+    @Volatile private var lastTvConfirmedOnlineMs: Long = System.currentTimeMillis()
+
+    fun noteTvOnlineObservation(isOnline: Boolean) {
+        if (isOnline) {
+            lastTvConfirmedOnlineMs = System.currentTimeMillis()
+        }
+    }
+
+    internal fun shouldHibernateEcoVoiceOnBattery(
+        isChargingOrUsb: Boolean,
+        isUiForeground: Boolean,
+        tvOfflineDurationMs: Long,
+        hibernateThresholdMs: Long = 15 * 60_000L
+    ): Boolean {
+        if (isChargingOrUsb || isUiForeground) return false
+        return tvOfflineDurationMs >= hibernateThresholdMs
+    }
+
+    private fun isDeviceChargingOrPlugged(context: Context): Boolean {
+        return try {
+            val batt = context.applicationContext.registerReceiver(
+                null,
+                android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            )
+            (batt?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun setUiForegroundState(context: Context, inForeground: Boolean) {
         uiForegroundActive = inForeground
+        if (inForeground) {
+            // Đánh thức lại ngay lập tức tai nghe "Lâm ơi" khi người dùng mở màn hình / mở nắp Z Flip5
+            lastTvConfirmedOnlineMs = System.currentTimeMillis()
+        }
         syncGlobalContinuousVoiceLoop(context)
     }
 
     fun setManualVoiceCaptureActive(context: Context, active: Boolean) {
+        DuyBoxSmartFeaturesEngine.duckPrivateListeningForVoice(active)
         if (manualCapturePausedGlobal == active) return
         manualCapturePausedGlobal = active
         syncGlobalContinuousVoiceLoop(context)
@@ -1168,7 +1248,13 @@ object VoiceAntiNoiseBridge {
         val canRunWake = shouldRunContinuousWakeLoop(targetIp, hasExtHdmi, contEnabled)
         val wifiActive = WirelessTvCastEngine.isWifiSessionActive(appCtx)
         val armed24x7 = isStandby24x7Armed(appCtx)
-        val shouldRun = shouldKeepGlobalVoiceLoopRunning(
+        val ecoHibernated = shouldHibernateEcoVoiceOnBattery(
+            isChargingOrUsb = isDeviceChargingOrPlugged(appCtx) || hasExtHdmi,
+            isUiForeground = uiForegroundActive,
+            tvOfflineDurationMs = (System.currentTimeMillis() - lastTvConfirmedOnlineMs).coerceAtLeast(0L)
+        )
+        val blockedByLoudspeakerEcho = DuyBoxSmartFeaturesEngine.isPrivateListeningLoudspeakerActive()
+        val shouldRun = !ecoHibernated && !blockedByLoudspeakerEcho && shouldKeepGlobalVoiceLoopRunning(
             hasRecordPermission = hasPerm,
             isManualCaptureActive = manualCapturePausedGlobal,
             canRunContinuousWake = canRunWake,

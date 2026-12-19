@@ -279,6 +279,72 @@ object ZeroAppTvCasterEngine {
     // [/VERIFIED-GOLDEN]
 
     /**
+     * Thu thập danh sách tối đa 3 Link ứng viên (Link chính #1 + Link Dự phòng #2/#3) cho cùng 1 kênh truyền hình
+     * để Tivi KHÔNG cài app (Zero-App Cast / DLNA) cũng tự nhảy sang Server dự phòng khi Link #1 nghẽn / lỗi 403 / 404!
+     */
+    fun matchAllCandidateStreamsFromCatalog(
+        commandRaw: String,
+        catalog: List<ZeroAppResolvedStream>
+    ): List<ZeroAppResolvedStream> {
+        val primary = matchStreamFromCatalog(commandRaw, catalog) ?: return emptyList()
+        val baseKey = DuyAiBrainEngine.foldVietnamese(primary.title)
+            .replace(Regex("""\b(?:hd|fhd|4k|sd|du phong|server\s*\d+)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val backups = if (baseKey.length >= 3) {
+            catalog.filter { item ->
+                item.streamUrl != primary.streamUrl &&
+                    DuyAiBrainEngine.foldVietnamese(item.title).contains(baseKey)
+            }
+        } else emptyList()
+        return (listOf(primary) + backups).distinctBy { it.streamUrl }.take(3)
+    }
+
+    suspend fun resolveZeroAppCandidateStreamsForCommand(commandRaw: String): List<ZeroAppResolvedStream> =
+        withContext(Dispatchers.IO) {
+            val first = resolveZeroAppStreamForCommand(commandRaw)
+            val richCatalog = try {
+                YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
+                    .map { ZeroAppResolvedStream(it.title, it.streamUrl) }
+            } catch (_: Exception) { emptyList() }
+            val combined = buildList {
+                if (first != null) add(first)
+                addAll(matchAllCandidateStreamsFromCatalog(commandRaw, cachedM3uEntries))
+                addAll(matchAllCandidateStreamsFromCatalog(commandRaw, richCatalog))
+                addAll(matchAllCandidateStreamsFromCatalog(commandRaw, builtInFallbackStreams))
+            }.distinctBy { it.streamUrl }.take(3)
+            combined
+        }
+
+    /**
+     * Thăm dò siêu tốc (<2.0s) xem Link #1 của nhà đài có sống (HTTP 200/206) hay đã chết (403/404/5xx/timeout)
+     * trước khi bắn lệnh LOAD sang Tivi Không Cài App.
+     */
+    suspend fun probeUpstreamStreamHealthy(
+        upstreamUrl: String,
+        referer: String = ""
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!isAllowedPublicUpstreamUrl(upstreamUrl)) return@withContext false
+        val fastClient = soapClient.newBuilder()
+            .connectTimeout(1600, TimeUnit.MILLISECONDS)
+            .readTimeout(2000, TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .build()
+        return@withContext try {
+            val reqBuilder = Request.Builder()
+                .url(upstreamUrl.trim())
+                .header("User-Agent", DEFAULT_USER_AGENT)
+                .header("Range", "bytes=0-1023")
+            if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
+            fastClient.newCall(reqBuilder.build()).execute().use { res ->
+                res.code in 200..399
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Phân tích UPnP description.xml của mọi hãng TV (Samsung/LG/Sony/Android TV) để rút ra friendlyName & AVTransport controlURL.
      */
     fun parseUpnpDescriptionXml(xml: String, locationUrl: String): DlnaRendererDevice? {

@@ -134,5 +134,9 @@
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <!-- Hẹn giờ tắt Tivi thông minh (chạy chuẩn xác ngay cả khi điện thoại tắt màn hình vào Doze Mode) -->
+        <receiver
+            android:name=".engine.DuyBoxSleepTimerReceiver"
+            android:exported="false" />
     </application>
 </manifest>

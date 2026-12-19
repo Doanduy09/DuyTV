@@ -13,6 +13,7 @@ import com.duytv.duybox.engine.WirelessTvCastEngine
 import com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine
 import com.duytv.duybox.engine.ZeroAppTvCasterEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -978,5 +979,120 @@ class DuyBoxUltraTest {
         assertEquals("uuid:sony-bravia-88", mergedProfile.udn)
         assertEquals("http://192.168.1.188:8008/apps/", mergedProfile.dialAppBaseUrl)
         assertEquals("Zero-App Google Cast (:8009)", heartbeatFastProbe.protocolBadge())
+    }
+
+    @Test
+    fun testV440TwelveNextGenUpgradesAndEcoVoice() {
+        // 1. Chống bấm nhồi + tự nhả khóa cứng sau 12s
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldDebounceDuplicateTap(
+                newFingerprint = "192.168.1.169|vtv1",
+                currentFingerprint = "192.168.1.169|vtv1",
+                elapsedMs = 3500L
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldDebounceDuplicateTap(
+                newFingerprint = "192.168.1.169|vtv1",
+                currentFingerprint = "192.168.1.169|vtv1",
+                elapsedMs = 13_000L
+            )
+        )
+
+        // 2. Smart Eco-Voice 24/24: Cắm sạc -> không bao giờ ngủ đông; Rút sạc + tắt màn hình + TV nghỉ >=15p -> ngủ đông bảo vệ pin
+        assertFalse(
+            VoiceAntiNoiseBridge.shouldHibernateEcoVoiceOnBattery(
+                isChargingOrUsb = true,
+                isUiForeground = false,
+                tvOfflineDurationMs = 60 * 60_000L
+            )
+        )
+        assertTrue(
+            VoiceAntiNoiseBridge.shouldHibernateEcoVoiceOnBattery(
+                isChargingOrUsb = false,
+                isUiForeground = false,
+                tvOfflineDurationMs = 16 * 60_000L
+            )
+        )
+        assertFalse(
+            VoiceAntiNoiseBridge.shouldHibernateEcoVoiceOnBattery(
+                isChargingOrUsb = false,
+                isUiForeground = true,
+                tvOfflineDurationMs = 60 * 60_000L
+            )
+        )
+
+        // 3 & 11. Trạng thái sống 2 chiều + RTT ms qua :8009
+        val recJson = """{"status":{"isStandBy":false,"volume":{"level":0.25,"muted":false},"applications":[{"appId":"2C6A6E3D","universalAppId":"233637DE","displayName":"YouTube","statusText":"YouTube","transportId":"t-1"}]}}"""
+        val medJson = """{"status":[{"mediaSessionId":7,"playerState":"PLAYING","currentTime":142.5,"media":{"contentId":"LXb3EKWsInQ","streamType":"BUFFERED","duration":310.0,"metadata":{"title":"COSTA RICA 4K"}}}]}"""
+        val snap = com.duytv.duybox.engine.GoogleCastV2Client.parseLiveSnapshotFromJson(recJson, medJson, rttMs = 18)
+        assertNotNull(snap)
+        assertEquals(25, snap!!.volumePct)
+        assertEquals("PLAYING", snap.playerState)
+        assertEquals("COSTA RICA 4K", snap.mediaTitle)
+        assertEquals(18, snap.rttMs)
+        assertEquals(
+            "📶 18ms",
+            CecAndTvControlBridge.DuyTvLiveStatus(online = true, rttMs = 18).wifiHealthBadge()
+        )
+
+        // 4. Tự gom Link chính + Link dự phòng #2/#3 cho Tivi Không Cài App
+        val multiCatalog = listOf(
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream("VTV1 HD", "https://s1.example.com/vtv1.m3u8"),
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream("VTV1 HD (Dự phòng)", "https://s2.example.com/vtv1_backup.m3u8"),
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream("VTV3 HD", "https://s1.example.com/vtv3.m3u8")
+        )
+        val vtv1Candidates = ZeroAppTvCasterEngine.matchAllCandidateStreamsFromCatalog("Em hãy mở đài VTV1 cho anh", multiCatalog)
+        assertEquals(2, vtv1Candidates.size)
+        assertEquals("https://s2.example.com/vtv1_backup.m3u8", vtv1Candidates[1].streamUrl)
+
+        // 5. Nhận diện màn hình phụ vuông Z Flip5 Cover Screen 3.4" (748x720 ~ 374x360dp)
+        assertTrue(isCompactCoverScreen(374, 360))
+        assertFalse(isCompactCoverScreen(412, 915))
+
+        // 6. Hẹn giờ tắt Tivi bằng giọng nói tự nhiên
+        assertEquals(30, com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("Lâm ơi hẹn 30 phút tắt tivi"))
+        assertEquals(90, com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("hẹn 1 tiếng rưỡi tắt tv"))
+        assertEquals(0, com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("hủy hẹn giờ tắt tivi"))
+        assertEquals("⏲️ 29:05", com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatSleepCountdown(29 * 60L + 5L))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("hẹn 30 phút tắt tivi"))
+
+        // 7. Nghe riêng qua tai nghe ban đêm: bóc link gốc từ Proxy :8899
+        assertEquals(
+            "https://cdn.example.com/vtv3/master.m3u8",
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.extractOriginalStreamFromProxyUrl(
+                "http://192.168.1.114:8899/proxy?url=https%3A%2F%2Fcdn.example.com%2Fvtv3%2Fmaster.m3u8"
+            )
+        )
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("bật nghe riêng tai nghe"))
+
+        // 8. Quay lại kênh vừa xem (Last-Channel Recall)
+        assertTrue(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.isLastChannelRecallVoice("Lâm ơi mở kênh vừa nãy"))
+        assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("quay lại kênh trước"))
+
+        // 9. Kịch bản Cảnh Thông Minh 1 chạm & giọng nói
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene.LATE_NIGHT,
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSmartSceneFromVoice("bật chế độ đêm khuya")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene.LIVE_FOOTBALL,
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSmartSceneFromVoice("chế độ bóng đá")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene.MORNING_NEWS,
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSmartSceneFromVoice("chào buổi sáng")
+        )
+
+        // 10 & 12. Tua nhanh/lùi giọng nói & Khôi phục đúng phút đang xem (chống ghi đè số 0 hoặc >95%)
+        val seekFwd = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseVoiceSeekSpec("tua tới 5 phút")
+        assertEquals(300.0, seekFwd!!.deltaSec!!, 0.01)
+        val seekBack = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseVoiceSeekSpec("tua lùi 30 giây")
+        assertEquals(-30.0, seekBack!!.deltaSec!!, 0.01)
+        val seekAbs = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseVoiceSeekSpec("tua đến phút 15")
+        assertEquals(900.0, seekAbs!!.targetSec!!, 0.01)
+        assertFalse(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldSaveResumePosition(4.0, 3600.0, "PLAYING"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldSaveResumePosition(1200.0, 3600.0, "PLAYING"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldSaveResumePosition(3550.0, 3600.0, "PLAYING"))
     }
 }

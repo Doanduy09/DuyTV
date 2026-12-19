@@ -344,7 +344,21 @@ object WirelessTvCastEngine {
         val friendly = friendlyTvName(cleanIp, targetName)
         var anySuccess = false
 
+        // Hủy hẹn giờ tắt mồ côi & ngắt Nghe riêng tai nghe đêm trước khi tắt Tivi
+        DuyBoxSmartFeaturesEngine.cancelSleepTimer(context)
+        DuyBoxSmartFeaturesEngine.stopPrivateListening(context, unmuteTv = false)
+
         if (cleanIp != LOCAL_HOST_IP && cleanIp.isNotEmpty()) {
+            // LUÔN bắn CASTV2 :8009 STOP (timeout nhanh 350ms) + chờ 260ms TRƯỚC khi gửi SLEEP/POWR0
+            // để đóng sạch YouTube/Cast Receiver, triệt tiêu 100% lỗi HDMI-CEC tự đánh thức Tivi bật ngược!
+            val stoppedCast = kotlinx.coroutines.withTimeoutOrNull(350L) {
+                GoogleCastV2Client.sendMediaControlViaCastV2(cleanIp, "STOP")
+            } == true
+            if (stoppedCast) {
+                anySuccess = true
+                delay(260L)
+            }
+
             val dlnaCtrl = getActiveTargetDlnaUrl(context)
             if (!dlnaCtrl.isNullOrBlank()) {
                 try {
@@ -914,11 +928,13 @@ object WirelessTvCastEngine {
 
     suspend fun pollActiveTvStatus(context: Context): CecAndTvControlBridge.DuyTvLiveStatus =
         withContext(Dispatchers.IO) {
-            val ip = getActiveTargetIp(context)
+        val ip = getActiveTargetIp(context)
             try {
+                val t0 = System.nanoTime()
                 val req = Request.Builder().url("http://$ip:8888/api/status").get().build()
                 fastProbeClient.newCall(req).execute().use { res ->
                     if (!res.isSuccessful) return@withContext CecAndTvControlBridge.DuyTvLiveStatus()
+                    val rtt = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
                     val j = JSONObject(res.body?.string().orEmpty())
                     val servers = mutableListOf<String>()
                     val arr = j.optJSONArray("available_servers")
@@ -928,20 +944,78 @@ object WirelessTvCastEngine {
                             if (s.isNotEmpty()) servers.add(s)
                         }
                     }
+                    val isOnline = j.optString("status") == "ok"
+                    VoiceAntiNoiseBridge.noteTvOnlineObservation(isOnline)
+                    val posMs = j.optLong("position_ms", 0L)
+                    val durMs = j.optLong("duration_ms", 0L)
+                    val titleStr = j.optString("title", "")
+                    val isLive = j.optBoolean("is_live", false)
+                    val isPlaying = j.optBoolean("playing", false)
+                    if (!isLive && titleStr.isNotBlank() && posMs >= 15_000L) {
+                        DuyBoxSmartFeaturesEngine.saveResumePosition(
+                            context = context,
+                            mediaKey = titleStr,
+                            positionSec = posMs / 1000.0,
+                            durationSec = durMs / 1000.0,
+                            playerState = if (isPlaying) "PLAYING" else "PAUSED"
+                        )
+                    }
                     CecAndTvControlBridge.DuyTvLiveStatus(
-                        online = j.optString("status") == "ok",
-                        playing = j.optBoolean("playing", false),
-                        title = j.optString("title", ""),
+                        online = isOnline,
+                        playing = isPlaying,
+                        title = titleStr,
                         episode = j.optString("episode", ""),
                         screen = j.optString("screen", ""),
-                        availableServers = servers
+                        availableServers = servers,
+                        rttMs = rtt,
+                        positionSec = posMs / 1000.0,
+                        playerStateLabel = if (isPlaying) "PLAYING" else ""
                     )
                 }
             } catch (_: Exception) {
-                // Dự phòng cho Tivi / TV Box KHÔNG cài DuyTV (Zero-App Cast :8009 / DLNA): vẫn báo kết nối Xanh Online & tiêu đề đang phát!
+                // Trạng thái 2 chiều THẬT 100% + đo độ trễ Wi-Fi RTT (ms) cho Tivi KHÔNG cài app qua `:8009 GET_STATUS/MEDIA_STATUS`
                 if (ip != LOCAL_HOST_IP) {
+                    val liveCast = GoogleCastV2Client.queryLiveStatusViaCastV2(ip)
+                    if (liveCast != null) {
+                        val awake = !liveCast.isStandBy
+                        VoiceAntiNoiseBridge.noteTvOnlineObservation(awake)
+                        if (!awake) {
+                            // Nếu người dùng tự tắt Tivi bằng Remote gốc -> tự hủy hẹn giờ tắt mồ côi
+                            DuyBoxSmartFeaturesEngine.cancelSleepTimer(context)
+                        }
+                        if (!liveCast.streamType.equals("LIVE", true) && liveCast.contentId.isNotBlank()) {
+                            DuyBoxSmartFeaturesEngine.saveResumePosition(
+                                context = context,
+                                mediaKey = liveCast.contentId,
+                                positionSec = liveCast.currentTimeSec,
+                                durationSec = liveCast.durationSec,
+                                playerState = liveCast.playerState
+                            )
+                        }
+                        val zs = ZeroAppTvCasterEngine.currentZeroAppState()
+                        val resolvedTitle = when {
+                            !awake -> "Tivi đang nghỉ (Standby)"
+                            liveCast.mediaTitle.isNotBlank() -> liveCast.mediaTitle
+                            liveCast.activeAppName.isNotBlank() && liveCast.activeAppName != "Backdrop" -> liveCast.activeAppName
+                            zs.mediaUrl.isNotBlank() -> zs.title
+                            else -> "Zero-App Cast sẵn sàng"
+                        }
+                        val activePlay = awake && (liveCast.playerState == "PLAYING" || liveCast.playerState == "BUFFERING")
+                        return@withContext CecAndTvControlBridge.DuyTvLiveStatus(
+                            online = awake,
+                            playing = activePlay,
+                            title = resolvedTitle,
+                            screen = if (awake) "Zero-App" else "Standby",
+                            rttMs = liveCast.rttMs,
+                            volumePct = liveCast.volumePct,
+                            isMuted = liveCast.isMuted,
+                            positionSec = liveCast.currentTimeSec,
+                            playerStateLabel = liveCast.playerState
+                        )
+                    }
                     val zeroReady = cachedProfilesByIp[ip]?.let { it.googleCastReady || it.hasDlna } == true ||
                         (probeSingleHost(ip)?.also { cachedProfilesByIp[ip] = mergeWithCachedProfile(ip, it) } != null)
+                    VoiceAntiNoiseBridge.noteTvOnlineObservation(zeroReady)
                     if (zeroReady) {
                         val zs = ZeroAppTvCasterEngine.currentZeroAppState()
                         val hasMedia = zs.mediaUrl.isNotBlank()
@@ -953,6 +1027,7 @@ object WirelessTvCastEngine {
                         )
                     }
                 }
+                VoiceAntiNoiseBridge.noteTvOnlineObservation(false)
                 CecAndTvControlBridge.DuyTvLiveStatus()
             }
         }
@@ -1239,12 +1314,26 @@ object WirelessTvCastEngine {
         withContext(Dispatchers.IO) {
             val ip = getActiveTargetIp(context)
             val name = getActiveTargetName(context)
+
+            // 0. Quay lại kênh vừa xem trước đó ("Lâm ơi kênh vừa nãy" / nút ↺ Ping-Pong)
+            if (DuyBoxSmartFeaturesEngine.isLastChannelRecallVoice(command)) {
+                return@withContext DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
+            }
+
             val body = JSONObject().put("command", command).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             try {
                 val req = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
                 val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
                 if (ok) {
+                    if (command.startsWith("mở ", true) && !command.contains("youtube", true)) {
+                        DuyBoxSmartFeaturesEngine.recordConfirmedChannel(
+                            context = context,
+                            title = directFallbackTitle?.ifBlank { command } ?: command,
+                            payloadCommandOrUrl = command,
+                            isDirectUrl = false
+                        )
+                    }
                     return@withContext true to "📡 Đã gửi sang $name: \"$command\""
                 }
             } catch (e: Exception) {
@@ -1310,6 +1399,17 @@ object WirelessTvCastEngine {
                 }
             }
 
+            // 1b. Tua nhanh / tua lùi / nhảy tới phút bằng giọng nói trên Tivi KHÔNG cài app (CASTV2 :8009 SEEK)
+            val seekSpec = DuyBoxSmartFeaturesEngine.parseVoiceSeekSpec(command)
+            if (seekSpec != null) {
+                val (seekOk, seekMsg) = GoogleCastV2Client.seekMediaViaCastV2(
+                    hostIp = ip,
+                    targetPositionSec = seekSpec.targetSec,
+                    deltaSec = seekSpec.deltaSec
+                )
+                return@withContext seekOk to seekMsg
+            }
+
             // 2. Dự phòng điều khiển Transport cho Smart TV DLNA (Samsung Tizen / LG webOS)
             val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
             if (!dlnaCtrl.isNullOrBlank()) {
@@ -1324,25 +1424,49 @@ object WirelessTvCastEngine {
                 }
             }
 
-            // 3. Nếu người dùng bấm thẻ Kênh/Phim có sẵn link trực tiếp hoặc gọi giọng nói mở kênh TV -> phát thẳng qua Zero-App Cast (:8009) / DLNA!
-            if (!directFallbackStreamUrl.isNullOrBlank()) {
-                return@withContext castVideoUrlToActiveTv(
+            // 3. Nếu người dùng bấm thẻ Kênh/Phim có sẵn link trực tiếp hoặc gọi giọng nói mở kênh TV ->
+            //    Tự kiểm tra sức khỏe upstream & tự nhảy sang Link Dự Phòng #2/#3 nếu Link #1 lỗi 403/404/timeout!
+            val candidates = buildList {
+                if (!directFallbackStreamUrl.isNullOrBlank()) {
+                    add(
+                        ZeroAppTvCasterEngine.ZeroAppResolvedStream(
+                            title = directFallbackTitle?.takeIf { it.isNotBlank() } ?: command,
+                            streamUrl = directFallbackStreamUrl
+                        )
+                    )
+                }
+                addAll(ZeroAppTvCasterEngine.resolveZeroAppCandidateStreamsForCommand(command))
+            }.distinctBy { it.streamUrl }.take(3)
+
+            if (candidates.isNotEmpty()) {
+                var chosen = candidates.first()
+                var usedBackupIdx = 0
+                if (candidates.size > 1 && !ZeroAppTvCasterEngine.probeUpstreamStreamHealthy(chosen.streamUrl)) {
+                    for (idx in 1 until candidates.size) {
+                        if (ZeroAppTvCasterEngine.probeUpstreamStreamHealthy(candidates[idx].streamUrl)) {
+                            chosen = candidates[idx]
+                            usedBackupIdx = idx + 1
+                            break
+                        }
+                    }
+                }
+                val (ok, msg) = castVideoUrlToActiveTv(
                     context = context,
-                    mediaUrl = directFallbackStreamUrl,
-                    title = directFallbackTitle?.takeIf { it.isNotBlank() } ?: command,
+                    mediaUrl = chosen.streamUrl,
+                    title = chosen.title,
                     usePhoneProxy = true,
                     isLiveStreamHint = true
                 )
-            }
-            val zeroAppStream = ZeroAppTvCasterEngine.resolveZeroAppStreamForCommand(command)
-            if (zeroAppStream != null) {
-                return@withContext castVideoUrlToActiveTv(
-                    context = context,
-                    mediaUrl = zeroAppStream.streamUrl,
-                    title = zeroAppStream.title,
-                    usePhoneProxy = true,
-                    isLiveStreamHint = true
-                )
+                if (ok) {
+                    DuyBoxSmartFeaturesEngine.recordConfirmedChannel(
+                        context = context,
+                        title = chosen.title,
+                        payloadCommandOrUrl = chosen.streamUrl,
+                        isDirectUrl = true
+                    )
+                }
+                val backupSuffix = if (usedBackupIdx > 0) " (⚡ Tự nhảy Server dự phòng #$usedBackupIdx)" else ""
+                return@withContext ok to "$msg$backupSuffix"
             }
 
             false to "⚠️ Không kết nối được $name ($ip) — hãy kiểm tra Tivi đã bật nguồn/Wi-Fi chưa."
@@ -1450,18 +1574,38 @@ object WirelessTvCastEngine {
         }
 
         // 3. Nếu là Kênh Truyền Hình HLS (.m3u8) / Phim 4K / Bóng Đá Trực Tiếp mà Tivi KHÔNG cài DuyTV:
-        //    (a) Ưu tiên Google Cast v2 (:8009 Default Media Receiver CC1AD845) cho mọi Android TV / Google TV / SHIELD / Sharp / Chromecast!
+        //    (a) Ưu tiên Google Cast v2 (:8009 Default Media Receiver CC1AD845) + Khôi phục đúng phút đang xem (ResumeSec) + Đếm nhịp đánh thức TV!
         //    (b) Dự phòng Zero-App DLNA UPnP AVTransport cho Smart TV Samsung Tizen / LG webOS / Linux!
         if (!isYt) {
             val isLive = isLiveStreamHint || cleanUrl.contains("live", ignoreCase = true) || cleanUrl.contains("vtvdigital", ignoreCase = true)
-            if (GoogleCastV2Client.castMediaViaDefaultReceiver(
+            val resumeSec = if (!isLive) {
+                DuyBoxSmartFeaturesEngine.getSavedResumePositionSec(context, cleanUrl)
+                    .takeIf { it >= 15.0 }
+                    ?: DuyBoxSmartFeaturesEngine.getSavedResumePositionSec(context, title)
+            } else 0.0
+
+            val castResult = DuyBoxSmartFeaturesEngine.runWithWakeProgress(
+                tvName = name,
+                actionFingerprint = "$ip|$cleanUrl",
+                likelyColdWake = true
+            ) {
+                GoogleCastV2Client.castMediaViaDefaultReceiver(
                     hostIp = ip,
                     mediaUrl = effectiveUrl,
                     title = title,
-                    isLiveStream = isLive
+                    isLiveStream = isLive,
+                    startPositionSec = resumeSec
                 )
-            ) {
-                return@withContext true to "🎬 Đã phát không cần cài app (Google Cast :8009) lên $name!"
+            }
+            if (castResult == null) {
+                return@withContext true to "⏳ Đang đánh thức $name & nạp \"$title\", vui lòng chờ vài giây..."
+            }
+            if (castResult) {
+                if (isLive) {
+                    DuyBoxSmartFeaturesEngine.recordConfirmedChannel(context, title, cleanUrl, isDirectUrl = true)
+                }
+                val resumeTag = if (resumeSec >= 15.0) " (tiếp tục từ %02d:%02d)".format(java.util.Locale.US, resumeSec.toInt() / 60, resumeSec.toInt() % 60) else ""
+                return@withContext true to "🎬 Đã phát không cần cài app (Google Cast :8009) lên $name$resumeTag!"
             }
             if (!dlnaCtrl.isNullOrBlank() &&
                 ZeroAppTvCasterEngine.castToDlnaRenderer(dlnaCtrl, effectiveUrl, title, isPhoto = false)

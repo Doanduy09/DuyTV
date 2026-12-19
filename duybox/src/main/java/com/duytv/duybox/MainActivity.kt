@@ -342,6 +342,20 @@ internal fun DuyBoxUltraHome(
     val globalVoiceBanner by VoiceAntiNoiseBridge.globalVoiceStatusFlow.collectAsState()
     val globalVoiceExecutedTick by VoiceAntiNoiseBridge.globalVoiceExecutedTick.collectAsState()
     val geminiSuggestions by PhoneGeminiBridgeEngine.pendingGeminiSuggestions.collectAsState()
+    val wakeProgressBanner by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.wakeProgressFlow.collectAsState()
+    val sleepRemainingSec by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.sleepRemainingSecFlow.collectAsState()
+    val privateListeningActive by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.privateListeningActiveFlow.collectAsState()
+
+    val screenCfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val isCoverCompact = remember(screenCfg.screenWidthDp, screenCfg.screenHeightDp) {
+        isCompactCoverScreen(screenCfg.screenWidthDp, screenCfg.screenHeightDp)
+    }
+
+    LaunchedEffect(wakeProgressBanner) {
+        if (wakeProgressBanner.isNotBlank()) {
+            statusBanner = wakeProgressBanner
+        }
+    }
 
     LaunchedEffect(globalVoiceBanner) {
         if (globalVoiceBanner.isNotBlank() && !isManualVoiceActive) {
@@ -451,6 +465,7 @@ internal fun DuyBoxUltraHome(
                 Lifecycle.Event.ON_RESUME -> {
                     VoiceAntiNoiseBridge.clearExternalAiMicHold()
                     isActivityResumed = true
+                    com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.syncSleepTimerOnResume(context)
                     if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(context)) {
                         VoiceAntiNoiseBridge.setStandby24x7Armed(context, true)
                     }
@@ -1076,9 +1091,13 @@ internal fun DuyBoxUltraHome(
                 null
             }
             Text(
-                text = criticalAlert ?: statusBanner,
-                color = if (criticalAlert != null) Color(0xFFF87171) else Color(0xFF93C5FD),
-                fontSize = 11.sp,
+                text = criticalAlert ?: wakeProgressBanner.takeIf { it.isNotBlank() } ?: statusBanner,
+                color = when {
+                    criticalAlert != null -> Color(0xFFF87171)
+                    wakeProgressBanner.isNotBlank() -> Color(0xFFFBBF24)
+                    else -> Color(0xFF93C5FD)
+                },
+                fontSize = if (isCoverCompact) 12.sp else 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 3.dp, bottom = 5.dp)
@@ -1118,7 +1137,49 @@ internal fun DuyBoxUltraHome(
                 onOpenPowerMenu = { showPowerExitPanel = true }
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(5.dp))
+
+            SmartLivingRoomQuickBar(
+                isCoverCompact = isCoverCompact,
+                wifiHealthBadge = activeTvLive.wifiHealthBadge(),
+                tvVolumePct = activeTvLive.volumePct,
+                tvIsMuted = activeTvLive.isMuted,
+                previousChannelTitle = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.getPreviousChannelTitle(context),
+                privateListeningActive = privateListeningActive,
+                sleepRemainingSec = sleepRemainingSec,
+                onRecallPreviousChannel = {
+                    scope.launch {
+                        val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
+                        statusBanner = msg
+                    }
+                },
+                onTogglePrivateListening = {
+                    scope.launch {
+                        val (_, msg) = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.togglePrivateListening(context)
+                        statusBanner = msg
+                    }
+                },
+                onNudgeAudioSyncMs = { delta ->
+                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.nudgePrivateListeningSyncMs(delta)
+                },
+                onCycleSleepTimer = {
+                    val nextMin = when {
+                        sleepRemainingSec <= 0L -> 30
+                        sleepRemainingSec <= 31 * 60L -> 60
+                        sleepRemainingSec <= 61 * 60L -> 90
+                        else -> 0
+                    }
+                    statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.armSleepTimer(context, nextMin)
+                },
+                onTriggerScene = { scene ->
+                    scope.launch {
+                        statusBanner = "⚡ Đang kích hoạt ${scene.title}..."
+                        statusBanner = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.executeSmartScene(context, scene)
+                    }
+                }
+            )
+
+            Spacer(Modifier.height(6.dp))
 
             val activeWifiTvInfo = knownTvsStatus.firstOrNull { it.ip == activeTargetIp }
             val isActiveTargetReachable = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
@@ -3796,5 +3857,154 @@ private fun SmallBtn(text: String, onClick: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(text, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+internal fun isCompactCoverScreen(widthDp: Int, heightDp: Int): Boolean {
+    if (widthDp <= 0 || heightDp <= 0) return false
+    val ratio = widthDp.toFloat() / heightDp.toFloat()
+    return widthDp <= 430 && heightDp <= 450 && ratio in 0.75f..1.35f
+}
+
+@Composable
+private fun SmartLivingRoomQuickBar(
+    isCoverCompact: Boolean,
+    wifiHealthBadge: String,
+    tvVolumePct: Int,
+    tvIsMuted: Boolean,
+    previousChannelTitle: String,
+    privateListeningActive: Boolean,
+    sleepRemainingSec: Long,
+    onRecallPreviousChannel: () -> Unit,
+    onTogglePrivateListening: () -> Unit,
+    onNudgeAudioSyncMs: (Int) -> Unit,
+    onCycleSleepTimer: () -> Unit,
+    onTriggerScene: (com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene) -> Unit
+) {
+    val vPad = if (isCoverCompact) 7.dp else 5.dp
+    val fSize = if (isCoverCompact) 11.sp else 10.5.sp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (wifiHealthBadge.isNotBlank() || tvVolumePct in 0..100) {
+            val volPart = when {
+                tvIsMuted -> " · 🔇"
+                tvVolumePct in 0..100 -> " · 🔊${tvVolumePct}%"
+                else -> ""
+            }
+            val label = (wifiHealthBadge + volPart).removePrefix(" · ").trim()
+            if (label.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0xFF0F172A))
+                        .border(1.dp, Color(0x4438BDF8), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 9.dp, vertical = vPad)
+                ) {
+                    Text(label, color = Color(0xFF7DD3FC), fontSize = fSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+
+        val recallText = if (previousChannelTitle.isNotBlank()) {
+            "↺ ${previousChannelTitle.take(12)}"
+        } else {
+            "↺ Kênh trước"
+        }
+        QuickPillAction(
+            text = recallText,
+            active = previousChannelTitle.isNotBlank(),
+            activeColor = Color(0xFF0369A1),
+            verticalPad = vPad,
+            fontSize = fSize,
+            onClick = onRecallPreviousChannel
+        )
+
+        QuickPillAction(
+            text = if (privateListeningActive) "🎧 Tai nghe: BẬT" else "🎧 Tai nghe đêm",
+            active = privateListeningActive,
+            activeColor = Color(0xFF7C3AED),
+            verticalPad = vPad,
+            fontSize = fSize,
+            onClick = onTogglePrivateListening
+        )
+        if (privateListeningActive) {
+            QuickPillAction(
+                text = "-0.5s",
+                active = false,
+                activeColor = Color(0xFF475569),
+                verticalPad = vPad,
+                fontSize = fSize,
+                onClick = { onNudgeAudioSyncMs(-500) }
+            )
+            QuickPillAction(
+                text = "+0.5s",
+                active = false,
+                activeColor = Color(0xFF475569),
+                verticalPad = vPad,
+                fontSize = fSize,
+                onClick = { onNudgeAudioSyncMs(+500) }
+            )
+        }
+
+        val sleepLabel = if (sleepRemainingSec > 0L) {
+            com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatSleepCountdown(sleepRemainingSec)
+        } else {
+            "⏲️ Hẹn tắt"
+        }
+        QuickPillAction(
+            text = sleepLabel,
+            active = sleepRemainingSec > 0L,
+            activeColor = Color(0xFFB45309),
+            verticalPad = vPad,
+            fontSize = fSize,
+            onClick = onCycleSleepTimer
+        )
+
+        com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.SmartScene.entries.forEach { scene ->
+            QuickPillAction(
+                text = scene.chipLabel,
+                active = false,
+                activeColor = Color(0xFF1E293B),
+                verticalPad = vPad,
+                fontSize = fSize,
+                onClick = { onTriggerScene(scene) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickPillAction(
+    text: String,
+    active: Boolean,
+    activeColor: Color,
+    verticalPad: androidx.compose.ui.unit.Dp,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (active) activeColor else Color(0xFF172033))
+            .border(
+                width = 1.dp,
+                color = if (active) Color(0x99BAE6FD) else Color(0x3394A3B8),
+                shape = RoundedCornerShape(999.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = verticalPad)
+    ) {
+        Text(
+            text = text,
+            color = if (active) Color.White else Color(0xFFE2E8F0),
+            fontSize = fontSize,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
