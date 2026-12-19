@@ -303,6 +303,16 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (BluetoothRemoteEngine.interceptExternalMouseForProjectedTv(this, ev)) return true
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (BluetoothRemoteEngine.interceptExternalMouseForProjectedTv(this, ev)) return true
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun hideSystemBars() {
         try {
             WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -972,15 +982,30 @@ internal fun DuyBoxUltraHome(
             scope.launch {
                 if (powerOffTv) {
                     statusBanner = "🔴 Đang tắt $activeTargetName..."
-                    val (_, msg) = kotlinx.coroutines.withTimeoutOrNull(2600L) {
-                        WirelessTvCastEngine.disconnectSessionAndHandlePower(context, forcePowerOff = true)
-                    } ?: (false to "🔴 Đã gửi lệnh tắt $activeTargetName")
-                    sessionLocked = false
+                    val (_, msg) = if (pinnedWindowTvIp != null || savedTvWorkspaces.size >= 2) {
+                        val targetOffIp = pinnedWindowTvIp ?: activeTargetIp
+                        kotlinx.coroutines.withTimeoutOrNull(3000L) {
+                            WirelessTvCastEngine.powerOffTargetTvOrBox(
+                                context = context,
+                                targetIp = targetOffIp,
+                                targetName = activeTargetName,
+                                cascadeCompanionTvs = false
+                            )
+                        } ?: (false to "🔴 Đã gửi lệnh tắt riêng $activeTargetName")
+                    } else {
+                        val res = kotlinx.coroutines.withTimeoutOrNull(2600L) {
+                            WirelessTvCastEngine.disconnectSessionAndHandlePower(context, forcePowerOff = true)
+                        } ?: (false to "🔴 Đã gửi lệnh tắt $activeTargetName")
+                        sessionLocked = false
+                        res
+                    }
                     nextPowerToggleOn = true
                     statusBanner = msg
                     if (!exitApp) {
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                        val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                        knownTvsStatus = polled
+                        PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
                         activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
                     }
                 }
@@ -1556,6 +1581,33 @@ internal fun DuyBoxUltraHome(
                         val cnt = PerTvWorkspaceEngine.spawnAllConnectedTvAppWindows(context)
                         statusBanner = "🚀 Đã tách $cnt cửa sổ App độc lập cho từng Tivi trong Đa nhiệm!"
                         Toast.makeText(context, statusBanner, Toast.LENGTH_SHORT).show()
+                    },
+                    onPowerOffActiveTvOnly = { ip, name ->
+                        scope.launch {
+                            statusBanner = "🔴 Đang tắt riêng $name ($ip)..."
+                            val (_, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(
+                                context = context,
+                                targetIp = ip,
+                                targetName = name,
+                                cascadeCompanionTvs = false
+                            )
+                            statusBanner = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                            knownTvsStatus = polled
+                            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
+                        }
+                    },
+                    onPowerOnActiveTvOnly = { ip, name ->
+                        scope.launch {
+                            statusBanner = "🟢 Đang đánh thức $name ($ip)..."
+                            val msg = CecAndTvControlBridge.powerTv(context, true, explicitTargetIp = ip, explicitTargetName = name)
+                            statusBanner = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                            knownTvsStatus = polled
+                            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
+                        }
                     }
                 )
             }
@@ -2031,14 +2083,45 @@ internal fun DuyBoxUltraHome(
                     },
                     onPowerToggleTv = { ip, name ->
                         scope.launch {
-                            val prevIp = WirelessTvCastEngine.getActiveTargetIp(context)
-                            val prevName = WirelessTvCastEngine.getActiveTargetName(context)
-                            WirelessTvCastEngine.setActiveTarget(context, ip, name, lockCurrentSession = true)
-                            val msg = CecAndTvControlBridge.powerTv(context, false)
-                            if (prevIp != ip) {
-                                WirelessTvCastEngine.setActiveTarget(context, prevIp, prevName, lockCurrentSession = true)
+                            statusBanner = "🔴 Đang tắt riêng $name ($ip)..."
+                            val (_, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(
+                                context = context,
+                                targetIp = ip,
+                                targetName = name,
+                                cascadeCompanionTvs = false
+                            )
+                            statusBanner = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                            knownTvsStatus = polled
+                            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
+                        }
+                    },
+                    onPowerWakeTv = { ip, name ->
+                        scope.launch {
+                            statusBanner = "🟢 Đang đánh thức $name ($ip)..."
+                            val msg = CecAndTvControlBridge.powerTv(context, true, explicitTargetIp = ip, explicitTargetName = name)
+                            statusBanner = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                            knownTvsStatus = polled
+                            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
+                        }
+                    },
+                    onPlayLiveFootballOnTv = { ip, name ->
+                        scope.launch {
+                            statusBanner = "⚽ [$name] Đang mở Trực Tiếp Đá Banh..."
+                            val snap = DuyTvLiveSyncEngine.fetchLiveHub(context)
+                            val match = snap.liveMatches.firstOrNull { it.isLive } ?: snap.liveMatches.firstOrNull()
+                            val (_, msg) = if (match != null) {
+                                DuyTvLiveSyncEngine.castFootballMatchWithFailover(context, match, ip, name)
+                            } else {
+                                WirelessTvCastEngine.sendCommandToActiveTv(context, "mở vtv5", explicitTargetIp = ip, explicitTargetName = name)
                             }
                             statusBanner = msg
+                            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                            knownTvsStatus = polled
+                            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
                         }
                     }
                 )
@@ -2106,12 +2189,12 @@ internal fun DuyBoxUltraHome(
                             }
                         },
                         onPlayFootballMatch = { fb ->
-                            dispatchWithTvChoice("${fb.homeTeam} vs ${fb.awayTeam}") { _, _ ->
-                                val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                            dispatchWithTvChoice("${fb.homeTeam} vs ${fb.awayTeam}") { ip, name ->
+                                val (_, msg) = DuyTvLiveSyncEngine.castFootballMatchWithFailover(
                                     context = context,
-                                    mediaUrl = fb.streamUrl,
-                                    title = "⚽ ${fb.homeTeam} vs ${fb.awayTeam}",
-                                    usePhoneProxy = true
+                                    match = fb,
+                                    explicitTargetIp = ip.takeIf { it != WirelessTvCastEngine.LOCAL_HOST_IP },
+                                    explicitTargetName = name
                                 )
                                 msg
                             }

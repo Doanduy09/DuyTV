@@ -170,7 +170,14 @@ object CecAndTvControlBridge {
 
         if (!turnOn) {
             if (activeIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
-                val (ok, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(context, activeIp, activeName)
+                val multiTvIsolated = !explicitTargetIp.isNullOrBlank() ||
+                    PerTvWorkspaceEngine.ensureLoaded(context).size >= 2
+                val (ok, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(
+                    context = context,
+                    targetIp = activeIp,
+                    targetName = activeName,
+                    cascadeCompanionTvs = !multiTvIsolated
+                )
                 if (ok) return msg
             }
             if (explicitTargetIp.isNullOrBlank()) {

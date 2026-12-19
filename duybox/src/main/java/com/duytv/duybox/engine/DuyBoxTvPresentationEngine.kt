@@ -649,13 +649,9 @@ object DuyBoxTvPresentationEngine {
                         1 -> {
                             if (matches.isNotEmpty()) {
                                 val m = matches.getOrNull(snap.homeCol.coerceIn(0, matches.size - 1)) ?: matches.first()
-                                return@withContext WirelessTvCastEngine.castVideoUrlToActiveTv(
+                                return@withContext DuyTvLiveSyncEngine.castFootballMatchWithFailover(
                                     context = appCtx,
-                                    mediaUrl = m.streamUrl,
-                                    title = "⚽ ${m.homeTeam} vs ${m.awayTeam}",
-                                    referer = "https://khoga1.live/",
-                                    usePhoneProxy = true,
-                                    isLiveStreamHint = true,
+                                    match = m,
                                     explicitTargetIp = cleanIp,
                                     explicitTargetName = targetName
                                 )
@@ -1526,6 +1522,197 @@ object DuyBoxTvPresentationEngine {
         return Triple(solar, lunar, badge to wish)
     }
 
+    data class TvMouseCursor(
+        val x: Float = 960f,
+        val y: Float = 640f,
+        val visible: Boolean = false,
+        val updatedAtMs: Long = 0L
+    )
+
+    private val mouseCursorByIp = java.util.concurrent.ConcurrentHashMap<String, TvMouseCursor>()
+    private val mouseHoverPushJobByIp = java.util.concurrent.ConcurrentHashMap<String, Job>()
+
+    fun getTvMouseCursor(targetTvIp: String): TvMouseCursor? = mouseCursorByIp[targetTvIp.trim()]
+
+    /**
+     * Hit-test tọa độ Chuột Máy Tính (1920x1080) trực tiếp lên Màn Hình Phản Chiếu DUYTV Cinema Glass của Tivi:
+     * - Kệ 1 (Y = 558..712): 7 ô Kênh Truyền Hình Trực Tiếp
+     * - Kệ 2 (Y = 726..882): 5 ô Lịch Đá Banh Trực Tiếp
+     * - Kệ 3 (Y = 894..1058): 7 ô Ứng Dụng Phòng Khách (YouTube, DUYTV, Phim Chiếu Rạp, Phim Bộ & Lẻ, Bảng 47 Kênh...)
+     * - Sub-Grid (activeTabIdx != 0): Hàng lọc thể loại (Y = 220..292) & Lưới 4x2 Phim/Kênh (Y >= 298)
+     */
+    internal fun hitTestProjectedTvMousePure(
+        snap: TvDashboardSnapshot,
+        tvX: Float,
+        tvY: Float,
+        channelCount: Int,
+        matchCount: Int
+    ): TvDashboardSnapshot {
+        val cx = tvX.coerceIn(0f, 1920f)
+        val cy = tvY.coerceIn(0f, 1080f)
+        if (snap.activeTabIdx == 0) {
+            return when {
+                cy in 558f..712f -> {
+                    val effCh = channelCount.coerceAtLeast(1)
+                    val curCh = if (snap.homeRow == 0) snap.homeCol.coerceIn(0, effCh - 1) else 0
+                    val pageStart = (curCh / 7) * 7
+                    val col = ((cx - 68f) / 257.14f).toInt().coerceIn(0, 6)
+                    snap.copy(homeRow = 0, homeCol = (pageStart + col).coerceIn(0, effCh - 1))
+                }
+                cy in 726f..882f -> {
+                    val effM = matchCount.coerceAtLeast(1)
+                    val curM = if (snap.homeRow == 1) snap.homeCol.coerceIn(0, effM - 1) else 0
+                    val pageStart = (curM / 5) * 5
+                    val col = ((cx - 68f) / 360f).toInt().coerceIn(0, 4)
+                    snap.copy(homeRow = 1, homeCol = (pageStart + col).coerceIn(0, effM - 1))
+                }
+                cy in 894f..1060f -> {
+                    val col = ((cx - 68f) / 257.14f).toInt().coerceIn(0, (LIVING_ROOM_APPS.size - 1).coerceAtLeast(0))
+                    snap.copy(homeRow = 2, homeCol = col)
+                }
+                else -> snap
+            }
+        }
+        if (cy in 220f..292f && cx >= 305f && snap.filterLabels.isNotEmpty()) {
+            val fIdx = ((cx - 305f) / 190f).toInt().coerceIn(0, snap.filterLabels.size - 1)
+            return snap.copy(
+                cursor = snap.cursor.copy(
+                    zone = BluetoothRemoteEngine.ZONE_FILTER_ROW,
+                    filterIndex = fIdx,
+                    cursorVisible = true
+                )
+            )
+        }
+        if (cy >= 298f && snap.cards.isNotEmpty()) {
+            val curIdx = snap.cursor.contentIndex.coerceIn(0, snap.cards.size - 1)
+            val pageStart = (curIdx / 8) * 8
+            val col = ((cx - 68f) / 451.5f).toInt().coerceIn(0, 3)
+            val row = if (cy < 668f) 0 else 1
+            val nextIdx = (pageStart + row * 4 + col).coerceIn(0, snap.cards.size - 1)
+            return snap.copy(
+                cursor = snap.cursor.copy(
+                    zone = BluetoothRemoteEngine.ZONE_CONTENT,
+                    contentIndex = nextIdx,
+                    cursorVisible = true
+                )
+            )
+        }
+        return snap
+    }
+
+    private fun applyProjectedMousePosition(
+        context: Context,
+        targetIp: String,
+        newX: Float,
+        newY: Float
+    ) {
+        val cleanIp = targetIp.trim()
+        if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return
+        val clampedX = newX.coerceIn(24f, 1896f)
+        val clampedY = newY.coerceIn(24f, 1056f)
+        mouseCursorByIp[cleanIp] = TvMouseCursor(clampedX, clampedY, visible = true, updatedAtMs = System.currentTimeMillis())
+
+        val prevSnap = roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value
+        val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
+        val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+        val nextSnap = hitTestProjectedTvMousePure(prevSnap, clampedX, clampedY, channels.size, matches.size)
+        val tileChanged = nextSnap.homeRow != prevSnap.homeRow ||
+            nextSnap.homeCol != prevSnap.homeCol ||
+            nextSnap.cursor != prevSnap.cursor
+        if (tileChanged) {
+            roomSnapshotsByIp[cleanIp] = nextSnap.copy(clockStr = nowClockStr())
+            if (cleanIp == WirelessTvCastEngine.getActiveTargetIp(context)) {
+                _snapshotFlow.value = roomSnapshotsByIp[cleanIp]!!
+            }
+            // Coalesce 180ms để lướt chuột mượt qua nhiều ô mà không chớp màn hình Tivi
+            mouseHoverPushJobByIp[cleanIp]?.cancel()
+            mouseHoverPushJobByIp[cleanIp] = scope.launch {
+                kotlinx.coroutines.delay(180L)
+                val tvName = WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp)
+                pushDashboardFrameToWifiTv(context.applicationContext, cleanIp, tvName, forceReload = true)
+            }
+        }
+    }
+
+    fun onExternalMouseHoverNormalized(context: Context, normX: Float, normY: Float, explicitTargetIp: String? = null) {
+        val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
+        if (!isTvShowingProjectedDashboard(ip) && !_isPresentationMountedFlow.value) return
+        applyProjectedMousePosition(context, ip, normX.coerceIn(0f, 1f) * 1920f, normY.coerceIn(0f, 1f) * 1080f)
+    }
+
+    fun onExternalMouseRelativeDelta(context: Context, dx: Float, dy: Float, explicitTargetIp: String? = null) {
+        val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
+        val cur = mouseCursorByIp[ip] ?: TvMouseCursor()
+        applyProjectedMousePosition(context, ip, cur.x + dx * 1.45f, cur.y + dy * 1.45f)
+    }
+
+    fun onExternalMouseClickAsync(
+        context: Context,
+        button: String, // "LEFT", "RIGHT", "MIDDLE"
+        normX: Float? = null,
+        normY: Float? = null,
+        explicitTargetIp: String? = null
+    ) {
+        val appCtx = context.applicationContext
+        val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        if (ip.isBlank() || ip == WirelessTvCastEngine.LOCAL_HOST_IP) return
+        val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+        val normBtn = button.trim().uppercase(Locale.ROOT)
+
+        if (normX != null && normY != null && (isTvShowingProjectedDashboard(ip) || _isPresentationMountedFlow.value)) {
+            val tvX = normX.coerceIn(0f, 1f) * 1920f
+            val tvY = normY.coerceIn(0f, 1f) * 1080f
+            mouseCursorByIp[ip] = TvMouseCursor(tvX, tvY, visible = true, updatedAtMs = System.currentTimeMillis())
+            val prevSnap = roomSnapshotsByIp[ip] ?: _snapshotFlow.value
+            val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
+            val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+            val nextSnap = hitTestProjectedTvMousePure(prevSnap, tvX, tvY, channels.size, matches.size)
+            roomSnapshotsByIp[ip] = nextSnap.copy(clockStr = nowClockStr())
+        }
+
+        scope.launch {
+            mouseHoverPushJobByIp[ip]?.cancel()
+            BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(appCtx, ip, tvName, isExplicitWakeKey = (normBtn == "MIDDLE"))
+            when (normBtn) {
+                "RIGHT" -> {
+                    // Chuột Phải = Phím BACK thông minh trên Tivi: nếu đang phát Kênh/Phim/Đá Banh thì mở lại Màn Hình Chính DUYTV 1080p lên Tivi!
+                    if (!isTvShowingProjectedDashboard(ip)) {
+                        navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = ip)
+                    } else {
+                        navigateProjectedScreenByDpad(appCtx, ip, tvName, "BACK")
+                    }
+                }
+                "MIDDLE" -> {
+                    navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = ip)
+                }
+                else -> {
+                    if (!isTvShowingProjectedDashboard(ip)) {
+                        navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = ip)
+                    } else {
+                        navigateProjectedScreenByDpad(appCtx, ip, tvName, "OK")
+                    }
+                }
+            }
+        }
+    }
+
+    fun onExternalMouseScrollAsync(context: Context, verticalScroll: Float, explicitTargetIp: String? = null) {
+        if (kotlin.math.abs(verticalScroll) < 0.05f) return
+        val appCtx = context.applicationContext
+        val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        if (ip.isBlank() || ip == WirelessTvCastEngine.LOCAL_HOST_IP) return
+        val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+        scope.launch {
+            if (isTvShowingProjectedDashboard(ip)) {
+                val dirKey = if (verticalScroll > 0f) "UP" else "DOWN"
+                navigateProjectedScreenByDpad(appCtx, ip, tvName, dirKey)
+            } else {
+                val cmd = if (verticalScroll > 0f) "kênh tiếp" else "kênh trước"
+                WirelessTvCastEngine.sendCommandToActiveTv(appCtx, cmd, explicitTargetIp = ip, explicitTargetName = tvName)
+            }
+        }
+    }
+
     fun renderZeroAppDashboardJpegForTv(targetTvIp: String, context: Context? = null): ByteArray {
         if (context != null) {
             appContextRef = context.applicationContext
@@ -1533,7 +1720,8 @@ object DuyBoxTvPresentationEngine {
         }
         val cleanIp = targetTvIp.trim()
         val snap = if (cleanIp.isNotEmpty()) (roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value) else _snapshotFlow.value
-        return renderZeroAppDashboardJpeg(snap, context ?: appContextRef)
+        val mc = if (cleanIp.isNotEmpty()) mouseCursorByIp[cleanIp] else null
+        return renderZeroAppDashboardJpeg(snap, context ?: appContextRef, mc)
     }
 
     /**
@@ -1556,7 +1744,8 @@ object DuyBoxTvPresentationEngine {
 
     fun renderZeroAppDashboardJpeg(
         snapshot: TvDashboardSnapshot = _snapshotFlow.value,
-        context: Context? = appContextRef
+        context: Context? = appContextRef,
+        mouseCursor: TvMouseCursor? = null
     ): ByteArray = synchronized(renderLock) {
         val (outW, outH) = resolveOptimalRenderDimensions(context)
         val width = 1920
@@ -1680,6 +1869,31 @@ object DuyBoxTvPresentationEngine {
                 textColor = 0xFFFDE047.toInt(),
                 borderWidth = 3f
             )
+        }
+
+        if (mouseCursor != null && mouseCursor.visible && System.currentTimeMillis() - mouseCursor.updatedAtMs < 45_000L) {
+            val mx = mouseCursor.x.coerceIn(16f, width - 32f)
+            val my = mouseCursor.y.coerceIn(16f, height - 38f)
+            val arrow = Path().apply {
+                moveTo(mx, my)
+                lineTo(mx, my + 34f)
+                lineTo(mx + 9.5f, my + 25.5f)
+                lineTo(mx + 16.5f, my + 39f)
+                lineTo(mx + 22.5f, my + 36f)
+                lineTo(mx + 15.5f, my + 22.5f)
+                lineTo(mx + 27f, my + 22.5f)
+                close()
+            }
+            paint.style = Paint.Style.FILL
+            paint.setShadowLayer(10f, 0f, 3f, 0xCC000000.toInt())
+            paint.color = 0xFFFFFFFF.toInt()
+            canvas.drawPath(arrow, paint)
+            paint.clearShadowLayer()
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2.6f
+            paint.color = 0xFF00E5FF.toInt()
+            canvas.drawPath(arrow, paint)
+            paint.style = Paint.Style.FILL
         }
 
         canvas.restoreToCount(saveScale)

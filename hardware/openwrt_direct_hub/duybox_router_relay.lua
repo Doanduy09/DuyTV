@@ -308,9 +308,17 @@ local function parse_curl_last_headers(hdr_file, initial_url)
   return last_code, last_ctype, last_clen, last_crange, cur_url
 end
 
+local function heal_dead_football_cdn_url(u)
+  if not u or u == "" then return "" end
+  -- BunnyCDN pull-zones livecdn*.cdnfastter.xyz / luong.cdnfastter.xyz resolved to 127.0.0.1; heal directly to HTTPS origin rtmp.cdnfastter.xyz
+  u = u:gsub("^https?://livecdn%d*%.cdnfastter%.xyz/", "https://rtmp.cdnfastter.xyz/")
+  u = u:gsub("^https?://luong%.cdnfastter%.xyz/", "https://rtmp.cdnfastter.xyz/")
+  return u
+end
+
 local function handle_proxy(sock, method, raw_path, req_headers)
   local params = parse_query(raw_path)
-  local upstream = (params["url"] or ""):match("^%s*(.-)%s*$")
+  local upstream = heal_dead_football_cdn_url((params["url"] or ""):match("^%s*(.-)%s*$"))
   if not is_allowed_public_url(upstream) then
     send_simple(sock, 400, "Bad Request", "text/plain", "Blocked or invalid upstream URL")
     return
