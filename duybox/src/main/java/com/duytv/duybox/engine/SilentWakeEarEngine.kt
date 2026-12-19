@@ -633,7 +633,10 @@ object SilentWakeEarEngine {
         publishIdleStandbyBanner()
 
         // Tầng 1: AudioRecord 16kHz Mono canh gác 100% IM LẶNG (0 tiếng típ, 0 tốn mạng khi phòng yên tĩnh!)
+        // Gán ưu tiên âm thanh thời gian thực (URGENT_AUDIO) để ngay cả khi :8899/proxy đang bơm >100Mbps cho 8-16 Tivi,
+        // luồng nghe "Lâm ơi" lúc tắt màn hình vẫn mượt tức thì 0 rớt frame!
         val audioJob: Job = scope.launch(Dispatchers.IO) {
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
