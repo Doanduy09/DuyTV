@@ -979,6 +979,196 @@ object DuyBoxSmartFeaturesEngine {
             }
         }
     }
+
+    // --- 7. Smart TV Volume Auto-Ducking When Listening to Voice (Tự Hạ Nhỏ Tiếng TV 14% Khi Nghe "Lâm Ơi") ---
+    private val duckLock = Any()
+    @Volatile private var preDuckVolumePct: Int? = null
+    @Volatile private var duckSafetyWatchdogJob: Job? = null
+
+    fun cancelDuckRestoreOnExplicitVolumeCommand() {
+        synchronized(duckLock) {
+            preDuckVolumePct = null
+            duckSafetyWatchdogJob?.cancel()
+            duckSafetyWatchdogJob = null
+        }
+    }
+
+    fun duckTvVolumeForVoiceCapture(context: Context) {
+        val appCtx = context.applicationContext
+        if (_privateListeningActiveFlow.value) return
+        val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip.isBlank()) return
+
+        synchronized(duckLock) {
+            if (preDuckVolumePct != null) {
+                armDuckSafetyWatchdogLocked(appCtx)
+                return
+            }
+        }
+        scope.launch {
+            val snap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip) ?: return@launch
+            if (snap.isMuted || snap.volumePct <= 22) return@launch
+            val shouldLower = synchronized(duckLock) {
+                if (preDuckVolumePct == null) {
+                    preDuckVolumePct = snap.volumePct
+                    armDuckSafetyWatchdogLocked(appCtx)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldLower) {
+                GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, absoluteLevel = 0.14f)
+            }
+        }
+    }
+
+    private fun armDuckSafetyWatchdogLocked(appCtx: Context) {
+        duckSafetyWatchdogJob?.cancel()
+        duckSafetyWatchdogJob = scope.launch {
+            delay(9_000L)
+            restoreDuckedTvVolumeIfNeeded(appCtx)
+        }
+    }
+
+    fun restoreDuckedTvVolumeIfNeeded(context: Context) {
+        val toRestore = synchronized(duckLock) {
+            val v = preDuckVolumePct
+            preDuckVolumePct = null
+            duckSafetyWatchdogJob?.cancel()
+            duckSafetyWatchdogJob = null
+            v
+        } ?: return
+        val appCtx = context.applicationContext
+        scope.launch {
+            val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+            if (ip != WirelessTvCastEngine.LOCAL_HOST_IP && ip.isNotBlank()) {
+                GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, absoluteLevel = (toRestore.coerceIn(0, 100)) / 100f)
+            }
+        }
+    }
+
+    // --- 8. Active Series Episode Queue & Headless Auto-Next / Resume Patrol (Tự Chuyển Tập Tiếp Theo Kể Cả Khi Tắt Màn Hình) ---
+    data class ActiveSeriesQueue(
+        val movieTitle: String,
+        val episodes: List<DuyBoxMovieCatalogEngine.MovieEpisode>,
+        val currentIndex: Int
+    )
+
+    private val seriesLock = Any()
+    @Volatile private var activeSeriesQueue: ActiveSeriesQueue? = null
+    @Volatile private var activeSeriesConfirmedPlayback: Boolean = false
+    @Volatile private var lastAutoNextTransitionMs: Long = 0L
+
+    fun getActiveSeriesQueue(): ActiveSeriesQueue? = activeSeriesQueue
+
+    fun registerSeriesEpisodePlayback(
+        movieTitle: String,
+        episodes: List<DuyBoxMovieCatalogEngine.MovieEpisode>,
+        currentIndex: Int
+    ) {
+        if (episodes.size <= 1) {
+            clearSeriesQueueOnNonSeriesMedia()
+            return
+        }
+        synchronized(seriesLock) {
+            activeSeriesQueue = ActiveSeriesQueue(
+                movieTitle = movieTitle.trim(),
+                episodes = episodes,
+                currentIndex = currentIndex.coerceIn(0, episodes.lastIndex)
+            )
+            activeSeriesConfirmedPlayback = false
+        }
+    }
+
+    fun clearSeriesQueueOnNonSeriesMedia() {
+        synchronized(seriesLock) {
+            activeSeriesQueue = null
+            activeSeriesConfirmedPlayback = false
+        }
+    }
+
+    internal fun shouldAutoAdvanceNextEpisode(
+        hasNextEpisode: Boolean,
+        confirmedPlayback: Boolean,
+        playerState: String,
+        idleReason: String,
+        elapsedSinceLastTransitionMs: Long
+    ): Boolean {
+        if (!hasNextEpisode || !confirmedPlayback) return false
+        if (elapsedSinceLastTransitionMs in 0L until 15_000L) return false
+        return playerState.equals("IDLE", ignoreCase = true) &&
+            idleReason.equals("FINISHED", ignoreCase = true)
+    }
+
+    suspend fun stepSeriesEpisode(context: Context, delta: Int): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val nextPair = synchronized(seriesLock) {
+            val q = activeSeriesQueue ?: return@synchronized null
+            val targetIdx = q.currentIndex + delta
+            if (targetIdx !in q.episodes.indices) return@synchronized q to null
+            val updated = q.copy(currentIndex = targetIdx)
+            activeSeriesQueue = updated
+            activeSeriesConfirmedPlayback = false
+            lastAutoNextTransitionMs = System.currentTimeMillis()
+            updated to q.episodes[targetIdx]
+        } ?: return@withContext false to "⚠️ Hiện chưa có bộ phim nhiều tập nào đang phát để chuyển tập."
+
+        val (queue, nextEp) = nextPair
+        if (nextEp == null) {
+            val edgeLabel = if (delta > 0) "tập cuối cùng" else "tập đầu tiên"
+            return@withContext false to "ℹ️ Anh đang ở $edgeLabel của bộ phim \"${queue.movieTitle}\" rồi ạ."
+        }
+        val fullTitle = "🎬 ${queue.movieTitle} - ${nextEp.name}"
+        val (ok, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+            context = appCtx,
+            mediaUrl = nextEp.m3u8Url,
+            title = fullTitle,
+            usePhoneProxy = true,
+            isLiveStreamHint = false
+        )
+        if (ok) {
+            DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, "⏭️ Đang phát: $fullTitle", autoClearMs = 4500L)
+        }
+        ok to if (ok) "⏭️ Đang phát tiếp $fullTitle → $msg" else msg
+    }
+
+    suspend fun patrolPlaybackForResumeAndAutoNext(context: Context): Boolean = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip.isBlank()) return@withContext false
+        val snap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip)
+        VoiceAntiNoiseBridge.noteTvOnlineObservation(snap != null)
+        if (snap == null) return@withContext false
+
+        if (snap.durationSec >= 90.0 && snap.contentId.isNotBlank() && !snap.contentId.contains("/tvbox-screen.jpg")) {
+            saveResumePosition(
+                context = appCtx,
+                mediaKey = snap.contentId,
+                positionSec = snap.currentTimeSec,
+                durationSec = snap.durationSec,
+                playerState = snap.playerState
+            )
+        }
+
+        val queue = activeSeriesQueue
+        if (queue != null) {
+            if (snap.playerState.equals("PLAYING", ignoreCase = true) && snap.currentTimeSec >= 6.0) {
+                activeSeriesConfirmedPlayback = true
+            }
+            val shouldAdvance = shouldAutoAdvanceNextEpisode(
+                hasNextEpisode = queue.currentIndex + 1 < queue.episodes.size,
+                confirmedPlayback = activeSeriesConfirmedPlayback,
+                playerState = snap.playerState,
+                idleReason = snap.idleReason,
+                elapsedSinceLastTransitionMs = (System.currentTimeMillis() - lastAutoNextTransitionMs).coerceAtLeast(0L)
+            )
+            if (shouldAdvance) {
+                stepSeriesEpisode(appCtx, delta = +1)
+            }
+        }
+        true
+    }
 }
 
 class DuyBoxSleepTimerReceiver : BroadcastReceiver() {

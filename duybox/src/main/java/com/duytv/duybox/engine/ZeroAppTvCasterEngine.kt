@@ -53,13 +53,20 @@ object ZeroAppTvCasterEngine {
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 15; DuyBoxUltra) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+    private val highConcurrencyDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 96
+        maxRequestsPerHost = 32
+    }
+
     private val httpClient = OkHttpClient.Builder()
+        .dispatcher(highConcurrencyDispatcher)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .readTimeout(12000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
     private val noRedirectProxyClient = OkHttpClient.Builder()
+        .dispatcher(highConcurrencyDispatcher)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .readTimeout(12000, TimeUnit.MILLISECONDS)
         .followRedirects(false)
@@ -96,8 +103,9 @@ object ZeroAppTvCasterEngine {
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val connGate = Semaphore(24)
+    private val connGate = Semaphore(48)
     private val localMediaMap = ConcurrentHashMap<String, LocalMediaEntry>()
+    private val webStateByTvIp = ConcurrentHashMap<String, WebReceiverState>()
 
     @Volatile private var serverJob: Job? = null
     @Volatile private var serverSocket: ServerSocket? = null
@@ -547,13 +555,18 @@ object ZeroAppTvCasterEngine {
         return entry
     }
 
-    fun updateWebReceiverMedia(mediaUrl: String, isPhoto: Boolean, title: String) {
-        webState = WebReceiverState(
+    fun updateWebReceiverMedia(mediaUrl: String, isPhoto: Boolean, title: String, targetTvIp: String? = null) {
+        val next = WebReceiverState(
             mediaUrl = mediaUrl,
             mediaType = if (isPhoto) "image" else "video",
             title = title,
             updatedAt = System.currentTimeMillis()
         )
+        val cleanTv = targetTvIp?.trim().orEmpty()
+        if (cleanTv.isNotEmpty() && cleanTv != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            webStateByTvIp[cleanTv] = next
+        }
+        webState = next
     }
 
     // --- Real UDP SSDP Multicast Discovery (239.255.255.250:1900) ---
@@ -830,8 +843,9 @@ object ZeroAppTvCasterEngine {
                         .toString()
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
-                method == "GET" && rawPath == "/tv/state" -> {
-                    val s = webState
+                method == "GET" && rawPath.startsWith("/tv/state") -> {
+                    val tvIp = parseQueryParams(rawPath)["tv"].orEmpty().trim()
+                    val s = if (tvIp.isNotEmpty()) (webStateByTvIp[tvIp] ?: WebReceiverState()) else webState
                     val json = JSONObject()
                         .put("media_url", s.mediaUrl)
                         .put("media_type", s.mediaType)
@@ -840,11 +854,43 @@ object ZeroAppTvCasterEngine {
                         .toString()
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
-                method == "GET" && (rawPath == "/tv" || rawPath == "/") -> {
+                method == "GET" && rawPath.startsWith("/tv/dashboard.json") -> {
+                    val params = parseQueryParams(rawPath)
+                    val clientVer = params["v"]?.toLongOrNull() ?: -1L
+                    val roomTvIp = params["tv"].orEmpty().trim()
+                    val phoneIp = getLocalPhoneIpv4(context) ?: "127.0.0.1"
+                    val json = DuyBoxTvPresentationEngine.exportDashboardJson(
+                        clientKnownVersion = clientVer,
+                        phoneBaseUrl = "http://$phoneIp:$PROXY_PORT",
+                        targetTvIp = roomTvIp
+                    )
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "POST" && rawPath.startsWith("/tv/action") -> {
+                    if (reqHeaders["x-duybox-client"] != "tv-os") {
+                        writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"csrf_blocked"}""".toByteArray(Charsets.UTF_8))
+                    } else {
+                        val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 4096)
+                        val bodyBytes = ByteArray(cLen)
+                        var readTotal = 0
+                        while (readTotal < cLen) {
+                            val r = bis.read(bodyBytes, readTotal, cLen - readTotal)
+                            if (r <= 0) break
+                            readTotal += r
+                        }
+                        val payload = runCatching { JSONObject(String(bodyBytes, 0, readTotal, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+                        val queryTv = parseQueryParams(rawPath)["tv"].orEmpty().trim()
+                        if (queryTv.isNotEmpty() && !payload.has("tvIp")) payload.put("tvIp", queryTv)
+                        handleTvWebOsAction(context, payload)
+                        writeSimpleHttp(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                    }
+                }
+                method == "GET" && (rawPath == "/tv" || rawPath == "/" || rawPath.startsWith("/tv?")) -> {
                     writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml().toByteArray(Charsets.UTF_8))
                 }
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/tvbox-screen.jpg") -> {
-                    val jpegBytes = DuyBoxTvPresentationEngine.renderZeroAppDashboardJpeg()
+                    val roomTvIp = parseQueryParams(rawPath)["tv"].orEmpty().trim()
+                    val jpegBytes = DuyBoxTvPresentationEngine.renderZeroAppDashboardJpegForTv(roomTvIp)
                     val hdr = "HTTP/1.1 200 OK\r\n" +
                         "Content-Type: image/jpeg\r\n" +
                         "Content-Length: ${jpegBytes.size}\r\n" +
@@ -1105,8 +1151,8 @@ object ZeroAppTvCasterEngine {
 
     private const val CORS_AND_PNA_HEADERS =
         "Access-Control-Allow-Origin: *\r\n" +
-        "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
-        "Access-Control-Allow-Headers: Range, Content-Type, Origin, Accept\r\n" +
+        "Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n" +
+        "Access-Control-Allow-Headers: Range, Content-Type, Origin, Accept, X-DuyBox-Client\r\n" +
         "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n" +
         "Access-Control-Allow-Private-Network: true\r\n"
 
@@ -1123,18 +1169,154 @@ object ZeroAppTvCasterEngine {
         out.flush()
     }
 
+    private fun handleTvWebOsAction(context: Context, payload: JSONObject) {
+        val appCtx = context.applicationContext
+        val type = payload.optString("type", "")
+        val explicitTvIp = payload.optString("tvIp", "").trim().takeIf { it.isNotEmpty() }
+        scope.launch {
+            when (type) {
+                "tab" -> {
+                    when (payload.optInt("idx", 0)) {
+                        0 -> DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = true, explicitTargetIp = explicitTvIp)
+                        1 -> DuyBoxTvPresentationEngine.navigateHeadlessToLiveTvAndProject(appCtx, explicitTargetIp = explicitTvIp)
+                        2 -> DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(
+                            appCtx,
+                            DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW,
+                            explicitTargetIp = explicitTvIp
+                        )
+                    }
+                }
+                "filter" -> {
+                    val idx = payload.optInt("idx", 0)
+                    DuyBoxMovieCatalogEngine.MovieCategory.entries.getOrNull(idx)?.let { cat ->
+                        DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(appCtx, cat, explicitTargetIp = explicitTvIp)
+                    }
+                }
+                "cmd" -> {
+                    val cmd = payload.optString("cmd", "").trim()
+                    if (cmd.isNotEmpty()) {
+                        if (explicitTvIp != null) {
+                            WirelessTvCastEngine.sendCommandToActiveTv(appCtx, cmd, explicitTargetIp = explicitTvIp)
+                        } else {
+                            VoiceAntiNoiseBridge.executeNaturalCommandDetailed(appCtx, cmd, requireWakeWord = false)
+                        }
+                    }
+                }
+                "dpad" -> {
+                    val key = payload.optString("key", "").trim()
+                    if (key.isNotEmpty()) {
+                        WirelessTvCastEngine.sendDpadToActiveTv(appCtx, key, explicitTargetIp = explicitTvIp)
+                    }
+                }
+            }
+        }
+    }
+
     private fun buildTvReceiverHtml(): String = """
         <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>DuyBox Ultra Zero-App TV Receiver</title>
-        <style>html,body{margin:0;background:#000;color:#fff;font-family:sans-serif;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}
-        video,img{width:100vw;height:100vh;object-fit:contain;display:none}#msg{text-align:center;color:#38bdf8;font-size:24px;font-weight:700}</style></head>
-        <body><div id="msg">📡 DuyBox Ultra Zero-App TV Receiver — Sẵn sàng nhận phim/ảnh từ điện thoại...</div>
-        <video id="v" controls autoplay playsinline></video><img id="img"/>
-        <script>let last=0;async function poll(){try{const r=await fetch('/tv/state');const s=await r.json();
-        if(s.updated_at&&s.updated_at!==last&&s.media_url){last=s.updated_at;document.getElementById('msg').style.display='none';
-        const v=document.getElementById('v'),im=document.getElementById('img');
-        if(s.media_type==='image'){v.pause();v.style.display='none';im.src=s.media_url;im.style.display='block';}
-        else{im.style.display='none';v.src=s.media_url;v.style.display='block';v.play().catch(()=>{});}}}catch(e){}}
-        setInterval(poll,1500);poll();</script></body></html>
+        <title>DuyTV Box 16:9 Smart TV OS</title>
+        <style>
+        *{box-sizing:border-box}html,body{margin:0;background:#060b14;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;height:100vh;width:100vw;overflow:hidden;user-select:none}
+        #os{display:flex;flex-direction:column;height:100vh;padding:24px 36px;background:radial-gradient(circle at 18% 12%,#162647 0%,#060b14 68%)}
+        .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+        .brand{font-size:28px;font-weight:900;letter-spacing:.5px}.brand span{color:#e50914}
+        .meta{display:flex;gap:12px;align-items:center;font-size:15px;color:#93c5fd;font-weight:700}
+        .pill{padding:7px 16px;border-radius:999px;background:#152036;border:1px solid #334155;color:#cbd5e1;font-weight:700;font-size:15px;cursor:pointer}
+        .pill.act{background:#0284c7;border-color:#7dd3fc;color:#fff}
+        .pill.foc{outline:3px solid #00e5ff;transform:scale(1.04)}
+        .row{display:flex;gap:10px;margin-bottom:12px;flex-wrap:nowrap;overflow:hidden}
+        #hud{display:none;margin-bottom:12px;padding:10px 18px;border-radius:14px;background:#052e2b;border:2px solid #00e5ff;color:#ecfeff;font-size:18px;font-weight:800}
+        #grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;flex:1;overflow:hidden;align-content:start}
+        .card{position:relative;height:190px;border-radius:16px;background:linear-gradient(160deg,#1e293b,#0f172a);border:1.5px solid #334155;overflow:hidden;padding:14px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer}
+        .card.foc{border:3px solid #00e5ff;box-shadow:0 0 24px rgba(0,229,255,.35);transform:scale(1.02)}
+        .card img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55;z-index:0}
+        .card .ov{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:space-between;height:100%}
+        .badge{align-self:flex-start;padding:3px 9px;border-radius:7px;background:rgba(2,132,199,.88);font-size:12px;font-weight:800}
+        .ctitle{font-size:19px;font-weight:900;text-shadow:0 2px 6px #000;line-height:1.2}
+        .csub{font-size:13px;color:#fde68a;font-weight:600}
+        #player{position:fixed;inset:0;background:#000;display:none;z-index:50}
+        #player video,#player img{width:100vw;height:100vh;object-fit:contain}
+        #pbar{position:fixed;left:28px;bottom:24px;z-index:60;background:rgba(2,6,23,.85);border:1px solid #38bdf8;padding:10px 18px;border-radius:12px;font-size:17px;font-weight:800;display:none}
+        </style></head>
+        <body>
+        <div id="os">
+          <div class="top">
+            <div class="brand"><span>DUY</span>TV BOX 16:9</div>
+            <div class="meta"><span id="tvName">Smart TV OS</span> · <span id="clock">--:--</span></div>
+          </div>
+          <div class="row" id="tabs"></div>
+          <div class="row" id="filters"></div>
+          <div id="hud"></div>
+          <div id="grid"></div>
+        </div>
+        <div id="player"><video id="v" controls autoplay playsinline></video><img id="im"/></div>
+        <div id="pbar"></div>
+        <script>
+        const roomTv=new URLSearchParams(location.search).get('tv')||'';
+        const roomQ=roomTv?('&tv='+encodeURIComponent(roomTv)):'';
+        let ver=-1,lastMediaTs=0,snap={cards:[],tabLabels:[],filterLabels:[],activeTabIdx:0,selectedFilterIdx:0},focIdx=0,playing=false;
+        async function act(body){if(roomTv)body.tvIp=roomTv;try{await fetch('/tv/action',{method:'POST',headers:{'Content-Type':'application/json','X-DuyBox-Client':'tv-os'},body:JSON.stringify(body)});}catch(e){}}
+        function playUrl(url,title,type){
+          if(!url||url.indexOf('/tvbox-screen.jpg')>=0)return;
+          playing=true;const p=document.getElementById('player'),v=document.getElementById('v'),im=document.getElementById('im'),pb=document.getElementById('pbar');
+          p.style.display='block';pb.textContent='▶ '+title+' (Bấm BACK để về Trang chủ TV Box)';pb.style.display='block';
+          setTimeout(()=>{pb.style.display='none';},4500);
+          if(type==='image'){v.pause();v.style.display='none';im.src=url;im.style.display='block';}
+          else{im.style.display='none';v.style.display='block';v.src=url;v.play().catch(()=>{});}
+        }
+        function stopPlayer(){playing=false;const v=document.getElementById('v');v.pause();v.removeAttribute('src');document.getElementById('player').style.display='none';document.getElementById('pbar').style.display='none';}
+        function render(){
+          document.getElementById('tvName').textContent='📺 '+(snap.tvName||'Smart TV');
+          document.getElementById('clock').textContent=snap.clockStr||'';
+          const hud=document.getElementById('hud');
+          if(snap.voiceHud){hud.textContent=snap.voiceHud;hud.style.display='block';}else{hud.style.display='none';}
+          const tEl=document.getElementById('tabs');tEl.innerHTML='';
+          (snap.tabLabels||[]).slice(0,3).forEach((t,i)=>{
+            const d=document.createElement('div');d.className='pill'+(snap.activeTabIdx===i?' act':'');d.textContent=t;
+            d.onclick=()=>{focIdx=0;act({type:'tab',idx:i});};tEl.appendChild(d);
+          });
+          const fEl=document.getElementById('filters');fEl.innerHTML='';
+          (snap.filterLabels||[]).forEach((f,i)=>{
+            const d=document.createElement('div');d.className='pill'+(snap.selectedFilterIdx===i?' act':'');d.textContent=f;
+            d.onclick=()=>{focIdx=0;if(snap.activeTabIdx===2)act({type:'filter',idx:i});};fEl.appendChild(d);
+          });
+          const g=document.getElementById('grid');g.innerHTML='';
+          const cards=(snap.cards||[]).slice(0,12);
+          if(focIdx>=cards.length)focIdx=Math.max(0,cards.length-1);
+          cards.forEach((c,i)=>{
+            const d=document.createElement('div');d.className='card'+(i===focIdx?' foc':'');
+            if(c.posterUrl){const im=document.createElement('img');im.className='bg';im.src=c.posterUrl;d.appendChild(im);}
+            const ov=document.createElement('div');ov.className='ov';
+            const b=document.createElement('div');b.className='badge';b.textContent=c.badge||'HD';
+            const bw=document.createElement('div');
+            const ct=document.createElement('div');ct.className='ctitle';ct.textContent=c.title||'';
+            const cs=document.createElement('div');cs.className='csub';cs.textContent=c.subtitle||'';
+            bw.appendChild(ct);bw.appendChild(cs);ov.appendChild(b);ov.appendChild(bw);d.appendChild(ov);
+            d.onclick=()=>{focIdx=i;render();if(c.streamUrl)playUrl(c.streamUrl,c.title,'video');else if(c.actionCommand)act({type:'cmd',cmd:c.actionCommand});};
+            g.appendChild(d);
+          });
+        }
+        async function poll(){
+          try{
+            const r=await fetch('/tv/dashboard.json?v='+ver+roomQ);const j=await r.json();
+            if(!j.unchanged){ver=j.v;snap=j;if(typeof j.focusedCardIdx==='number'&&j.focusedCardIdx>=0)focIdx=Math.min(11,j.focusedCardIdx);render();}
+            const sr=await fetch('/tv/state'+(roomTv?('?tv='+encodeURIComponent(roomTv)):''));const s=await sr.json();
+            if(s.updated_at&&s.updated_at!==lastMediaTs&&s.media_url&&s.media_url.indexOf('/tvbox-screen.jpg')<0){lastMediaTs=s.updated_at;playUrl(s.media_url,s.title||'Đang phát',s.media_type);}
+          }catch(e){}
+        }
+        window.addEventListener('keydown',e=>{
+          const k=e.keyCode||e.which;
+          if(k===27||k===8||k===461||k===10009){if(playing){e.preventDefault();stopPlayer();return;}}
+          if(playing)return;
+          const n=Math.min(12,(snap.cards||[]).length);
+          if(k===37){focIdx=Math.max(0,focIdx-1);render();}
+          else if(k===39){focIdx=Math.min(n-1,focIdx+1);render();}
+          else if(k===38){focIdx=Math.max(0,focIdx-4);render();}
+          else if(k===40){focIdx=Math.min(n-1,focIdx+4);render();}
+          else if(k===13){const c=(snap.cards||[])[focIdx];if(c){if(c.streamUrl)playUrl(c.streamUrl,c.title,'video');else if(c.actionCommand)act({type:'cmd',cmd:c.actionCommand});}}
+          else if(k>=49&&k<=57){act({type:'cmd',cmd:'mở kênh '+(k-48)});}
+        });
+        setInterval(poll,850);poll();
+        </script></body></html>
     """.trimIndent()
 }

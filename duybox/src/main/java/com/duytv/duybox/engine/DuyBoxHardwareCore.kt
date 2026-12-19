@@ -719,4 +719,43 @@ object DuyBoxHardwareCore {
         }
         return "⚙️ Đã mở Cài đặt Tối ưu Pin — hãy chọn Không hạn chế cho DuyBox Ultra."
     }
+
+    private const val KEY_AUTO_OLED_SLEEP_15S = "auto_oled_sleep_15s_enabled"
+
+    fun isAutoOledSleep15sEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_OLED_SLEEP_15S, true)
+
+    fun setAutoOledSleep15sEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_OLED_SLEEP_15S, enabled).apply()
+    }
+
+    /**
+     * Mở thẳng trang Tự khởi chạy / Cho phép chạy ngầm đa hãng (Xiaomi HyperOS, OPPO/Realme ColorOS,
+     * Vivo OriginOS, Honor/Huawei, Samsung One UI) để mọi điện thoại & tablet Android đều giữ Mic "Lâm ơi" 24/24 khi tắt màn hình!
+     */
+    fun openOemBackgroundKeepAliveSettings(context: Context): String {
+        val pkg = context.packageName
+        val oemIntents = listOf(
+            Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            Intent().setClassName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            Intent().setClassName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
+            Intent().setClassName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            Intent().setClassName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+            Intent("com.samsung.android.sm.ACTION_BATTERY"),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+        )
+        if (!isIgnoringBatteryOptimizations(context)) {
+            return requestIgnoreBatteryOptimizations(context)
+        }
+        for (i in oemIntents) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(i) }.isSuccess) {
+                return "🛡️ Đã mở trang Chạy ngầm / Tự khởi chạy của hãng — hãy cấp 'Không hạn chế' cho DuyBox Ultra!"
+            }
+        }
+        return requestIgnoreBatteryOptimizations(context)
+    }
 }

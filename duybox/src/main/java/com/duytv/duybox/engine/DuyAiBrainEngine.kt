@@ -79,7 +79,7 @@ object DuyAiBrainEngine {
         "em ơi hãy ", "em hãy ", "lâm ơi hãy ", "lâm hãy ", "hãy ",
         "em ơi ", "ơi em ", "anh ơi ", "trợ lý ơi ", "duytv ơi ", "duy ơi ",
         "này em ", "nhờ em ", "làm ơn ", "vui lòng ", "anh bảo ",
-        "anh muốn xem ", "cho anh xem ", "cho em xem "
+        "anh muốn xem ", "cho anh xem ", "cho em xem ", "ơi "
     )
 
     private val TRAILING_POLITE_SUFFIXES = listOf(
@@ -138,7 +138,7 @@ object DuyAiBrainEngine {
     private val REGEX_DANGLING_PARTIAL_TAIL = Regex("""\b(?:cho|giup|gium|ho|hay|mo|bat|chuyen|dai|kenh)$""")
 
     private val REGEX_DIRECT_OPEN_TV = Regex(
-        """^(?:(?:mo|bat|chuyen(?:\s+sang|\s+qua)?|xem|coi|chieu|phat|vao)\s+(?:man\s+hinh\s+chinh\s+youtube\b.*|trang\s+chu\s+youtube\b.*|kenh\b.+|dai\b.+|vtv\d*\b.*|htv\d*\b.*|thvl\d*\b.*|sctv\d*\b.*|vtc\d*\b.*|btv\d*\b.*|thdt\d*\b.*|k\+|k\s+cong\b.*|vinh\s+long\b.*|dong\s+thap\b.*|can\s+thơ\b.*|can\s+tho\b.*|ha\s+noi\b.*|an\s+ninh\b.*|antv\b.*|quoc\s+phong\b.*|qpvn\b.*|today\b.*|bong\s+da\b.*|the\s+thao\b.*|thoi\s+su\b.*|tin\s+tuc\b.*|phim\b.+|hoat\s+hinh\b.*|cai\s+luong\b.*|bolero\b.*|karaoke\b.*|youtube\b.*|duytv\b.*|duy\s+tv\b.*|netflix\b.*|fpt\b.*|tv360\b.*|ung\s+dung\b.+|app\b.+|tiep\s+phim\b.*)|man\s+hinh\s+chinh\s+youtube|trang\s+chu\s+youtube)$"""
+        """^(?:(?:mo|bat|chuyen(?:\s+sang|\s+qua)?|xem|coi|chieu|phat|vao)\s+(?:man\s+hinh\s+chinh(?:\s+youtube)?\b.*|trang\s+chu(?:\s+youtube)?\b.*|kho\s+phim\b.*|trang\s+phim\b.*|rap\s+phim\b.*|danh\s+sach\s+kenh\b.*|truyen\s+hinh\b.*|kenh\b.+|dai\b.+|vtv\d*\b.*|htv\d*\b.*|thvl\d*\b.*|sctv\d*\b.*|vtc\d*\b.*|btv\d*\b.*|thdt\d*\b.*|k\+|k\s+cong\b.*|vinh\s+long\b.*|dong\s+thap\b.*|can\s+thơ\b.*|can\s+tho\b.*|ha\s+noi\b.*|an\s+ninh\b.*|antv\b.*|quoc\s+phong\b.*|qpvn\b.*|today\b.*|bong\s+da\b.*|the\s+thao\b.*|thoi\s+su\b.*|tin\s+tuc\b.*|phim\b.+|hoat\s+hinh\b.*|cai\s+luong\b.*|bolero\b.*|karaoke\b.*|youtube\b.*|duytv\b.*|duy\s+tv\b.*|netflix\b.*|fpt\b.*|tv360\b.*|ung\s+dung\b.+|app\b.+|tiep\s+phim\b.*)|man\s+hinh\s+chinh\s+youtube|trang\s+chu\s+youtube)$"""
     )
     private val REGEX_DIRECT_SEARCH_TV = Regex(
         """^(?:tim|tim\s+kiem)\s+(?:phim\b.+|kenh\b.+|dai\b.+|youtube\b.+|tren\s+youtube\b.+|.+\s+tren\s+youtube)$"""
@@ -258,22 +258,49 @@ object DuyAiBrainEngine {
     }
 
     /**
-     * Luật đánh thức chuẩn 24/24 theo trạng thái màn hình điện thoại:
-     * - Khi màn hình điện thoại ĐANG TẮT (`isScreenInteractive = false`): BẮT BUỘC phải gọi đúng tên đánh thức ("Lâm ơi" / "Lâm ơi mở VTV3")
-     *   (trừ khi Lâm vừa trả lời "Dạ, Lâm nghe ạ!" và đang trong 15s `inFollowUp`). Chặn 100% thoại phim TV 24/24!
-     * - Khi màn hình điện thoại ĐANG BẬT (`isScreenInteractive = true`): nhận cả "Lâm ơi" lẫn khẩu lệnh TV trực tiếp ("Em hãy mở đài Vĩnh Long cho anh").
+     * Luật đánh thức chuẩn 24/24 theo trạng thái kết nối Tivi & màn hình điện thoại:
+     * - Khi ĐANG KẾT NỐI TIVI (`isTvConnected = true`): Cho dù TẮT hay MỞ màn hình điện thoại đều MỞ FULL 100% TÍNH NĂNG GIỌNG NÓI
+     *   (nhận cả "Lâm ơi" lẫn mọi khẩu lệnh TV trực tiếp chuẩn ngữ pháp 3 lớp `Hành động + Thực thể TV`, vẫn chặn 100% hội thoại thường).
+     * - Khi CHƯA kết nối Tivi nào và màn hình đang tắt (`!isScreenInteractive && !isTvConnected`): yêu cầu gọi đúng tên "Lâm ơi".
      */
     fun shouldAcceptVoiceForScreenState(
         raw: String,
         customWakeName: String = DEFAULT_WAKE_NAME,
         isScreenInteractive: Boolean,
-        inFollowUp: Boolean
+        inFollowUp: Boolean,
+        isTvConnected: Boolean = false
     ): Boolean {
-        if (raw.isBlank()) return false
-        if (inFollowUp) return !isDanglingOrEchoFragment(raw, customWakeName)
-        val hasWake = containsWakeWord(raw, customWakeName)
-        if (!isScreenInteractive) return hasWake
-        return hasWake || isDirectTvVoiceIntent(raw, customWakeName)
+        val cleaned = extractCleanCommandFromNoisyTranscript(raw, customWakeName)
+        if (cleaned.isBlank()) return false
+        if (inFollowUp) return !isDanglingOrEchoFragment(cleaned, customWakeName)
+        val hasWake = containsWakeWord(raw, customWakeName) || containsWakeWord(cleaned, customWakeName)
+        if (!isScreenInteractive && !isTvConnected) return hasWake
+        return hasWake || isDirectTvVoiceIntent(cleaned, customWakeName)
+    }
+
+    /**
+     * Tách sạch câu lệnh của người dùng ra khỏi tạp âm Tivi lọt vào đầu phiên SpeechRecognizer
+     * (ví dụ Tivi đang đọc tin tức 3 giây rồi Anh Duy nói "... em ơi mở HTV7" hoặc "... Lâm ơi vào kho phim").
+     */
+    fun extractCleanCommandFromNoisyTranscript(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (containsWakeWord(trimmed, customWakeName)) {
+            val afterWake = stripWakeWord(trimmed, customWakeName).trim()
+            return if (afterWake.isNotEmpty()) "$customWakeName ơi $afterWake" else "$customWakeName ơi"
+        }
+        val anchors = listOf("em ơi hãy ", "em hãy ", "em ơi ", "trợ lý ơi ", "duytv ơi ")
+        val lower = trimmed.lowercase(Locale.ROOT)
+        for (anchor in anchors) {
+            val idx = lower.lastIndexOf(anchor)
+            if (idx > 0) {
+                val tail = trimmed.substring(idx).trim()
+                if (isDirectTvVoiceIntent(tail, customWakeName) || isAssistantGreetingOnly(tail, customWakeName)) {
+                    return tail
+                }
+            }
+        }
+        return trimmed
     }
 
     fun isAssistantGreetingOnly(raw: String, customWakeName: String = DEFAULT_WAKE_NAME): Boolean {
@@ -457,8 +484,8 @@ object DuyAiBrainEngine {
 
                 val endIdxExclusive = idx + pat.size
                 if (spec.isVocative) {
-                    val atStartWindow = idx <= 7
-                    val atShortTail = endIdxExclusive == compareWords.size && compareWords.size <= 8
+                    val atStartWindow = idx <= 24
+                    val atShortTail = endIdxExclusive == compareWords.size && compareWords.size <= 26
                     if (atStartWindow || atShortTail) {
                         return idx until endIdxExclusive
                     }

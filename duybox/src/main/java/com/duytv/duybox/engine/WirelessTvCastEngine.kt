@@ -77,7 +77,7 @@ object WirelessTvCastEngine {
     internal fun shouldSkipDuyTv8888FastPath(hasCachedProfile: Boolean, duyTvOnline: Boolean): Boolean =
         hasCachedProfile && !duyTvOnline
 
-    private fun shouldBypass8888AndScheduleReprobe(ip: String): Boolean {
+    internal fun shouldBypass8888AndScheduleReprobe(ip: String): Boolean {
         if (ip == LOCAL_HOST_IP) return false
         val cached = cachedProfilesByIp[ip]
         val skip = shouldSkipDuyTv8888FastPath(hasCachedProfile = cached != null, duyTvOnline = cached?.duyTvOnline == true)
@@ -296,6 +296,9 @@ object WirelessTvCastEngine {
         editor.apply()
         if (lockCurrentSession) {
             sessionLocked.set(true)
+            if (cleanIp != LOCAL_HOST_IP) {
+                BluetoothRemoteEngine.lockOrAddTvRoom(context, cleanIp, name.trim().ifBlank { cached?.name ?: cleanIp })
+            }
         }
         if (cleanIp != LOCAL_HOST_IP && cached == null) {
             bgBeamScope.launch {
@@ -1114,10 +1117,13 @@ object WirelessTvCastEngine {
     suspend fun openAppOnActiveTv(
         context: Context,
         targetPkgOrName: String,
-        appLabel: String = targetPkgOrName
+        appLabel: String = targetPkgOrName,
+        explicitTargetIp: String? = null,
+        explicitTargetName: String? = null
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val ip = getActiveTargetIp(context)
-        val tvName = getActiveTargetName(context)
+        val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
+        val tvName = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
         val norm = targetPkgOrName.trim().lowercase()
 
         if (ip == LOCAL_HOST_IP) {
@@ -1163,15 +1169,17 @@ object WirelessTvCastEngine {
         tryWakeTargetTvIfNeeded(context, ip)
 
         // 2. Dự phòng Zero-App cho Tivi / TV Box KHÔNG cài DuyTV khi mở YouTube:
-        //    Ưu tiên Google Cast v2 (:8009 LAUNCH 233637DE — tự đánh thức Tivi & vào thẳng Trang Chủ YouTube TV!) -> AtvRemoteV2 (:6466) -> DIAL (:8008/:8080)
+        //    TUYỆT ĐỐI KHÔNG dừng ở LAUNCH 233637DE rỗng (gây màn đen "YouTube - Ready to cast")!
+        //    Ưu tiên AtvRemoteV2 (:6466) mở thẳng Leanback Home -> DIAL -> Tự phát ngay Video YouTube 4K nổi bật qua Lounge MDX!
         if (isYouTubeApp) {
-            if (GoogleCastV2Client.launchYouTubeHomeViaCastV2(ip)) {
-                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
-                return@withContext true to "📺 Đã mở thẳng Trang Chủ YouTube TV (Zero-App Cast) trên $tvName!"
-            }
             if (AtvRemoteV2Client.launchAppLink(context, ip, "https://www.youtube.com")) {
                 DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (:6466) trên $tvName!"
+            }
+            val topYt = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos("tin tức giải trí nhạc việt nổi bật hôm nay").firstOrNull()
+            if (topYt != null && GoogleCastV2Client.playYouTubeVideoViaCastV2AndLounge(ip, topYt.watchUrl)) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, topYt.title, isYouTubeOrNonHls = true)
+                return@withContext true to "▶️ Đã truyền & phát trực tiếp YouTube 4K \"${topYt.title}\" lên $tvName!"
             }
             if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
                 DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
@@ -1179,10 +1187,16 @@ object WirelessTvCastEngine {
             }
         }
 
-        // 2b. Dự phòng Zero-App khi Tivi / TV Box KHÔNG cài DuyTV mà người dùng bấm "XEM TV NGAY" hoặc biểu tượng "DuyTV":
-        //     Truyền thẳng kênh VTV1 HD qua Google Cast v2 (:8009) / DLNA ngay trong lần bấm đầu tiên!
+        // 2b. Dự phòng Zero-App khi Tivi / TV Box KHÔNG cài DuyTV mà người dùng bấm biểu tượng "DuyTV":
+        //     Truyền nguyên giao diện DUYTV Cinema Glass 16:9 lên màn hình Tivi ngay lập tức!
         if (norm == "duytv" || norm == "com.duytv.app") {
-            val (castOk, castMsg) = sendCommandToActiveTv(context, "mở vtv1")
+            val (projOk, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                context = context,
+                silentIfBusy = false,
+                explicitTargetIp = ip
+            )
+            if (projOk) return@withContext true to projMsg
+            val (castOk, castMsg) = sendCommandToActiveTv(context, "mở vtv1", explicitTargetIp = ip, explicitTargetName = tvName)
             if (castOk) {
                 return@withContext true to "📡 $tvName chưa cài DuyTV — $castMsg"
             }
@@ -1331,10 +1345,16 @@ object WirelessTvCastEngine {
     /**
      * Điều hướng con trỏ D-Pad thực thụ (UP / DOWN / LEFT / RIGHT / CENTER / BACK / HOME) trên màn hình Android TV.
      */
-    suspend fun sendDpadToActiveTv(context: Context, keyName: String): Pair<Boolean, String> =
+    suspend fun sendDpadToActiveTv(
+        context: Context,
+        keyName: String,
+        explicitTargetIp: String? = null,
+        explicitTargetName: String? = null
+    ): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
-            val ip = getActiveTargetIp(context)
-            val tvName = getActiveTargetName(context)
+            val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
+            val tvName = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
             val norm = keyName.trim().uppercase()
             if (ip != LOCAL_HOST_IP) {
                 val body = JSONObject().put("key", norm).toString()
@@ -1370,7 +1390,7 @@ object WirelessTvCastEngine {
                 "RIGHT" -> "tua tới 15 giây"
                 else -> "phát dừng"
             }
-            sendCommandToActiveTv(context, fallback)
+            sendCommandToActiveTv(context, fallback, explicitTargetIp = ip, explicitTargetName = tvName)
         }
     // [/VERIFIED-GOLDEN]
 
@@ -1378,11 +1398,14 @@ object WirelessTvCastEngine {
         context: Context,
         command: String,
         directFallbackStreamUrl: String? = null,
-        directFallbackTitle: String? = null
+        directFallbackTitle: String? = null,
+        explicitTargetIp: String? = null,
+        explicitTargetName: String? = null
     ): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
-            val ip = getActiveTargetIp(context)
-            val name = getActiveTargetName(context)
+            val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
+            val name = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
 
             // 0. Quay lại kênh vừa xem trước đó ("Lâm ơi kênh vừa nãy" / nút ↺ Ping-Pong)
             if (DuyBoxSmartFeaturesEngine.isLastChannelRecallVoice(command)) {
@@ -1439,6 +1462,11 @@ object WirelessTvCastEngine {
             }
 
             val lowerCmd = command.trim().lowercase()
+            if (lowerCmd.contains("âm lượng") || lowerCmd.contains("am luong") ||
+                lowerCmd.contains("tiếng") || lowerCmd.contains("tieng") || lowerCmd.contains("mute")
+            ) {
+                DuyBoxSmartFeaturesEngine.cancelDuckRestoreOnExplicitVolumeCommand()
+            }
             // 1. Điều khiển Âm lượng & Phát/Dừng Zero-App trực tiếp qua Google Cast v2 (:8009) không cần cài DuyTV, không cần PIN!
             val absVolMatch = Regex("""(?:âm lượng|am luong|mức|muc)\s+(\d{1,3})""").find(lowerCmd)
             when {
@@ -1564,9 +1592,12 @@ object WirelessTvCastEngine {
                     mediaUrl = chosen.streamUrl,
                     title = chosen.title,
                     usePhoneProxy = true,
-                    isLiveStreamHint = true
+                    isLiveStreamHint = true,
+                    explicitTargetIp = ip,
+                    explicitTargetName = name
                 )
                 if (ok) {
+                    DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
                     DuyBoxSmartFeaturesEngine.recordConfirmedChannel(
                         context = context,
                         title = chosen.title,
@@ -1591,7 +1622,9 @@ object WirelessTvCastEngine {
                         mediaUrl = ep.m3u8Url,
                         title = "🎬 ${detail.summary.title}$epLabel",
                         usePhoneProxy = true,
-                        isLiveStreamHint = false
+                        isLiveStreamHint = false,
+                        explicitTargetIp = ip,
+                        explicitTargetName = name
                     )
                 }
             }
@@ -1599,14 +1632,23 @@ object WirelessTvCastEngine {
                 val hits = DuyBoxMovieCatalogEngine.searchMovies(movieQuery)
                 for (movie in hits.take(4)) {
                     val detail = DuyBoxMovieCatalogEngine.fetchMovieDetail(movie.slug, movie.source) ?: continue
-                    val (_, ep) = detail.firstPlayableEpisode() ?: continue
-                    val epLabel = if (detail.summary.isSeries) " (${ep.name})" else ""
+                    val (srvName, ep) = detail.firstPlayableEpisode() ?: continue
+                    val srvEps = detail.servers.firstOrNull { it.serverName == srvName }?.episodes
+                        ?: detail.servers.firstOrNull()?.episodes.orEmpty()
+                    if (detail.summary.isSeries || srvEps.size > 1) {
+                        DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(detail.summary.title, srvEps, 0)
+                    } else {
+                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
+                    }
+                    val epLabel = if (detail.summary.isSeries || srvEps.size > 1) " - ${ep.name}" else ""
                     return@withContext castVideoUrlToActiveTv(
                         context = context,
                         mediaUrl = ep.m3u8Url,
                         title = "🎬 ${detail.summary.title}$epLabel",
                         usePhoneProxy = true,
-                        isLiveStreamHint = false
+                        isLiveStreamHint = false,
+                        explicitTargetIp = ip,
+                        explicitTargetName = name
                     )
                 }
                 return@withContext false to "⚠️ Không tìm thấy phim \"$movieQuery\" có luồng phát sẵn."
@@ -1644,7 +1686,9 @@ object WirelessTvCastEngine {
             context = context,
             command = nextCh.command,
             directFallbackStreamUrl = nextCh.streamUrl,
-            directFallbackTitle = nextCh.title
+            directFallbackTitle = nextCh.title,
+            explicitTargetIp = ip,
+            explicitTargetName = tvName
         )
     }
 
@@ -1663,12 +1707,19 @@ object WirelessTvCastEngine {
         title: String = "Video từ Điện Thoại",
         referer: String = "",
         usePhoneProxy: Boolean = true,
-        isLiveStreamHint: Boolean = false
+        isLiveStreamHint: Boolean = false,
+        explicitTargetIp: String? = null,
+        explicitTargetName: String? = null
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val cleanUrl = mediaUrl.trim()
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
             return@withContext false to "⚠️ Link video phải bắt đầu bằng http:// hoặc https://"
         }
+        val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
+        val name = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
+        val dlnaCtrl = if (ip == getActiveTargetIp(context)) getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") } else null
+
         val isYt = isYouTubeUrl(cleanUrl)
         val effectiveReferer = when {
             referer.isNotBlank() -> referer
@@ -1689,17 +1740,13 @@ object WirelessTvCastEngine {
             cleanUrl
         }
         if (!isYt) {
-            ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title)
+            ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title, targetTvIp = ip)
             if (!cleanUrl.contains("/tvbox-screen.jpg")) {
                 DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2()
             }
         } else {
             DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2()
         }
-
-        val ip = getActiveTargetIp(context)
-        val name = getActiveTargetName(context)
-        val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
 
         if (ip == LOCAL_HOST_IP && isYt) {
             try {

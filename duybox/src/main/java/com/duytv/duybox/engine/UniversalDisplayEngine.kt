@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Display
+import android.view.View
+import android.view.Window
 import com.duytv.duybox.TvBoxDisplayActivity
 import java.util.Locale
 import kotlin.math.max
@@ -179,6 +181,59 @@ object UniversalDisplayEngine {
     fun setAutoLaunchExternalEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_AUTO_LAUNCH_EXTERNAL, enabled).apply()
+    }
+
+    /**
+     * Mở khóa tần số quét tối đa 120Hz / 120fps thực tế trên Samsung Z Flip5 (LTPO AMOLED 120Hz),
+     * Tablet 120Hz và màn hình Tivi HDMI 2.1 / Presentation (giữ nguyên độ phân giải vật lý để 0 chớp đen màn hình).
+     */
+    fun enableMax120HzRefreshRate(window: Window?, targetDisplay: Display?): Int {
+        val win = window ?: return 60
+        val disp = targetDisplay ?: return 60
+        return try {
+            val curMode = disp.mode
+            val sameResModes = disp.supportedModes.filter { m ->
+                curMode == null || (m.physicalWidth == curMode.physicalWidth && m.physicalHeight == curMode.physicalHeight)
+            }
+            val bestMode = (sameResModes.ifEmpty { disp.supportedModes.toList() })
+                .maxByOrNull { it.refreshRate }
+            val maxHz = (bestMode?.refreshRate ?: curMode?.refreshRate ?: 120f).roundToInt().coerceAtLeast(60)
+            val lp = win.attributes
+            if (bestMode != null) {
+                lp.preferredDisplayModeId = bestMode.modeId
+            }
+            @Suppress("DEPRECATION")
+            lp.preferredRefreshRate = bestMode?.refreshRate ?: 120f
+            win.attributes = lp
+            if (Build.VERSION.SDK_INT >= 35) {
+                runCatching {
+                    val m = View::class.java.getMethod("setRequestedFrameRate", Float::class.javaPrimitiveType)
+                    m.invoke(win.decorView, -4.0f) // REQUESTED_FRAME_RATE_CATEGORY_HIGH (120fps)
+                }
+            }
+            maxHz
+        } catch (_: Exception) {
+            60
+        }
+    }
+
+    /**
+     * Chẩn đoán thông minh cổng USB-C (DP Alt Mode 3.1 vs USB-C 2.0 không xuất được HDMI dây) cho mọi dòng điện thoại/tablet.
+     */
+    fun diagnoseUsbVideoCapability(context: Context): String {
+        val ext = inspectExternalDisplays(context).firstOrNull()
+        if (ext != null) {
+            return "✅ Đang xuất hình phần cứng ${ext.resolutionLabel()} lên ${ext.name}!"
+        }
+        val platform = detectDesktopPlatform(context, null)
+        return when (platform) {
+            DesktopPlatform.SAMSUNG_DEX,
+            DesktopPlatform.MOTOROLA_READY_FOR,
+            DesktopPlatform.HUAWEI_HONOR_DESKTOP ->
+                "🖥️ Máy hỗ trợ xuất HDMI / Desktop 100% — cắm cáp USB-C to HDMI hoặc dùng Wi-Fi không dây đều đạt 60fps!"
+            else ->
+                "📡 Nếu máy dùng cổng USB-C 2.0 không xuất được dây HDMI: DuyBox tự chuyển 100% sang Truyền Wi-Fi Không Dây (:8009 / DLNA / Web OS :8899/tv)!"
+        }
     }
 
     /**

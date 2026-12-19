@@ -23,6 +23,8 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.duytv.duybox.engine.DuyAiBrainEngine
+import com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine
+import com.duytv.duybox.engine.DuyBoxTvPresentationEngine
 import com.duytv.duybox.engine.VoiceAntiNoiseBridge
 import com.duytv.duybox.engine.WirelessTvCastEngine
 import kotlinx.coroutines.CoroutineScope
@@ -96,9 +98,34 @@ class DuyBoxCastSessionService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!WirelessTvCastEngine.isSessionLocked() &&
+            WirelessTvCastEngine.isAutoConnectTvEnabled(applicationContext) &&
+            WirelessTvCastEngine.getActiveTargetIp(applicationContext) != WirelessTvCastEngine.LOCAL_HOST_IP
+        ) {
+            WirelessTvCastEngine.lockSession()
+        }
         ensureChannel()
         initMediaSession()
         acquireScreenOffVoiceLocks()
+        // Tuần tra nền Headless TV Box mỗi 4s (tự dãn 12s khi TV tắt nguồn):
+        // 1) Tự chiếu màn hình Home 16:9 lên Tivi ngay khi kết nối mà Tivi đang chờ rảnh.
+        // 2) Tự lưu mốc phút phim đang xem (ResumeSec) & tự chuyển sang Tập N+1 khi hết Tập N kể cả lúc TẮT MÀN HÌNH điện thoại!
+        scope.launch {
+            var consecutiveOffline = 0
+            while (true) {
+                if (WirelessTvCastEngine.isWifiSessionActive(applicationContext)) {
+                    runCatching { DuyBoxTvPresentationEngine.autoProjectBootHomeIfTvIdle(applicationContext) }
+                    val online = runCatching {
+                        DuyBoxSmartFeaturesEngine.patrolPlaybackForResumeAndAutoNext(applicationContext)
+                    }.getOrDefault(false)
+                    consecutiveOffline = if (online) 0 else (consecutiveOffline + 1).coerceAtMost(10)
+                    kotlinx.coroutines.delay(if (consecutiveOffline >= 3) 12_000L else 4_500L)
+                } else {
+                    consecutiveOffline = 0
+                    kotlinx.coroutines.delay(8_000L)
+                }
+            }
+        }
         // Gia hạn tự động WakeLock & WifiLock mỗi 20 phút để trực 24/24 suốt ngày đêm không bao giờ ngủ đông khi tắt màn hình!
         scope.launch {
             while (true) {
