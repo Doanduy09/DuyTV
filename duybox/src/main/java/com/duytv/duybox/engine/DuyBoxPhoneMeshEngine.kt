@@ -203,6 +203,30 @@ object DuyBoxPhoneMeshEngine {
         else -> null
     }
 
+    internal fun mapMeshKeyTokenToAndroidKeyCodePure(token: String): Int? = when (token.trim().uppercase()) {
+        "UP" -> KeyEvent.KEYCODE_DPAD_UP
+        "DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+        "LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+        "RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+        "OK", "ENTER" -> KeyEvent.KEYCODE_DPAD_CENTER
+        "BACK" -> KeyEvent.KEYCODE_BACK
+        "HOME" -> KeyEvent.KEYCODE_HOME
+        "CH_UP" -> KeyEvent.KEYCODE_CHANNEL_UP
+        "CH_DOWN" -> KeyEvent.KEYCODE_CHANNEL_DOWN
+        "VOL_UP" -> KeyEvent.KEYCODE_VOLUME_UP
+        "VOL_DOWN" -> KeyEvent.KEYCODE_VOLUME_DOWN
+        "MUTE" -> KeyEvent.KEYCODE_VOLUME_MUTE
+        "PLAY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        "WAKEUP" -> KeyEvent.KEYCODE_WAKEUP
+        "SLEEP" -> KeyEvent.KEYCODE_SLEEP
+        "POWER", "TV_POWER" -> KeyEvent.KEYCODE_POWER
+        "LIVE_TV", "RED" -> KeyEvent.KEYCODE_PROG_RED
+        "MOVIES", "GREEN" -> KeyEvent.KEYCODE_PROG_GREEN
+        "YOUTUBE", "YELLOW" -> KeyEvent.KEYCODE_PROG_YELLOW
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" -> KeyEvent.KEYCODE_0 + (token.trim()[0] - '0')
+        else -> null
+    }
+
     private val meshIoScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )

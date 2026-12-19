@@ -3770,19 +3770,19 @@ private fun DuyBoxLuxurySeasonalHeroCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text("✦ ${atm.seasonBadgeShort}", color = Color(0xFFFDE68A), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("✦ ${atm.seasonBadgeShort}", color = Color(0xFFFDE68A), fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT+7") }.format(Date(minuteTick)),
                         color = Color.White,
-                        fontSize = 36.sp,
+                        fontSize = 34.sp,
                         fontWeight = FontWeight.Light,
                         maxLines = 1
                     )
-                    Text(atm.solarFormatted, color = Color(0xFFF8FAFC), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                    Text(atm.lunarCanChiFormatted, color = Color(0xFFFCD34D), fontSize = 11.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(atm.solarFormatted, color = Color(0xFFF8FAFC), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(atm.lunarShortBadge, color = Color(0xFFFCD34D), fontSize = 10.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                DuyBoxHolidayCountdownMiniCard(atm = atm, modifier = Modifier.width(166.dp))
+                DuyBoxHolidayCountdownMiniCard(atm = atm, modifier = Modifier.width(152.dp))
             }
             Text("${atm.greetingFormatted} ${atm.quoteFormatted}", color = Color(0xFFCBD5E1), fontSize = 10.5.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

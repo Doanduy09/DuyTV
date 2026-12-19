@@ -1804,6 +1804,21 @@ object ZeroAppTvCasterEngine {
                     val desc = payload.optString("descriptor", "").trim()
                     val vpKey = payload.optString("vpKey", "").trim()
                     val key = payload.optString("key", "OK").trim().uppercase(Locale.ROOT)
+                    if (type == "remote_key" &&
+                        DuyBoxPhoneMeshEngine.readConfig(appCtx).role == DuyBoxPhoneMeshEngine.MeshRole.SATELLITE_NODE
+                    ) {
+                        val kc = DuyBoxPhoneMeshEngine.mapMeshKeyTokenToAndroidKeyCodePure(key)
+                        if (kc != null && DuyBoxPhoneMeshEngine.tryForwardBtKeyViaMesh(
+                                context = appCtx,
+                                keyCode = kc,
+                                descriptor = desc,
+                                vpKey = vpKey,
+                                remoteName = payload.optString("remoteName", "BT Remote")
+                            )
+                        ) {
+                            return@launch
+                        }
+                    }
                     if (type == "mesh_bt_event") {
                         val evId = payload.optString("eventId", "").trim()
                         val originIp = payload.optString("originIp", "").trim()

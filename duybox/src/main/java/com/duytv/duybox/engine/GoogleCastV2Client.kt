@@ -384,6 +384,8 @@ object GoogleCastV2Client {
         mediaSessionId: Long,
         senderId: String
     ) {
+        // Bảo toàn 100% âm lượng luồng số nguyên bản (Stream Unity Gain = 1.0, muted = false) xuất ra cổng HDMI-ARC / eARC -> Loa Bose,
+        // KHÔNG tự ý ép tăng mức khuếch đại vật lý (NS_RECEIVER master volume) của Loa Bose mỗi lần chuyển kênh để tôn trọng mức âm lượng phòng của người dùng!
         if (tid != null && mediaSessionId >= 0L) {
             val streamUnityReq = JSONObject()
                 .put("type", "SET_VOLUME")
@@ -392,15 +394,6 @@ object GoogleCastV2Client {
                 .put("requestId", zapReqCounter.incrementAndGet())
                 .toString()
             runCatching { writeCast(out, tid, NS_MEDIA, streamUnityReq, senderId) }
-        }
-        val boseTarget = externalSpeakerFullAudioMap[cleanIp]
-        if (boseTarget != null) {
-            val masterFullReq = JSONObject()
-                .put("type", "SET_VOLUME")
-                .put("volume", JSONObject().put("level", boseTarget.coerceIn(0.05, 1.0)).put("muted", false))
-                .put("requestId", zapReqCounter.incrementAndGet())
-                .toString()
-            runCatching { writeCast(out, RECEIVER_ID, NS_RECEIVER, masterFullReq, senderId) }
         }
     }
 
@@ -845,25 +838,56 @@ object GoogleCastV2Client {
                         }
                     }
                 }
-                val volJson = JSONObject()
-                when {
-                    mute != null -> volJson.put("muted", mute)
-                    absoluteLevel != null -> {
-                        volJson.put("level", absoluteLevel.coerceIn(0f, 1f).toDouble())
-                        if (curMuted && absoluteLevel > 0f) volJson.put("muted", false)
-                    }
-                    delta != null -> {
-                        volJson.put("level", (curLevel + delta).coerceIn(0f, 1f).toDouble())
-                        if (curMuted && delta > 0f) volJson.put("muted", false)
-                    }
+                val targetLevel: Float? = when {
+                    mute != null && absoluteLevel == null && delta == null -> null
+                    absoluteLevel != null -> absoluteLevel.coerceIn(0f, 1f)
+                    delta != null -> (curLevel + delta).coerceIn(0f, 1f)
+                    else -> null
                 }
+                val volJson = JSONObject()
+                if (mute != null) {
+                    volJson.put("muted", mute)
+                }
+                if (targetLevel != null) {
+                    volJson.put("level", targetLevel.toDouble())
+                    if ((curMuted || mute == false) && targetLevel > 0f) volJson.put("muted", false)
+                }
+                var reqSeq = 2
                 val setReq = JSONObject()
                     .put("type", "SET_VOLUME")
                     .put("volume", volJson)
-                    .put("requestId", 2)
+                    .put("requestId", reqSeq++)
                     .toString()
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, setReq)
-                readNextEnvelope(dis, out)
+                var ackEnv = readNextEnvelope(dis, out)
+                // Hỗ trợ Tivi SHARP + Loa Bose HDMI-CEC / eARC (HdmiControlService giới hạn mỗi gói SET_VOLUME chỉ bước ±1%..±4%):
+                // Tự động nhịp các bước CEC còn lại trên cùng TLS socket (95ms/bước, tối đa 12 bước/lần) để Vol+/Vol-/Âm lượng X% chuẩn xác 100%!
+                if (targetLevel != null && ackEnv != null && ackEnv.namespace == NS_RECEIVER && ackEnv.payloadUtf8.contains("RECEIVER_STATUS")) {
+                    var afterLevel = JSONObject(ackEnv.payloadUtf8).optJSONObject("status")
+                        ?.optJSONObject("volume")?.optDouble("level", targetLevel.toDouble())?.toFloat() ?: targetLevel
+                    val moved = kotlin.math.abs(afterLevel - curLevel)
+                    var remain = kotlin.math.abs(targetLevel - afterLevel)
+                    if (moved in 0.004f..0.055f && remain >= 0.015f) {
+                        for (cecStep in 0 until 12) {
+                            if (remain < 0.015f) break
+                            kotlinx.coroutines.delay(95L)
+                            val stepReq = JSONObject()
+                                .put("type", "SET_VOLUME")
+                                .put("volume", JSONObject().put("level", targetLevel.toDouble()).put("muted", false))
+                                .put("requestId", reqSeq++)
+                                .toString()
+                            writeCast(out, RECEIVER_ID, NS_RECEIVER, stepReq)
+                            val nextAck = readNextEnvelope(dis, out) ?: break
+                            if (nextAck.namespace == NS_RECEIVER && nextAck.payloadUtf8.contains("RECEIVER_STATUS")) {
+                                val nxt = JSONObject(nextAck.payloadUtf8).optJSONObject("status")
+                                    ?.optJSONObject("volume")?.optDouble("level", afterLevel.toDouble())?.toFloat() ?: break
+                                if (kotlin.math.abs(nxt - afterLevel) < 0.003f) break
+                                afterLevel = nxt
+                                remain = kotlin.math.abs(targetLevel - afterLevel)
+                            }
+                        }
+                    }
+                }
                 true
             }
         } catch (_: Exception) {

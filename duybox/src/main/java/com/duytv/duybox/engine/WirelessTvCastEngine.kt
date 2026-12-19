@@ -394,6 +394,14 @@ object WirelessTvCastEngine {
     }
 
     // [VERIFIED-GOLDEN: persistent-cast-session-and-auto-reconnect | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+    private val tvCommandEpochByIp = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+    fun bumpTvCommandEpoch(ip: String): Long {
+        val clean = ip.trim()
+        if (clean.isEmpty() || clean == LOCAL_HOST_IP) return 0L
+        return tvCommandEpochByIp.getOrPut(clean) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
+    }
+
     fun isSessionLocked(): Boolean = sessionLocked.get()
 
     fun lockSession() {
@@ -456,15 +464,19 @@ object WirelessTvCastEngine {
         }
 
         if (cleanIp != LOCAL_HOST_IP && cleanIp.isNotEmpty()) {
-            // LUÔN bắn CASTV2 :8009 STOP (timeout nhanh 350ms) + chờ 260ms TRƯỚC khi gửi SLEEP/POWR0
-            // để đóng sạch YouTube/Cast Receiver, triệt tiêu 100% lỗi HDMI-CEC tự đánh thức Tivi bật ngược!
-            val stoppedCast = kotlinx.coroutines.withTimeoutOrNull(350L) {
+            val myEpoch = bumpTvCommandEpoch(cleanIp)
+            fun isSuperseded(): Boolean = tvCommandEpochByIp[cleanIp]?.get() != myEpoch
+
+            // LUÔN bắn CASTV2 :8009 STOP (timeout 1500ms đủ cho cả Mi Box Lầu 2 xuyên 2 sàn bê tông) + chờ 220ms TRƯỚC khi gửi SLEEP/POWR0
+            // để đóng sạch YouTube/Cast Receiver, triệt tiêu 100% lỗi HDMI-CEC tự đánh thức Tivi bật ngược và KHÔNG bao giờ bắn đè lệnh mở mới!
+            val stoppedCast = kotlinx.coroutines.withTimeoutOrNull(1500L) {
                 GoogleCastV2Client.sendMediaControlViaCastV2(cleanIp, "STOP")
             } == true
             if (stoppedCast) {
                 anySuccess = true
-                delay(260L)
+                delay(220L)
             }
+            if (isSuperseded()) return@withContext false to "⏹️ Đã hủy chu trình tắt cũ trên $friendly do có lệnh phát mới"
 
             val dlnaCtrl = cachedProfilesByIp[cleanIp]?.dlnaControlUrl
                 ?: getActiveTargetDlnaUrl(context)?.takeIf { it.contains("//$cleanIp:") || it.contains("//$cleanIp/") }
@@ -475,55 +487,62 @@ object WirelessTvCastEngine {
                     }
                 } catch (_: Exception) {}
             }
+            if (isSuperseded()) return@withContext false to "⏹️ Đã hủy chu trình tắt cũ trên $friendly do có lệnh phát mới"
 
-            // Ưu tiên endpoint /api/dpad SLEEP của DuyTV v2.16.5+ (trên Android 9+ SDK >= 28 sẽ gọi GLOBAL_ACTION_LOCK_SCREEN trả dispatched=true)
+            // Ưu tiên endpoint /api/dpad SLEEP của DuyTV v2.16.5+ (bỏ qua 0ms nếu Tivi Zero-App không cài DuyTV để tránh treo 6s!)
             var sleepSent = false
-            try {
-                val sleepBody = JSONObject().put("key", "SLEEP").toString()
-                    .toRequestBody("application/json; charset=utf-8".toMediaType())
-                val req = Request.Builder().url("http://$cleanIp:8888/api/dpad").post(sleepBody).build()
-                actionClient.newCall(req).execute().use { res ->
-                    if (res.isSuccessful) {
-                        val j = try { JSONObject(res.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
-                        if (j.optBoolean("dispatched", false)) {
-                            sleepSent = true
-                            anySuccess = true
+            val bypass8888 = shouldBypass8888AndScheduleReprobe(cleanIp)
+            if (!bypass8888) {
+                try {
+                    val sleepBody = JSONObject().put("key", "SLEEP").toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder().url("http://$cleanIp:8888/api/dpad").post(sleepBody).build()
+                    duyTvFastLanClient.newCall(req).execute().use { res ->
+                        if (res.isSuccessful) {
+                            val j = try { JSONObject(res.body?.string().orEmpty()) } catch (_: Exception) { JSONObject() }
+                            if (j.optBoolean("dispatched", false)) {
+                                sleepSent = true
+                                anySuccess = true
+                            }
                         }
                     }
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
+            if (isSuperseded()) return@withContext false to "⏹️ Đã hủy chu trình tắt cũ trên $friendly do có lệnh phát mới"
 
             // Tivi đã ghép mã PIN Google TV Remote v2 (:6466): tắt nguồn phần cứng chuẩn Google TV không cần ADB!
-            if (!sleepSent && AtvRemoteV2Client.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP)) {
+            if (!sleepSent && AtvRemoteV2Client.isPaired(context, cleanIp) &&
+                AtvRemoteV2Client.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP)
+            ) {
                 sleepSent = true
                 anySuccess = true
             }
 
             // Tivi Android 8.0+ đã từng cấp quyền ADB trước đó: tắt ngầm 15ms (allowInteractivePairing=false -> 0 bao giờ bật popup hỏi quyền!)
-            if (!sleepSent) {
+            if (!sleepSent && !isSuperseded()) {
                 if (AdbLanPowerClient.sendKeyEvent(context, cleanIp, android.view.KeyEvent.KEYCODE_SLEEP, allowInteractivePairing = false)) {
                     sleepSent = true
                     anySuccess = true
                 }
             }
-            // Nếu Tivi không cài DuyTV, dừng ngay phiên phát trên Google Cast v2 (:8009)
-            if (!sleepSent && GoogleCastV2Client.sendMediaControlViaCastV2(cleanIp, "STOP")) {
+            // Nếu cú STOP đầu tiên chưa kịp nhận và chưa có lệnh phát mới chen ngang, gửi STOP dự phòng 1 lần duy nhất
+            if (!sleepSent && !stoppedCast && !isSuperseded() && GoogleCastV2Client.sendMediaControlViaCastV2(cleanIp, "STOP")) {
                 anySuccess = true
             }
 
-            if (!sleepSent) {
+            if (!sleepSent && !bypass8888 && !isSuperseded()) {
                 try {
                     val cmdBody = JSONObject().put("command", "tắt tivi").toString()
                         .toRequestBody("application/json; charset=utf-8".toMediaType())
                     val req = Request.Builder().url("http://$cleanIp:8888/api/command").post(cmdBody).build()
-                    if (actionClient.newCall(req).execute().use { it.isSuccessful }) {
+                    if (duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }) {
                         anySuccess = true
                     }
                 } catch (_: Exception) {}
             }
 
             val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context)
-            if (cleanIp == "192.168.1.169" || cleanIp == configuredSharp || friendly.contains("SHARP", ignoreCase = true)) {
+            if (!isSuperseded() && (cleanIp == "192.168.1.169" || cleanIp == configuredSharp || friendly.contains("SHARP", ignoreCase = true))) {
                 if (CecAndTvControlBridge.sendSharpIpCommand(cleanIp, "POWR", "0")) {
                     anySuccess = true
                 }
@@ -1258,6 +1277,7 @@ object WirelessTvCastEngine {
         }
 
         val isYouTubeApp = norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)
+        bumpTvCommandEpoch(ip)
         val bypass8888 = shouldBypass8888AndScheduleReprobe(ip)
 
         // 0. Nếu người dùng yêu cầu mở YouTube / Màn hình chính YouTube TV: ưu tiên đưa thẳng vào Trang Chủ Đề Xuất (0 dính "Who's watching?", 0 kẹt trang tìm kiếm cũ!)
@@ -1541,6 +1561,7 @@ object WirelessTvCastEngine {
             val name = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
                 ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
             if (ip != LOCAL_HOST_IP && !command.contains("âm lượng", true) && !command.contains("tiếng", true)) {
+                bumpTvCommandEpoch(ip)
                 DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
             }
 
@@ -1911,6 +1932,9 @@ object WirelessTvCastEngine {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
         val name = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
             ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
+        if (!cleanUrl.contains("/tvbox-screen.jpg")) {
+            bumpTvCommandEpoch(ip)
+        }
         val dlnaCtrl = cachedProfilesByIp[ip]?.dlnaControlUrl?.takeIf { !it.contains(":8888/") }
             ?: getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") && (it.contains("//$ip:") || it.contains("//$ip/")) }
 
