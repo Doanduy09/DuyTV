@@ -1690,18 +1690,15 @@ object WirelessTvCastEngine {
             }.distinctBy { it.streamUrl }.take(3)
 
             if (candidates.isNotEmpty()) {
+                // Nạp ấm ngầm CORS/302 cho các luồng dự phòng để lần nhảy sau đạt 0ms
+                if (candidates.size > 1) {
+                    DuyBoxRouterRelayEngine.preWarmChannelUrlsAsync(context, candidates.drop(1).map { it.streamUrl })
+                }
                 var chosen = candidates.first()
                 var usedBackupIdx = 0
-                if (candidates.size > 1 && !ZeroAppTvCasterEngine.probeUpstreamStreamHealthy(chosen.streamUrl)) {
-                    for (idx in 1 until candidates.size) {
-                        if (ZeroAppTvCasterEngine.probeUpstreamStreamHealthy(candidates[idx].streamUrl)) {
-                            chosen = candidates[idx]
-                            usedBackupIdx = idx + 1
-                            break
-                        }
-                    }
-                }
-                val (ok, msg) = castVideoUrlToActiveTv(
+                // Optimistic Instant Zap: Bắn ngay Link #1 qua Persistent CastV2 Socket (không chặn 800-1500ms pre-probe!);
+                // chỉ tự động dò & nhảy sang Server dự phòng #2/#3 nếu Link #1 nạp thất bại.
+                var (ok, msg) = castVideoUrlToActiveTv(
                     context = context,
                     mediaUrl = chosen.streamUrl,
                     title = chosen.title,
@@ -1710,6 +1707,28 @@ object WirelessTvCastEngine {
                     explicitTargetIp = ip,
                     explicitTargetName = name
                 )
+                if (!ok && candidates.size > 1) {
+                    for (idx in 1 until candidates.size) {
+                        if (ZeroAppTvCasterEngine.probeUpstreamStreamHealthy(candidates[idx].streamUrl)) {
+                            chosen = candidates[idx]
+                            val retry = castVideoUrlToActiveTv(
+                                context = context,
+                                mediaUrl = chosen.streamUrl,
+                                title = chosen.title,
+                                usePhoneProxy = true,
+                                isLiveStreamHint = true,
+                                explicitTargetIp = ip,
+                                explicitTargetName = name
+                            )
+                            if (retry.first) {
+                                ok = true
+                                msg = retry.second
+                                usedBackupIdx = idx + 1
+                                break
+                            }
+                        }
+                    }
+                }
                 if (ok) {
                     DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
                     DuyBoxSmartFeaturesEngine.recordConfirmedChannel(

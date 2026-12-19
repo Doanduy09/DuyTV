@@ -517,7 +517,15 @@ object BluetoothRemoteEngine {
             return "🔒 Đã khóa cứng \"$remoteName\" ➔ ${pending.tvName} (${pending.tvIp})!"
         }
 
-        val primaryIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        if (DuyBoxPhoneMeshEngine.tryForwardBtKeyViaMesh(appCtx, keyCode, cleanDesc, effectiveVp, remoteName)) {
+            val meshCfg = DuyBoxPhoneMeshEngine.readConfig(appCtx)
+            Log.i("BtRemoteMesh", "Mesh forwarded screen-off BT key=$keyCode from '${meshCfg.floorLabel}' -> Master ${meshCfg.masterHubIp} (tv=${meshCfg.assignedFloorTvIp})")
+            return "🛜 Mesh (${meshCfg.floorLabel}): Đã chuyển phím Remote BT ➔ Trạm Chủ ${meshCfg.masterHubIp}!"
+        }
+        DuyBoxPhoneMeshEngine.noteLocalMasterKeyDispatched(cleanDesc.ifEmpty { effectiveVp }, keyCode)
+
+        val meshAssignedTv = DuyBoxPhoneMeshEngine.readConfig(appCtx).assignedFloorTvIp.takeIf { it.isNotBlank() }
+        val primaryIp = meshAssignedTv ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
         val resolvedTvIp = resolveLockedTvIpPure(
             rooms = _lockedRoomsFlow.value,
             descriptor = cleanDesc,

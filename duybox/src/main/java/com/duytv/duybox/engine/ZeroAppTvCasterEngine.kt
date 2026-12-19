@@ -1092,6 +1092,12 @@ object ZeroAppTvCasterEngine {
                     val dexProf = DuyBoxDexHybridEngine.detectProfile(context, WirelessTvCastEngine.getActiveTargetIp(context))
                     val wifiSnap = DuyBoxRouterRelayEngine.readLiveWifiSignalAndGateway(context)
                     val (routerRelayUp, routerName) = DuyBoxRouterRelayEngine.isRouterEdgeRelayOnline(wifiSnap.gatewayIp)
+                    val meshCfg = DuyBoxPhoneMeshEngine.readConfig(context)
+                    val meshSatJson = JSONObject()
+                    DuyBoxPhoneMeshEngine.getKnownSatellites().forEach { (k, v) -> meshSatJson.put(k, v) }
+                    val boseJson = JSONObject()
+                    GoogleCastV2Client.getExternalSpeakerFullAudioIps().forEach { (k, v) -> boseJson.put(k, v) }
+                    val routerEnvMode = if (routerRelayUp) "HOME_OPENWRT_EDGE_RELAY" else "FOREIGN_STANDARD_ROUTER_NAT_OFFLOAD"
                     val json = JSONObject()
                         .put("status", "ok")
                         .put("service", "DuyBox-ZeroApp-Proxy")
@@ -1106,6 +1112,7 @@ object ZeroAppTvCasterEngine {
                         .put("router_gateway_ip", wifiSnap.gatewayIp.orEmpty())
                         .put("router_relay_online", routerRelayUp)
                         .put("router_relay_name", routerName)
+                        .put("router_env_mode", routerEnvMode)
                         .put("wifi_rssi_dbm", wifiSnap.rssiDbm)
                         .put("wifi_link_mbps", wifiSnap.linkSpeedMbps)
                         .put("wifi_weak_zerohop", wifiSnap.isWeakOrDistant)
@@ -1113,6 +1120,16 @@ object ZeroAppTvCasterEngine {
                         .put("peer_lan_nodes", org.json.JSONArray(DuyBoxRouterRelayEngine.getRegisteredPeerLanIps()))
                         .put("saved_tv_workspaces", PerTvWorkspaceEngine.ensureLoaded(context).size)
                         .put("last_route_mode", DuyBoxRouterRelayEngine.latestRouteDecision()?.mode?.code.orEmpty())
+                        .put("last_zap_ms", GoogleCastV2Client.getLastZapLatencyMs())
+                        .put("last_zap_fast_hit", GoogleCastV2Client.wasLastZapFastPathHit())
+                        .put("bose_full_audio_ips", boseJson)
+                        .put("mesh_role", meshCfg.role.code)
+                        .put("mesh_master_ip", meshCfg.masterHubIp)
+                        .put("mesh_assigned_tv_ip", meshCfg.assignedFloorTvIp)
+                        .put("mesh_floor_label", meshCfg.floorLabel)
+                        .put("mesh_forwarded_count", DuyBoxPhoneMeshEngine.getForwardedMeshEventCount())
+                        .put("mesh_received_count", DuyBoxPhoneMeshEngine.getReceivedMeshEventCount())
+                        .put("mesh_satellites", meshSatJson)
                         .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
                         .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
                         .put("rooms", roomsJson)
@@ -1579,10 +1596,63 @@ object ZeroAppTvCasterEngine {
                         BluetoothRemoteEngine.bindRemoteDescriptorDirect(appCtx, ip, tvName, rName, desc)
                     }
                 }
-                "remote_key" -> {
+                "mesh_configure" -> {
+                    val roleStr = payload.optString("role", "MASTER_HUB").trim().uppercase(Locale.ROOT)
+                    val role = if (roleStr == "SATELLITE_NODE") {
+                        DuyBoxPhoneMeshEngine.MeshRole.SATELLITE_NODE
+                    } else {
+                        DuyBoxPhoneMeshEngine.MeshRole.MASTER_HUB
+                    }
+                    val masterIp = payload.optString("masterIp", "").trim()
+                    val assignedTv = explicitTvIp ?: payload.optString("assignedTvIp", "").trim()
+                    val floor = payload.optString("floorLabel", "").trim()
+                    val saved = DuyBoxPhoneMeshEngine.configureMeshNode(appCtx, role, masterIp, assignedTv, floor)
+                    val peerIp = payload.optString("peerIp", "").trim()
+                    if (DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(peerIp)) {
+                        DuyBoxPhoneMeshEngine.noteSatelliteHeartbeat(peerIp, payload.optString("peerFloor", "Trạm Vệ Tinh"))
+                    }
+                    com.duytv.duybox.DuyBoxCastSessionService.syncWithActiveSession(appCtx, "🛜 Mesh ${saved.floorLabel}")
+                    Log.i(TAG, "Configured Phone Mesh: role=${saved.role} master=${saved.masterHubIp} tv=${saved.assignedFloorTvIp} floor=${saved.floorLabel}")
+                }
+                "set_bose_full_audio" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val enabled = payload.optBoolean("enabled", true)
+                    val level = payload.optDouble("level", 1.0)
+                    if (ip.isNotBlank() && ip != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        GoogleCastV2Client.setExternalSpeakerFullAudio(ip, enabled, level)
+                        if (enabled) {
+                            GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, absoluteLevel = level.toFloat(), mute = false)
+                        }
+                        Log.i(TAG, "Bose/External Speaker Full Audio on $ip -> enabled=$enabled level=$level")
+                    }
+                }
+                "refresh_router_probe" -> {
+                    DuyBoxRouterRelayEngine.invalidateRouterProbeCache()
+                    DuyBoxRouterRelayEngine.clearCorsProbeCache()
+                    val wifiSnap = DuyBoxRouterRelayEngine.readLiveWifiSignalAndGateway(appCtx)
+                    DuyBoxRouterRelayEngine.isRouterEdgeRelayOnline(wifiSnap.gatewayIp, forceRefresh = true)
+                }
+                "remote_key", "mesh_bt_event" -> {
                     val desc = payload.optString("descriptor", "").trim()
                     val vpKey = payload.optString("vpKey", "").trim()
                     val key = payload.optString("key", "OK").trim().uppercase(Locale.ROOT)
+                    if (type == "mesh_bt_event") {
+                        val evId = payload.optString("eventId", "").trim()
+                        val originIp = payload.optString("originIp", "").trim()
+                        val floorLabel = payload.optString("floorLabel", "Lầu Trên").trim()
+                        val hopTtl = payload.optInt("hopTtl", 1)
+                        DuyBoxPhoneMeshEngine.noteSatelliteHeartbeat(originIp, floorLabel)
+                        val fpOwner = desc.ifEmpty { vpKey.ifEmpty { floorLabel } }
+                        if (!DuyBoxPhoneMeshEngine.shouldAcceptIncomingMeshEvent(evId, originIp, fpOwner, key, hopTtl)) {
+                            Log.i(TAG, "Mesh dedup suppressed echo eventId=$evId key=$key from $originIp")
+                            return@launch
+                        }
+                        if (DuyBoxPhoneMeshEngine.tryRelayMultiHopPayload(appCtx, payload, hopTtl - 1)) {
+                            Log.i(TAG, "Mesh multi-hop relayed eventId=$evId key=$key hopTtl=${hopTtl - 1}")
+                            return@launch
+                        }
+                        Log.i(TAG, "Mesh Hub accepted BT key=$key from $floorLabel ($originIp) -> tv=${explicitTvIp.orEmpty()}")
+                    }
                     val primaryIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
                     val resolvedIp = BluetoothRemoteEngine.resolveLockedTvIpPure(
                         rooms = BluetoothRemoteEngine.lockedRoomsFlow.value,
@@ -1673,9 +1743,6 @@ object ZeroAppTvCasterEngine {
                     } else {
                         DuyBoxRouterRelayEngine.registerPeerLanNode(peerIp, makePreferred = preferred)
                     }
-                }
-                "refresh_router_probe" -> {
-                    DuyBoxRouterRelayEngine.invalidateRouterProbeCache()
                 }
                 "dpad", "nav" -> {
                     val key = payload.optString("key", payload.optString("dir", "")).trim()

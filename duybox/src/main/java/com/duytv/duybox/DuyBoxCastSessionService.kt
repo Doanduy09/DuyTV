@@ -64,10 +64,17 @@ class DuyBoxCastSessionService : Service() {
         const val EXTRA_BT_KEY_CODE = "extra_bt_key_code"
         const val EXTRA_BT_REMOTE_NAME = "extra_bt_remote_name"
 
+        private fun isMeshSatelliteArmed(ctx: Context): Boolean {
+            val cfg = com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.readConfig(ctx)
+            return cfg.role == com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.MeshRole.SATELLITE_NODE &&
+                cfg.masterHubIp.isNotBlank()
+        }
+
         fun syncWithActiveSession(context: Context, subtitle: String? = null) {
             val appCtx = context.applicationContext
             if (WirelessTvCastEngine.isWifiSessionActive(appCtx) ||
-                VoiceAntiNoiseBridge.shouldRun24x7StandbyService(appCtx)
+                VoiceAntiNoiseBridge.shouldRun24x7StandbyService(appCtx) ||
+                isMeshSatelliteArmed(appCtx)
             ) {
                 val intent = Intent(appCtx, DuyBoxCastSessionService::class.java).apply {
                     action = ACTION_SYNC
@@ -138,7 +145,8 @@ class DuyBoxCastSessionService : Service() {
             while (true) {
                 kotlinx.coroutines.delay(20L * 60L * 1000L)
                 if (WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
-                    VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext)
+                    VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext) ||
+                    isMeshSatelliteArmed(applicationContext)
                 ) {
                     acquireScreenOffVoiceLocks()
                     VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
@@ -166,7 +174,8 @@ class DuyBoxCastSessionService : Service() {
         }
 
         val shouldStayAlive = WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
-            VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext)
+            VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext) ||
+            isMeshSatelliteArmed(applicationContext)
         if (!shouldStayAlive && intent?.action != ACTION_POWER_OFF) {
             releaseAllVoiceAndLocks()
             stopForegroundCompat()
@@ -175,6 +184,7 @@ class DuyBoxCastSessionService : Service() {
         }
 
         acquireScreenOffVoiceLocks()
+        com.duytv.duybox.engine.ZeroAppTvCasterEngine.ensureServerRunning(applicationContext)
         val tvName = WirelessTvCastEngine.getActiveTargetName(applicationContext)
         val tvIp = WirelessTvCastEngine.getActiveTargetIp(applicationContext)
         if (!WirelessTvCastEngine.isWifiSessionActive(applicationContext)) {
@@ -267,7 +277,8 @@ class DuyBoxCastSessionService : Service() {
         try {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             if (wm != null) {
-                val needLowLatencyWifi = WirelessTvCastEngine.isWifiSessionActive(applicationContext)
+                val needLowLatencyWifi = WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
+                    isMeshSatelliteArmed(applicationContext)
                 if (needLowLatencyWifi) {
                     val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         WifiManager.WIFI_MODE_FULL_LOW_LATENCY
@@ -292,7 +303,8 @@ class DuyBoxCastSessionService : Service() {
     private fun releaseAllVoiceAndLocks() {
         VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
         val keepStandby = WirelessTvCastEngine.isWifiSessionActive(applicationContext) ||
-            VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext)
+            VoiceAntiNoiseBridge.shouldRun24x7StandbyService(applicationContext) ||
+            isMeshSatelliteArmed(applicationContext)
         if (!keepStandby) {
             VoiceAntiNoiseBridge.stopGlobalContinuousVoiceLoop()
         }
