@@ -20,6 +20,9 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.VideoView
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -287,18 +290,24 @@ object DuyBoxTvPresentationEngine {
                 decor.setViewTreeLifecycleOwner(hostActivity)
                 decor.setViewTreeViewModelStoreOwner(hostActivity)
                 decor.setViewTreeSavedStateRegistryOwner(hostActivity)
+                decor.setViewTreeOnBackPressedDispatcherOwner(hostActivity)
             }
             val composeView = ComposeView(tvConfiguredContext).apply {
                 setContent {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060A12))) {
-                        composableContent()
-                        val playing by embeddedTvStreamFlow.collectAsState()
-                        val stream = playing
-                        if (stream != null) {
-                            Embedded16x9TvVideoOverlay(
-                                stream = stream,
-                                onClosePlayer = { closeEmbeddedPresentationPlayer() }
-                            )
+                    CompositionLocalProvider(
+                        LocalActivityResultRegistryOwner provides hostActivity,
+                        LocalOnBackPressedDispatcherOwner provides hostActivity
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060A12))) {
+                            composableContent()
+                            val playing by embeddedTvStreamFlow.collectAsState()
+                            val stream = playing
+                            if (stream != null) {
+                                Embedded16x9TvVideoOverlay(
+                                    stream = stream,
+                                    onClosePlayer = { closeEmbeddedPresentationPlayer() }
+                                )
+                            }
                         }
                     }
                 }
