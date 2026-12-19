@@ -523,6 +523,17 @@ internal fun PerTvWorkspaceDockBar(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0xFF172554))
+                            .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(7.dp))
+                            .clickable { onToggleMultiGrid() }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text("⊞ ${workspaces.size} Ô", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
                             .background(Color(0xFF1E293B))
                             .border(1.dp, activeAccent, RoundedCornerShape(7.dp))
                             .clickable { onSpawnDedicatedWindow(activeTargetIp, activeTargetName) }

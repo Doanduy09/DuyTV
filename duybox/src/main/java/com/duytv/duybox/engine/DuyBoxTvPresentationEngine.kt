@@ -355,6 +355,7 @@ object DuyBoxTvPresentationEngine {
         val appCtx = context.applicationContext
         val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
         if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip.isBlank() || _isPresentationMountedFlow.value) return@withContext
+        if (WirelessTvCastEngine.isTvManuallyPoweredOff(ip)) return@withContext
         val now = System.currentTimeMillis()
         val lastAuto = lastAutoBootIpMap[ip] ?: 0L
         if (now - lastAuto < 45_000L) return@withContext
@@ -391,6 +392,7 @@ object DuyBoxTvPresentationEngine {
         withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
             val targetIp = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+            if (!silentIfBusy) WirelessTvCastEngine.clearTvManuallyPoweredOff(targetIp)
             val myNavGen = roomNavGenByIp.getOrPut(targetIp) { AtomicLong(0L) }.incrementAndGet()
             val tvName = if (targetIp == WirelessTvCastEngine.getActiveTargetIp(appCtx)) {
                 WirelessTvCastEngine.getActiveTargetName(appCtx)

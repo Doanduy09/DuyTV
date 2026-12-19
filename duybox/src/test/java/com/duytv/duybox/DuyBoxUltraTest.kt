@@ -2077,10 +2077,13 @@ class DuyBoxUltraTest {
         assertTrue(luxAtm.countdownTitle.contains("Tết Đinh Mùi"))
         assertTrue(luxAtm.countdownRightSub.contains("06/02/2027") || luxAtm.countdownRightSub.contains("02/2027"))
 
-        // 34. v6.2.1: Khử xung đột Tắt/Mở riêng Tivi (Monotonic Epoch Preemption) & Ánh xạ khóa Mesh 2 chiều cho Screen-OFF Satellite!
-        val ep1 = com.duytv.duybox.engine.WirelessTvCastEngine.bumpTvCommandEpoch("192.168.1.215")
-        val ep2 = com.duytv.duybox.engine.WirelessTvCastEngine.bumpTvCommandEpoch("192.168.1.215")
+        // 34. v6.2.1 & v6.2.2: Khử xung đột Tắt/Mở riêng Tivi (Monotonic Epoch Preemption + Chống tự bật ngược Home sau khi Tắt Tivi!)
+        // & Ánh xạ khóa Mesh 2 chiều cho Screen-OFF Satellite!
+        val ep1 = com.duytv.duybox.engine.WirelessTvCastEngine.bumpTvCommandEpoch("192.168.1.218", isPowerOff = true)
+        assertTrue(com.duytv.duybox.engine.WirelessTvCastEngine.isTvManuallyPoweredOff("192.168.1.218"))
+        val ep2 = com.duytv.duybox.engine.WirelessTvCastEngine.bumpTvCommandEpoch("192.168.1.218")
         assertTrue(ep2 > ep1)
+        assertFalse(com.duytv.duybox.engine.WirelessTvCastEngine.isTvManuallyPoweredOff("192.168.1.218"))
         for (tok in listOf("UP", "DOWN", "LEFT", "RIGHT", "OK", "BACK", "HOME", "CH_UP", "CH_DOWN", "VOL_UP", "VOL_DOWN", "MUTE", "1", "3", "7")) {
             val kc = com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.mapMeshKeyTokenToAndroidKeyCodePure(tok)
             assertNotNull(kc)
