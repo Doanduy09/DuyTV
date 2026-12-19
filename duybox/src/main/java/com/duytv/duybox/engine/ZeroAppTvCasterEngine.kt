@@ -198,6 +198,11 @@ object ZeroAppTvCasterEngine {
 
     fun currentZeroAppState(): WebReceiverState = webState
 
+    fun currentZeroAppStateForTv(tvIp: String): WebReceiverState {
+        val clean = tvIp.trim()
+        return if (clean.isNotEmpty()) (webStateByTvIp[clean] ?: webState) else webState
+    }
+
     // --- Pure Helpers (100% Unit Testable) ---
 
     fun isPrivateOrLoopbackHost(host: String?): Boolean {
@@ -921,11 +926,28 @@ object ZeroAppTvCasterEngine {
 
             when {
                 method == "GET" && rawPath == "/status" -> {
+                    val roomsJson = JSONObject()
+                    for (r in BluetoothRemoteEngine.lockedRoomsFlow.value) {
+                        val ws = webStateByTvIp[r.tvIp]
+                        roomsJson.put(
+                            r.tvIp,
+                            JSONObject()
+                                .put("name", r.tvName)
+                                .put("alias", BluetoothRemoteEngine.getCustomTvAlias(r.tvIp))
+                                .put("remote", r.lockedRemoteName)
+                                .put("descriptors", org.json.JSONArray(r.lockedRemoteDescriptors.toList()))
+                                .put("media_title", ws?.title.orEmpty())
+                                .put("media_url", ws?.mediaUrl.orEmpty())
+                        )
+                    }
                     val json = JSONObject()
                         .put("status", "ok")
                         .put("service", "DuyBox-ZeroApp-Proxy")
                         .put("port", PROXY_PORT)
                         .put("local_items", localMediaMap.size)
+                        .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
+                        .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
+                        .put("rooms", roomsJson)
                         .toString()
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
@@ -1281,11 +1303,79 @@ object ZeroAppTvCasterEngine {
                 "voice" -> {
                     val utterance = payload.optString("cmd", "").trim()
                     if (utterance.isNotEmpty()) {
-                        VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
+                        val out = VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
                             appCtx,
                             utterance,
                             requireWakeWord = payload.optBoolean("requireWake", true)
                         )
+                        Log.i(TAG, "VoiceAction('$utterance') -> ${out.uiBanner}")
+                    }
+                }
+                "rename_tv" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val alias = payload.optString("alias", "").trim()
+                    if (ip.isNotBlank() && alias.isNotBlank()) {
+                        val saved = BluetoothRemoteEngine.setCustomTvAlias(appCtx, ip, alias)
+                        if (DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(ip)) {
+                            DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = true, explicitTargetIp = ip)
+                        }
+                        Log.i(TAG, "Renamed TV $ip -> $saved")
+                    }
+                }
+                "bind_remote" -> {
+                    val ip = explicitTvIp ?: return@launch
+                    val rName = payload.optString("remoteName", "Remote BT").trim()
+                    val desc = payload.optString("descriptor", "").trim()
+                    val tvName = payload.optString("tvName", "").trim()
+                    if (desc.isNotBlank()) {
+                        BluetoothRemoteEngine.bindRemoteDescriptorDirect(appCtx, ip, tvName, rName, desc)
+                    }
+                }
+                "remote_key" -> {
+                    val desc = payload.optString("descriptor", "").trim()
+                    val vpKey = payload.optString("vpKey", "").trim()
+                    val key = payload.optString("key", "OK").trim().uppercase(Locale.ROOT)
+                    val primaryIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val resolvedIp = BluetoothRemoteEngine.resolveLockedTvIpPure(
+                        rooms = BluetoothRemoteEngine.lockedRoomsFlow.value,
+                        descriptor = desc,
+                        vpKey = vpKey,
+                        fallbackPrimaryTvIp = explicitTvIp ?: primaryIp
+                    )
+                    if (resolvedIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val roomName = BluetoothRemoteEngine.lockedRoomsFlow.value
+                            .firstOrNull { it.tvIp == resolvedIp }?.tvName
+                            ?: WirelessTvCastEngine.friendlyTvName(resolvedIp, resolvedIp)
+                        val isWake = key in setOf("POWER", "WAKEUP", "TV_POWER", "HOME")
+                        if (key != "SLEEP") {
+                            BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
+                                appCtx, resolvedIp, roomName, isExplicitWakeKey = isWake
+                            )
+                        }
+                        val intent = when {
+                            key == "UP" -> BluetoothRemoteEngine.RemoteKeyIntent.Navigate(BluetoothRemoteEngine.DpadDir.UP)
+                            key == "DOWN" -> BluetoothRemoteEngine.RemoteKeyIntent.Navigate(BluetoothRemoteEngine.DpadDir.DOWN)
+                            key == "LEFT" -> BluetoothRemoteEngine.RemoteKeyIntent.Navigate(BluetoothRemoteEngine.DpadDir.LEFT)
+                            key == "RIGHT" -> BluetoothRemoteEngine.RemoteKeyIntent.Navigate(BluetoothRemoteEngine.DpadDir.RIGHT)
+                            key == "OK" || key == "ENTER" -> BluetoothRemoteEngine.RemoteKeyIntent.ConfirmShort
+                            key == "BACK" -> BluetoothRemoteEngine.RemoteKeyIntent.Back
+                            key == "HOME" -> BluetoothRemoteEngine.RemoteKeyIntent.QuickJumpTab(0)
+                            key == "LIVE_TV" || key == "RED" -> BluetoothRemoteEngine.RemoteKeyIntent.QuickJumpTab(1)
+                            key == "MOVIES" || key == "GREEN" -> BluetoothRemoteEngine.RemoteKeyIntent.QuickJumpTab(2)
+                            key == "YOUTUBE" || key == "YELLOW" -> BluetoothRemoteEngine.RemoteKeyIntent.OpenDefaultYouTube
+                            key == "CH_UP" -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand("kênh tiếp")
+                            key == "CH_DOWN" -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand("kênh trước")
+                            key == "VOL_UP" -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand("tăng âm lượng")
+                            key == "VOL_DOWN" -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand("giảm âm lượng")
+                            key == "MUTE" -> BluetoothRemoteEngine.RemoteKeyIntent.ToggleMute
+                            key == "PLAY_PAUSE" -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand("phát dừng")
+                            key == "WAKEUP" -> BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction(forceTurnOn = true)
+                            key == "SLEEP" -> BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction(forceTurnOn = false)
+                            key == "POWER" || key == "TV_POWER" -> BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction(forceTurnOn = null)
+                            key.length == 1 && key[0].isDigit() -> BluetoothRemoteEngine.RemoteKeyIntent.ChannelDigit(key[0].digitToInt())
+                            else -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand(key)
+                        }
+                        DuyBoxTvPresentationEngine.handleSecondaryRoomRemoteIntent(appCtx, resolvedIp, roomName, intent)
                     }
                 }
                 "cmd" -> {

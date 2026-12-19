@@ -25,6 +25,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -719,31 +722,165 @@ object VoiceAntiNoiseBridge {
     }
 
     /**
-     * Tách tên Tivi đích nếu người dùng ra lệnh giọng nói Đa Tivi (ví dụ: "Lâm ơi mở VTV1 trên Tivi Sharp", "mở HTV7 trên Shield").
-     * Trả về Triple(cleanedCommandText, resolvedTargetIp, resolvedTargetName).
+     * Phân tích câu lệnh đặt/đổi tên Tivi bằng giọng nói và lưu vĩnh viễn:
+     * Ví dụ: "đặt tên Tivi Sharp là Phòng Khách", "đổi tên Shield thành Phòng Ngủ", "lưu tivi 3 tên là Phòng Ăn".
+     */
+    internal fun parseVoiceRenameTvRoomSpec(rawCommandNoWake: String): Pair<String, String>? {
+        val clean = rawCommandNoWake.trim()
+            .replace(Regex("""^(?:em\s+hãy\s+|hãy\s+|giúp\s+anh\s+)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:cho\s+anh|giúp\s+anh|nhé|ạ)$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val rx = Regex(
+            """^(?:đặt\s+tên|đổi\s+tên|lưu\s+tên|gọi\s+tên|lưu)\s+(?:cho\s+)?(.+?)\s+(?:là|thành|tên\s+là)\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        )
+        val m = rx.find(clean) ?: return null
+        val oldTargetToken = m.groupValues[1].trim().trim('"', '\'')
+        val newAlias = m.groupValues[2].trim().trim('"', '\'')
+        if (oldTargetToken.isEmpty() || newAlias.length < 2) return null
+        // Không nuốt nhầm lệnh "đổi tên trợ lý thành ..." của DuyAiBrainEngine
+        val foldedOld = DuyAiBrainEngine.foldVietnamese(oldTargetToken)
+        if (foldedOld in setOf("em", "tro ly", "ai", "ban")) return null
+        return oldTargetToken to newAlias
+    }
+
+    private val MULTI_ROOM_VERB_LOOKAHEAD =
+        """(?:mở|bật|tắt|chuyển|xem|chiếu|phát|tăng|giảm|dừng|tạm\s+dừng|tua|về|vào|cho\s+(?:tivi|tv|phòng))"""
+
+    /**
+     * Tách an toàn câu lệnh giọng nói KÉP điều khiển nhiều Tivi cùng lúc (ví dụ:
+     * "Lâm ơi mở VTV1 trên Phòng Khách và mở phim hành động trên Phòng Ngủ"),
+     * bảo toàn 100% tên phim có chữ "và" (như "Đất Và Người", "Tom Và Jerry")!
+     */
+    internal fun splitCompoundMultiRoomVoiceCommands(context: Context, rawText: String): List<String> {
+        val wakeName = DuyAiBrainEngine.getWakeName(context)
+        val body = DuyAiBrainEngine.stripWakeWord(rawText.trim(), wakeName).trim()
+        if (body.length < 14) return listOf(rawText)
+        val splitRx = Regex(
+            """(?iu)\s+(?:và|rồi|còn|đồng\s+thời|,)\s+(?=$MULTI_ROOM_VERB_LOOKAHEAD\b)"""
+        )
+        val parts = splitRx.split(body).map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.size < 2) return listOf(rawText)
+        // Chỉ tách đa phòng khi có ít nhất 2 vế chỉ định rõ Tivi/Phòng (chống tách nhầm tên phim!)
+        val explicitRoomHits = parts.count { clause ->
+            val (stripped, ip, _) = resolveMultiRoomVoiceTarget(context, clause)
+            stripped != clause || BluetoothRemoteEngine.findTvRoomBySpokenName(context, clause) != null && ip.isNotEmpty()
+        }
+        return if (explicitRoomHits >= 2) parts else listOf(rawText)
+    }
+
+    /**
+     * Tách tên Tivi/Phòng đích (hỗ trợ cả tên tùy chỉnh người dùng đặt như "Phòng Khách", "Phòng Ngủ", "Phòng Ăn",
+     * lẫn tên phần cứng "Tivi Sharp", "Shield", "Tivi 1..6") ở cuối câu, đầu câu hoặc trong lệnh "bật/tắt tivi <Phòng>".
      */
     internal fun resolveMultiRoomVoiceTarget(context: Context, rawText: String): Triple<String, String, String> {
         val defaultIp = WirelessTvCastEngine.getActiveTargetIp(context)
         val defaultName = WirelessTvCastEngine.getActiveTargetName(context)
-        val rooms = BluetoothRemoteEngine.lockedRoomsFlow.value
-        val tailRegex = Regex("""\s+(?:trên|ở|lên|cho|sang|vào)\s+(tivi\s+sharp|sharp|aquos|shield(?:\s*tv)?|tivi\s*1|tivi\s*2|tivi\s*3|tivi\s*4)(?:\s+(?:cho\s+anh|nhé|ạ))?$""", RegexOption.IGNORE_CASE)
-        val m = tailRegex.find(rawText.trim()) ?: return Triple(rawText, defaultIp, defaultName)
-        val token = DuyAiBrainEngine.foldVietnamese(m.groupValues[1])
-        val matchedRoom = when {
-            token.contains("sharp") || token.contains("aquos") ->
-                rooms.firstOrNull { it.tvName.contains("SHARP", true) || it.tvIp == "192.168.1.169" }
-                    ?: BluetoothRemoteEngine.LockedTvRoom("192.168.1.169", "Tivi SHARP")
-            token.contains("shield") ->
-                rooms.firstOrNull { it.tvName.contains("SHIELD", true) || it.tvIp == "192.168.1.218" }
-                    ?: BluetoothRemoteEngine.LockedTvRoom("192.168.1.218", "SHIELD TV")
-            token.endsWith("1") -> rooms.getOrNull(0)
-            token.endsWith("2") -> rooms.getOrNull(1)
-            token.endsWith("3") -> rooms.getOrNull(2)
-            token.endsWith("4") -> rooms.getOrNull(3)
+        val wakeName = DuyAiBrainEngine.getWakeName(context)
+        val trimmed = rawText.trim()
+
+        // 1. Hậu tố "... trên / ở / lên / cho / sang / vào / tại <Tên Phòng hoặc Tivi>"
+        val tailRegex = Regex(
+            """\s+(?:trên|ở|lên|cho|sang|vào|tại)\s+([^,.!?]{2,32}?)(?:\s+(?:cho\s+anh|nhé|ạ))?$""",
+            RegexOption.IGNORE_CASE
+        )
+        tailRegex.find(trimmed)?.let { m ->
+            val candidate = m.groupValues[1].trim()
+            val room = BluetoothRemoteEngine.findTvRoomBySpokenName(context, candidate)
+            if (room != null) {
+                val stripped = trimmed.removeRange(m.range).trim()
+                return Triple(stripped.ifBlank { trimmed }, room.tvIp, room.tvName)
+            }
+        }
+
+        // 2. Mẫu "bật / mở / đánh thức / tắt (tivi / màn hình) <Tên Phòng>" (vd: "Lâm ơi bật tivi Phòng Khách", "tắt Phòng Ngủ")
+        val noWake = DuyAiBrainEngine.stripWakeWord(trimmed, wakeName).trim()
+            .replace(Regex("""^(?:em\s+hãy\s+|hãy\s+)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:cho\s+anh|nhé|ạ)$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val powerRoomRx = Regex("""^(bật|mở|đánh\s+thức|tắt)\s+(?:tivi\s+|tv\s+|màn\s+hình\s+)?(.+)$""", RegexOption.IGNORE_CASE)
+        powerRoomRx.find(noWake)?.let { pm ->
+            val verbFold = DuyAiBrainEngine.foldVietnamese(pm.groupValues[1])
+            val roomCandidate = pm.groupValues[2].trim()
+            // Chỉ coi là lệnh bật/tắt nguồn Tivi nếu phần sau khớp ĐÚNG tên Phòng/Tivi (không phải "mở VTV1" hay "mở YouTube")
+            val foldedCand = DuyAiBrainEngine.foldVietnamese(roomCandidate).replace(Regex("""^(?:tivi|tv)\s+"""), "").trim()
+            val exactRoom = BluetoothRemoteEngine.findTvRoomBySpokenName(context, roomCandidate)?.takeIf { r ->
+                val fr = DuyAiBrainEngine.foldVietnamese(r.tvName).replace(Regex("""^(?:tivi|tv)\s+"""), "").trim()
+                foldedCand == fr || foldedCand in setOf("sharp", "aquos", "shield", "shield tv", "1", "2", "3", "4", "so 1", "so 2", "so 3", "so 4")
+            }
+            if (exactRoom != null) {
+                val normalizedCmd = if (verbFold == "tat") "$wakeName ơi tắt tivi" else "$wakeName ơi bật tivi"
+                return Triple(normalizedCmd, exactRoom.tvIp, exactRoom.tvName)
+            }
+        }
+
+        // 3. Tiền tố "cho <Tên Phòng> mở..." (vd: "cho Phòng Ngủ mở phim chiếu rạp")
+        val prefixRx = Regex("""^(?:cho\s+)?([^,.!?]{2,28}?)\s+((?:mở|bật|tắt|chuyển|xem|chiếu|phát)\s+.+)$""", RegexOption.IGNORE_CASE)
+        prefixRx.find(noWake)?.let { pr ->
+            val room = BluetoothRemoteEngine.findTvRoomBySpokenName(context, pr.groupValues[1].trim())
+            if (room != null) {
+                return Triple("$wakeName ơi ${pr.groupValues[2].trim()}", room.tvIp, room.tvName)
+            }
+        }
+
+        return Triple(rawText, defaultIp, defaultName)
+    }
+
+    /**
+     * Trợ lý AI Ngữ cảnh nội bộ cho gợi ý thể loại/tâm trạng bằng giọng nói tự nhiên mà không cần API key
+     * (vd: "mở gì vui cho thiếu nhi", "mở phim hành động gay cấn", "mở phim tình cảm Hàn Quốc").
+     */
+    private suspend fun tryExecuteSemanticAiContentAdvisor(
+        context: Context,
+        strippedText: String,
+        targetIp: String,
+        targetName: String
+    ): CommandExecutionOutcome? {
+        val f = DuyAiBrainEngine.foldVietnamese(strippedText)
+        val kidHit = f.contains("thieu nhi") || f.contains("cho be") || f.contains("tre em")
+        if (kidHit && (f.contains("mo ") || f.contains("chieu ") || f.contains("co gi") || f.contains("xem"))) {
+            val (_, msg) = DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(
+                context, DuyBoxMovieCatalogEngine.MovieCategory.ANIME, explicitTargetIp = targetIp
+            )
+            return CommandExecutionOutcome(
+                uiBanner = msg,
+                spokenReply = "Dạ, em đã chọn Kho Hoạt Hình Thiếu Nhi và chiếu lên $targetName cho bé xem ạ."
+            )
+        }
+        val genreKeyword = when {
+            f.contains("phim hanh dong") -> "hành động"
+            f.contains("phim kinh di") || f.contains("phim ma") -> "kinh dị"
+            f.contains("phim tinh cam") || f.contains("phim ngon tinh") -> "tình cảm"
+            f.contains("phim han quoc") -> "Hàn Quốc"
+            f.contains("phim co trang") || f.contains("phim kiem hiep") -> "cổ trang"
+            f.contains("phim hai") -> "hài"
             else -> null
-        } ?: return Triple(rawText, defaultIp, defaultName)
-        val stripped = rawText.trim().removeRange(m.range).trim()
-        return Triple(stripped.ifBlank { rawText }, matchedRoom.tvIp, matchedRoom.tvName)
+        }
+        if (genreKeyword != null && (f.contains("mo ") || f.contains("chieu ") || f.contains("xem ") || f.contains("phat "))) {
+            val hits = DuyBoxMovieCatalogEngine.searchMovies(genreKeyword)
+            for (mv in hits.take(3)) {
+                val detail = DuyBoxMovieCatalogEngine.fetchMovieDetail(mv.slug, mv.source) ?: continue
+                val (srvName, ep) = detail.firstPlayableEpisode() ?: continue
+                val srvEps = detail.servers.firstOrNull { it.serverName == srvName }?.episodes.orEmpty()
+                if (detail.summary.isSeries || srvEps.size > 1) {
+                    DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(detail.summary.title, srvEps, 0, targetIp)
+                }
+                val (_, castMsg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                    context = context,
+                    mediaUrl = ep.m3u8Url,
+                    title = "🎬 ${detail.summary.title}",
+                    usePhoneProxy = true,
+                    isLiveStreamHint = false,
+                    explicitTargetIp = targetIp,
+                    explicitTargetName = targetName
+                )
+                return CommandExecutionOutcome(
+                    uiBanner = "🧠 AI chọn phim $genreKeyword: ${detail.summary.title} → $castMsg",
+                    spokenReply = "Dạ, AI đã chọn bộ phim $genreKeyword ${detail.summary.title} và phát ngay lên $targetName cho anh ạ."
+                )
+            }
+        }
+        return null
     }
 
     /**
@@ -755,8 +892,60 @@ object VoiceAntiNoiseBridge {
         requireWakeWord: Boolean = false
     ): CommandExecutionOutcome {
         val wakeName = DuyAiBrainEngine.getWakeName(context)
+        if (requireWakeWord && !DuyAiBrainEngine.isDirectTvVoiceIntent(rawText, wakeName)) {
+            val checkStripped = DuyAiBrainEngine.stripWakeWord(rawText, wakeName).trim()
+            if (checkStripped == rawText.trim()) {
+                return CommandExecutionOutcome(
+                    uiBanner = "🟢 Đang tự nghe \"$wakeName ơi\" (vừa nghe nền: \"$rawText\")",
+                    spokenReply = ""
+                )
+            }
+        }
+
+        // 0. Kiểm tra câu lệnh Đặt Tên / Lưu Tên Tivi bằng giọng nói ("Lâm ơi đặt tên Tivi Sharp là Phòng Khách")
+        val rawNoWakeForRename = DuyAiBrainEngine.stripWakeWord(rawText, wakeName).trim()
+        parseVoiceRenameTvRoomSpec(rawNoWakeForRename)?.let { (oldToken, newAlias) ->
+            val foldedOld = DuyAiBrainEngine.foldVietnamese(oldToken)
+            val resolvedIp = when {
+                foldedOld in setOf("tivi nay", "tv nay", "man hinh nay", "tivi dang chon") ->
+                    WirelessTvCastEngine.getActiveTargetIp(context)
+                else -> BluetoothRemoteEngine.findTvRoomBySpokenName(context, oldToken)?.tvIp
+            }
+            if (!resolvedIp.isNullOrBlank() && resolvedIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                val savedAlias = BluetoothRemoteEngine.setCustomTvAlias(context, resolvedIp, newAlias)
+                if (DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(resolvedIp)) {
+                    DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                        context, silentIfBusy = true, explicitTargetIp = resolvedIp
+                    )
+                }
+                val reply = "Dạ, em đã lưu tên Tivi $resolvedIp thành $savedAlias rồi ạ! Từ giờ anh cứ gọi bật $savedAlias hoặc mở phim trên $savedAlias nhé."
+                return CommandExecutionOutcome(
+                    uiBanner = "🏷️ Đã lưu tên Tivi ($resolvedIp) ➔ \"$savedAlias\"!",
+                    spokenReply = reply
+                )
+            }
+        }
+
+        // 0.5. Câu lệnh KÉP Đa Phòng ("Lâm ơi mở VTV1 trên Phòng Khách và mở phim hành động trên Phòng Ngủ")
+        val multiRoomClauses = splitCompoundMultiRoomVoiceCommands(context, rawText)
+        if (multiRoomClauses.size >= 2) {
+            val outcomes: List<CommandExecutionOutcome> = coroutineScope {
+                multiRoomClauses.map { clause ->
+                    async {
+                        executeNaturalCommandDetailed(context, "$wakeName ơi $clause", requireWakeWord = false)
+                    }
+                }.awaitAll()
+            }
+            return CommandExecutionOutcome(
+                uiBanner = "⚡ Đa Tivi Song Song: " + outcomes.joinToString(" || ") { o -> o.uiBanner },
+                spokenReply = outcomes.mapNotNull { o -> o.spokenReply.takeIf { s -> s.isNotBlank() } }.joinToString(" ")
+            )
+        }
+
         val (effectiveRawText, targetIp, targetName) = resolveMultiRoomVoiceTarget(context, rawText)
-        if (requireWakeWord && !DuyAiBrainEngine.isDirectTvVoiceIntent(effectiveRawText, wakeName)) {
+        if (requireWakeWord && !DuyAiBrainEngine.isDirectTvVoiceIntent(effectiveRawText, wakeName) &&
+            DuyAiBrainEngine.stripWakeWord(rawText, wakeName).trim() == rawText.trim()
+        ) {
             return CommandExecutionOutcome(
                 uiBanner = "🟢 Đang tự nghe \"$wakeName ơi\" (vừa nghe nền: \"$rawText\")",
                 spokenReply = ""
@@ -810,7 +999,7 @@ object VoiceAntiNoiseBridge {
             )
             if (foldedNorm in setOf("ve trang chu", "trang chu", "mo trang chu", "vao trang chu", "ve man hinh chinh", "mo man hinh chinh")) {
                 mainHandler.post { onRequestSwitchTabIndex?.invoke(0) }
-                val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(context)
+                val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(context, explicitTargetIp = targetIp)
                 return CommandExecutionOutcome(
                     uiBanner = tvMsg.ifBlank { "🏠 Đã mở Trang chủ TV Box 16:9 trên $targetName!" },
                     spokenReply = "Dạ, em đã mở trang chủ trên màn hình $targetName cho anh ạ."
@@ -818,27 +1007,27 @@ object VoiceAntiNoiseBridge {
             }
             if (foldedNorm in setOf("mo danh sach kenh", "danh sach kenh", "vao truyen hinh", "mo truyen hinh", "xem danh sach kenh")) {
                 mainHandler.post { onRequestSwitchTabIndex?.invoke(1) }
-                val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToLiveTvAndProject(context)
+                val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToLiveTvAndProject(context, explicitTargetIp = targetIp)
                 return CommandExecutionOutcome(
                     uiBanner = tvMsg.ifBlank { "📡 Đã hiện Danh sách kênh 16:9 lên $targetName!" },
                     spokenReply = "Dạ, em đã hiện bảng kênh truyền hình lên màn hình $targetName cho anh ạ."
                 )
             }
             if (foldedNorm in setOf("tap tiep", "tap tiep theo", "tap sau", "chuyen tap tiep", "qua tap tiep") &&
-                DuyBoxSmartFeaturesEngine.getActiveSeriesQueue() != null
+                DuyBoxSmartFeaturesEngine.getActiveSeriesQueue(targetIp) != null
             ) {
-                val (ok, msg) = DuyBoxSmartFeaturesEngine.stepSeriesEpisode(context, delta = +1)
-                val q = DuyBoxSmartFeaturesEngine.getActiveSeriesQueue()
+                val (ok, msg) = DuyBoxSmartFeaturesEngine.stepSeriesEpisode(context, delta = +1, explicitTargetIp = targetIp)
+                val q = DuyBoxSmartFeaturesEngine.getActiveSeriesQueue(targetIp)
                 val epName = q?.episodes?.getOrNull(q.currentIndex)?.name ?: "tập tiếp theo"
                 val spoken = if (ok) "Dạ, em chuyển sang $epName của phim ${q?.movieTitle.orEmpty()} trên $targetName ạ."
                 else "Dạ, anh đang xem tập cuối cùng của bộ phim rồi ạ."
                 return CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
             }
             if (foldedNorm in setOf("tap truoc", "lui tap", "quay lai tap truoc") &&
-                DuyBoxSmartFeaturesEngine.getActiveSeriesQueue() != null
+                DuyBoxSmartFeaturesEngine.getActiveSeriesQueue(targetIp) != null
             ) {
-                val (ok, msg) = DuyBoxSmartFeaturesEngine.stepSeriesEpisode(context, delta = -1)
-                val q = DuyBoxSmartFeaturesEngine.getActiveSeriesQueue()
+                val (ok, msg) = DuyBoxSmartFeaturesEngine.stepSeriesEpisode(context, delta = -1, explicitTargetIp = targetIp)
+                val q = DuyBoxSmartFeaturesEngine.getActiveSeriesQueue(targetIp)
                 val epName = q?.episodes?.getOrNull(q.currentIndex)?.name ?: "tập trước"
                 val spoken = if (ok) "Dạ, em quay lại $epName trên $targetName cho anh ạ."
                 else "Dạ, anh đang ở tập đầu tiên của bộ phim rồi ạ."
@@ -851,7 +1040,8 @@ object VoiceAntiNoiseBridge {
                     val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(
                         context = context,
                         category = DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW,
-                        searchQuery = q
+                        searchQuery = q,
+                        explicitTargetIp = targetIp
                     )
                     return CommandExecutionOutcome(
                         uiBanner = tvMsg,
@@ -861,12 +1051,13 @@ object VoiceAntiNoiseBridge {
             }
             DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand(strippedForSmart)?.let { cat ->
                 mainHandler.post { onRequestOpenMovieCategory?.invoke(cat) }
-                val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(context, cat)
+                val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(context, cat, explicitTargetIp = targetIp)
                 return CommandExecutionOutcome(
                     uiBanner = tvMsg.ifBlank { "🎬 Đã mở Kho Phim: ${cat.label} lên màn hình $targetName!" },
                     spokenReply = "Dạ, em đã mở ${VoiceAntiNoiseBridge.sanitizeTextForTts(cat.label)} lên màn hình $targetName cho anh ạ."
                 )
             }
+            tryExecuteSemanticAiContentAdvisor(context, strippedForSmart, targetIp, targetName)?.let { return it }
             val foldedSmart = DuyAiBrainEngine.foldVietnamese(strippedForSmart)
             if (foldedSmart.contains("nghe rieng") || foldedSmart.contains("tai nghe dem") || foldedSmart.contains("che do nghe dem")) {
                 return if (foldedSmart.startsWith("tat ") || foldedSmart.contains("tat nghe")) {
@@ -896,7 +1087,9 @@ object VoiceAntiNoiseBridge {
                 return CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
             }
             if (DuyBoxSmartFeaturesEngine.parseVoiceSeekSpec(strippedForSmart) != null) {
-                val (ok, msg) = WirelessTvCastEngine.sendCommandToActiveTv(context, strippedForSmart)
+                val (ok, msg) = WirelessTvCastEngine.sendCommandToActiveTv(
+                    context, strippedForSmart, explicitTargetIp = targetIp, explicitTargetName = targetName
+                )
                 val spoken = if (ok) "Dạ, em đã tua theo yêu cầu của anh trên $targetName ạ."
                 else "Dạ, nội dung đang phát hiện không hỗ trợ tua ạ."
                 return CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
@@ -990,7 +1183,9 @@ object VoiceAntiNoiseBridge {
                     context = context,
                     mediaUrl = res.url,
                     title = res.label,
-                    usePhoneProxy = false
+                    usePhoneProxy = false,
+                    explicitTargetIp = targetIp,
+                    explicitTargetName = targetName
                 )
                 CommandExecutionOutcome(
                     uiBanner = "📺 ${res.label} → $msg",
@@ -1009,10 +1204,16 @@ object VoiceAntiNoiseBridge {
                 spokenReply = res.reply
             )
             is DuyAiBrainEngine.AiDispatchResult.TvPower -> {
-                val msg = CecAndTvControlBridge.powerTv(context, res.turnOn)
+                val msg = CecAndTvControlBridge.powerTv(
+                    context = context,
+                    turnOn = res.turnOn,
+                    explicitTargetIp = targetIp,
+                    explicitTargetName = targetName
+                )
                 CommandExecutionOutcome(
                     uiBanner = msg,
-                    spokenReply = if (res.turnOn) "Dạ, em đang bật $targetName ạ." else "Dạ, em đã tắt $targetName ạ."
+                    spokenReply = if (res.turnOn) "Dạ, em đang bật $targetName và truyền Hệ điều hành TV Box lên màn hình ạ."
+                    else "Dạ, em đã tắt $targetName ạ."
                 )
             }
             is DuyAiBrainEngine.AiDispatchResult.DisconnectOrExit -> {
@@ -1049,7 +1250,9 @@ object VoiceAntiNoiseBridge {
                 if (targetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
                     WirelessTvCastEngine.sendCommandToActiveTv(
                         context,
-                        if (res.delta > 0) "tăng âm lượng" else "giảm âm lượng"
+                        if (res.delta > 0) "tăng âm lượng" else "giảm âm lượng",
+                        explicitTargetIp = targetIp,
+                        explicitTargetName = targetName
                     )
                 }
                 val reply = if (res.delta > 0) "Dạ, đã tăng âm lượng $targetName ạ." else "Dạ, đã giảm âm lượng $targetName ạ."
@@ -1077,7 +1280,11 @@ object VoiceAntiNoiseBridge {
                         context = context,
                         mediaUrl = best.streamUrl,
                         title = "⚽ ${best.homeTeam} vs ${best.awayTeam}",
-                        usePhoneProxy = true
+                        referer = "https://khoga1.live/",
+                        usePhoneProxy = true,
+                        isLiveStreamHint = true,
+                        explicitTargetIp = targetIp,
+                        explicitTargetName = targetName
                     )
                     val blv = best.commentator.takeIf { it.isNotBlank() }?.let { " bình luận viên $it" }.orEmpty()
                     val spoken = "Dạ, đang chiếu trận ${best.homeTeam} gặp ${best.awayTeam}$blv lên $targetName cho anh ạ."
@@ -1289,20 +1496,25 @@ object VoiceAntiNoiseBridge {
     }
 
     /**
-     * Đánh thức nhẹ màn hình điện thoại trong 10 giây khi máy đang tắt màn hình (`!isInteractive`) mà Anh Duy gọi đúng tên "Lâm ơi",
-     * sau 10 giây tự tắt lại màn hình để KHÔNG sáng 24/24!
+     * Khi máy đang tắt màn hình hoặc ở chế độ Headless 0-nit mà Anh Duy gọi "Lâm ơi" / bấm Mic trên Remote:
+     * CHỈ giữ thức CPU + Wi-Fi (`PARTIAL_WAKE_LOCK`) trong 12 giây để xử lý siêu tốc, TUYỆT ĐỐI KHÔNG BẬT SÁNG MÀN HÌNH ĐIỆN THOẠI!
      */
-    @Suppress("DEPRECATION")
     fun wakePhoneScreenBrieflyOnVoiceWake(context: Context) {
         try {
             val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return
-            if (pm.isInteractive) return
             val wl = pm.newWakeLock(
-                android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                "DuyBox:WakeWordScreenPulse"
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "DuyBox:HeadlessVoiceCpuPulse"
             ).apply { setReferenceCounted(false) }
-            wl.acquire(10_000L)
+            wl.acquire(12_000L)
         } catch (_: Exception) {}
+    }
+
+    fun triggerRemoteVoiceButton(context: Context) {
+        val appCtx = context.applicationContext
+        wakePhoneScreenBrieflyOnVoiceWake(appCtx)
+        setStandby24x7Armed(appCtx, true)
+        syncGlobalContinuousVoiceLoop(appCtx)
     }
 
     internal fun shouldKeepGlobalVoiceLoopRunning(

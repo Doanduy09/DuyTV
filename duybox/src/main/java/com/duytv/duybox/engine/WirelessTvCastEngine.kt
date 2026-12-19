@@ -65,7 +65,7 @@ object WirelessTvCastEngine {
     private val cachedProfilesByIp = ConcurrentHashMap<String, WirelessTvDevice>()
     private val lastBg8888ProbeMsByIp = ConcurrentHashMap<String, Long>()
     private val bg8888ProbeInFlight = ConcurrentHashMap<String, AtomicBoolean>()
-    @Volatile private var lastChannelStepMs: Long = 0L
+    private val lastChannelStepByIp = ConcurrentHashMap<String, Long>()
     @Volatile private var lastKnownZeroAppPaused: Boolean = false
 
     /**
@@ -192,6 +192,8 @@ object WirelessTvCastEngine {
         val cleanRaw = rawName.trim()
         if (cleanIp == LOCAL_HOST_IP) return "Máy này"
         if (isAudioOnlyCastDevice(cleanRaw)) return cleanRaw
+        val customAlias = BluetoothRemoteEngine.getCustomTvAlias(cleanIp)
+        if (customAlias.isNotBlank()) return customAlias
         if (cleanRaw.contains("AQUOS", ignoreCase = true) || cleanRaw.contains("SHARP", ignoreCase = true)) {
             return "Tivi SHARP"
         }
@@ -1760,15 +1762,17 @@ object WirelessTvCastEngine {
         tvName: String,
         delta: Int
     ): Pair<Boolean, String> {
+        val cleanIp = ip.trim()
         val now = System.currentTimeMillis()
-        if (now - lastChannelStepMs < 350L) {
+        val prevMs = lastChannelStepByIp[cleanIp] ?: 0L
+        if (now - prevMs < 350L) {
             return true to "⏳ Đang chuyển kênh trên $tvName..."
         }
-        lastChannelStepMs = now
+        lastChannelStepByIp[cleanIp] = now
         val catalog = YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
         if (catalog.isEmpty()) return false to "⚠️ Danh sách kênh đang trống"
-        val curTitle = DuyBoxSmartFeaturesEngine.getCurrentChannelTitle(context, ip)
-            .ifBlank { ZeroAppTvCasterEngine.currentZeroAppState().title }
+        val curTitle = DuyBoxSmartFeaturesEngine.getCurrentChannelTitle(context, cleanIp)
+            .ifBlank { ZeroAppTvCasterEngine.currentZeroAppStateForTv(cleanIp).title }
         val foldedCur = DuyAiBrainEngine.foldVietnamese(curTitle)
         val curIdx = if (foldedCur.isEmpty()) -1 else {
             catalog.indexOfFirst { ch ->

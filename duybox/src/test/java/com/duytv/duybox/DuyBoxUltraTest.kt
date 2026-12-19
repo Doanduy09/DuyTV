@@ -1507,5 +1507,19 @@ class DuyBoxUltraTest {
         com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback("Tân Liêu Trai", epsShield, 0, "192.168.1.218")
         com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia("192.168.1.169")
         assertEquals("Tân Liêu Trai", com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.getActiveSeriesQueue("192.168.1.218")?.movieTitle)
+
+        // 17. v5.4.0: Đặt tên Tivi bằng Giọng nói ("đặt tên Tivi Sharp là Phòng Khách") & Tách câu kép Đa Phòng an toàn (không cắt tên phim có chữ "và")
+        val rename1 = VoiceAntiNoiseBridge.parseVoiceRenameTvRoomSpec("đặt tên Tivi Sharp là Phòng Khách cho anh")
+        assertNotNull(rename1)
+        assertEquals("Tivi Sharp", rename1!!.first)
+        assertEquals("Phòng Khách", rename1.second)
+
+        val rename2 = VoiceAntiNoiseBridge.parseVoiceRenameTvRoomSpec("đổi tên Shield thành Phòng Ngủ nhé")
+        assertNotNull(rename2)
+        assertEquals("Shield", rename2!!.first)
+        assertEquals("Phòng Ngủ", rename2.second)
+
+        // Không nuốt nhầm lệnh "đổi tên em thành Minh" của trợ lý AI
+        assertNull(VoiceAntiNoiseBridge.parseVoiceRenameTvRoomSpec("đổi tên em thành Minh"))
     }
 }

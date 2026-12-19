@@ -49,6 +49,7 @@ object BluetoothRemoteEngine {
         data class QuickJumpTab(val tabIndex: Int) : RemoteKeyIntent()
         data object OpenTimers : RemoteKeyIntent()
         data object OpenDefaultYouTube : RemoteKeyIntent()
+        data class TvPowerAction(val forceTurnOn: Boolean? = null) : RemoteKeyIntent()
     }
 
     data class TvCursorState(
@@ -66,6 +67,10 @@ object BluetoothRemoteEngine {
     private const val PREFS_MATRIX = "duybox_bt_remote_matrix_prefs"
     private const val KEY_LOCKED_ROOMS_JSON = "locked_tv_rooms_json"
     private const val KEY_REMOTE_BINDINGS_JSON = "remote_bindings_json"
+    private const val KEY_CUSTOM_TV_ALIASES_JSON = "custom_tv_aliases_json"
+
+    private val customAliasesByIp = ConcurrentHashMap<String, String>()
+    private val lastConfirmedAwakeMsByIp = ConcurrentHashMap<String, Long>()
 
     /**
      * Phiên Tivi Độc Lập Trong Ma Trận Đa Phòng (1 Điện Thoại TV Box -> 2, 3, 4 Tivi Chạy Song Song Độc Lập!):
@@ -104,6 +109,13 @@ object BluetoothRemoteEngine {
     private fun loadMatrixFromPrefs(appCtx: Context) {
         try {
             val prefs = appCtx.getSharedPreferences(PREFS_MATRIX, Context.MODE_PRIVATE)
+            val aliasJson = JSONObject(prefs.getString(KEY_CUSTOM_TV_ALIASES_JSON, "{}").orEmpty())
+            val aliasKeys = aliasJson.keys()
+            while (aliasKeys.hasNext()) {
+                val k = aliasKeys.next().trim()
+                val v = aliasJson.optString(k, "").trim()
+                if (k.isNotEmpty() && v.isNotEmpty()) customAliasesByIp[k] = v
+            }
             val arr = JSONArray(prefs.getString(KEY_LOCKED_ROOMS_JSON, "[]").orEmpty())
             val rooms = mutableListOf<LockedTvRoom>()
             for (i in 0 until arr.length()) {
@@ -144,11 +156,163 @@ object BluetoothRemoteEngine {
                         .put("descriptors", JSONArray(r.lockedRemoteDescriptors.toList()))
                 )
             }
+            val aliasObj = JSONObject()
+            for ((k, v) in customAliasesByIp) {
+                if (k.isNotBlank() && v.isNotBlank()) aliasObj.put(k, v)
+            }
             appCtx.getSharedPreferences(PREFS_MATRIX, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LOCKED_ROOMS_JSON, arr.toString())
+                .putString(KEY_CUSTOM_TV_ALIASES_JSON, aliasObj.toString())
                 .apply()
         } catch (_: Exception) {}
+    }
+
+    fun getCustomTvAlias(tvIp: String): String =
+        customAliasesByIp[tvIp.trim()].orEmpty()
+
+    fun setCustomTvAlias(context: Context, tvIp: String, aliasRaw: String): String {
+        val cleanIp = tvIp.trim()
+        val cleanAlias = aliasRaw.trim().replace(Regex("""\s+"""), " ")
+        if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return ""
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        if (cleanAlias.isEmpty()) {
+            customAliasesByIp.remove(cleanIp)
+        } else {
+            customAliasesByIp[cleanIp] = cleanAlias
+        }
+        val cur = _lockedRoomsFlow.value.toMutableList()
+        val idx = cur.indexOfFirst { it.tvIp == cleanIp }
+        val resolvedName = cleanAlias.ifBlank { WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp) }
+        if (idx >= 0) {
+            cur[idx] = cur[idx].copy(tvName = resolvedName)
+        } else if (cur.size < 8 && WirelessTvCastEngine.isValidIpv4OrLocal(cleanIp)) {
+            cur.add(LockedTvRoom(tvIp = cleanIp, tvName = resolvedName))
+        }
+        _lockedRoomsFlow.value = cur
+        saveMatrixToPrefs(appCtx)
+        return resolvedName
+    }
+
+    fun bindRemoteDescriptorDirect(
+        context: Context,
+        targetTvIp: String,
+        targetTvName: String,
+        remoteName: String,
+        descriptor: String,
+        vpKey: String = ""
+    ): String {
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        val cleanIp = targetTvIp.trim()
+        val effectiveName = getCustomTvAlias(cleanIp).ifBlank { targetTvName.ifBlank { WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp) } }
+        val effectiveVp = vpKey.ifBlank { buildVendorProductKey(0, 0, remoteName) }
+        _lockedRoomsFlow.value = bindDescriptorSetToTvPure(
+            existingRooms = _lockedRoomsFlow.value,
+            targetTvIp = cleanIp,
+            targetTvName = effectiveName,
+            remoteName = remoteName.trim().ifBlank { "Remote BT" },
+            descriptorsToBind = setOf(descriptor.trim()),
+            vpKey = effectiveVp
+        )
+        perTvCursorMap.putIfAbsent(cleanIp, TvCursorState(cursorVisible = true))
+        saveMatrixToPrefs(appCtx)
+        return "🔒 Đã khóa \"${remoteName.trim()}\" ➔ $effectiveName ($cleanIp)"
+    }
+
+    fun findTvRoomBySpokenName(context: Context, rawToken: String): LockedTvRoom? {
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        val folded = DuyAiBrainEngine.foldVietnamese(rawToken.trim())
+            .replace(Regex("""^(?:tivi|tv|may|man\s+hinh|box)\s+"""), "")
+            .trim()
+        if (folded.isEmpty()) return null
+        val rooms = _lockedRoomsFlow.value
+
+        // 1. Ưu tiên khớp chính xác hoặc chứa tên Tivi người dùng đã đặt (Phòng Khách, Phòng Ngủ, Phòng Ăn, Phòng Làm Việc...)
+        for ((ip, alias) in customAliasesByIp) {
+            val fa = DuyAiBrainEngine.foldVietnamese(alias)
+                .replace(Regex("""^(?:tivi|tv)\s+"""), "")
+                .trim()
+            if (fa.isNotEmpty() && (folded == fa || folded.contains(fa) || fa.contains(folded))) {
+                return rooms.firstOrNull { it.tvIp == ip } ?: LockedTvRoom(ip, alias)
+            }
+        }
+        for (r in rooms) {
+            val fn = DuyAiBrainEngine.foldVietnamese(r.tvName)
+                .replace(Regex("""^(?:tivi|tv)\s+"""), "")
+                .trim()
+            if (fn.isNotEmpty() && (folded == fn || folded.contains(fn))) return r
+        }
+
+        // 2. Khớp tên phần cứng & số thứ tự Tivi 1..6
+        return when {
+            folded.contains("sharp") || folded.contains("aquos") ->
+                rooms.firstOrNull { it.tvIp == "192.168.1.169" }
+                    ?: LockedTvRoom("192.168.1.169", getCustomTvAlias("192.168.1.169").ifBlank { "Tivi SHARP" })
+            folded.contains("shield") ->
+                rooms.firstOrNull { it.tvIp == "192.168.1.218" }
+                    ?: LockedTvRoom("192.168.1.218", getCustomTvAlias("192.168.1.218").ifBlank { "SHIELD TV" })
+            Regex("""^(?:so\s*)?([1-6])$""").find(folded) != null -> {
+                val n = Regex("""([1-6])""").find(folded)!!.groupValues[1].toInt()
+                rooms.getOrNull(n - 1)
+            }
+            Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""").matches(folded) ->
+                rooms.firstOrNull { it.tvIp == folded }
+                    ?: LockedTvRoom(folded, getCustomTvAlias(folded).ifBlank { "Tivi ($folded)" })
+            else -> null
+        }
+    }
+
+    fun noteTvConfirmedAwake(tvIp: String) {
+        if (tvIp.isNotBlank()) lastConfirmedAwakeMsByIp[tvIp.trim()] = System.currentTimeMillis()
+    }
+
+    suspend fun ensureTargetTvAwakeOnRemotePress(
+        context: Context,
+        targetTvIp: String,
+        targetTvName: String,
+        isExplicitWakeKey: Boolean = false
+    ): Boolean {
+        val cleanIp = targetTvIp.trim()
+        if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return false
+        val now = System.currentTimeMillis()
+        val lastAwake = lastConfirmedAwakeMsByIp[cleanIp] ?: 0L
+        if (!isExplicitWakeKey && now - lastAwake < 45_000L) return false
+
+        val status = kotlinx.coroutines.withTimeoutOrNull(1400L) {
+            GoogleCastV2Client.queryLiveStatusViaCastV2(cleanIp)
+        }
+        lastConfirmedAwakeMsByIp[cleanIp] = now
+        val needsWake = isExplicitWakeKey || (status != null && status.isStandBy)
+        if (needsWake) {
+            CecAndTvControlBridge.powerTv(
+                context = context.applicationContext,
+                turnOn = true,
+                explicitTargetIp = cleanIp,
+                explicitTargetName = targetTvName
+            )
+            return true
+        }
+        return false
+    }
+
+    fun tryAutoEnableAccessibilityKeyFilter(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        val svcComponent = "${appCtx.packageName}/com.duytv.duybox.DuyBoxBtRemoteAccessibilityService"
+        return try {
+            val cr = appCtx.contentResolver
+            val cur = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+            if (!cur.contains(svcComponent)) {
+                val updated = if (cur.isBlank()) svcComponent else "$cur:$svcComponent"
+                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
+            }
+            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun lockOrAddTvRoom(context: Context, tvIp: String, tvName: String) {
@@ -613,6 +777,14 @@ object BluetoothRemoteEngine {
 
         // 4. Các phím chức năng chuyên dụng của Remote TV / SHIELD / SHARP
         when (code) {
+            KeyEvent.KEYCODE_WAKEUP ->
+                return RemoteKeyIntent.TvPowerAction(forceTurnOn = true)
+            KeyEvent.KEYCODE_SLEEP ->
+                return RemoteKeyIntent.TvPowerAction(forceTurnOn = false)
+            KeyEvent.KEYCODE_TV_POWER, KeyEvent.KEYCODE_AVR_POWER, KeyEvent.KEYCODE_STB_POWER ->
+                return RemoteKeyIntent.TvPowerAction(forceTurnOn = null)
+            KeyEvent.KEYCODE_HOME ->
+                return RemoteKeyIntent.QuickJumpTab(0)
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B ->
                 return RemoteKeyIntent.Back
             KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_BOOKMARK ->

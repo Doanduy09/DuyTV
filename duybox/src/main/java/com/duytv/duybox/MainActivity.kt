@@ -139,6 +139,7 @@ class MainActivity : ComponentActivity() {
         ZeroAppTvCasterEngine.ensureServerRunning(this)
         BluetoothRemoteEngine.ensureInputMonitor(this)
         BluetoothRemoteEngine.ensureMatrixLoaded(this)
+        BluetoothRemoteEngine.tryAutoEnableAccessibilityKeyFilter(this)
         VoiceAntiNoiseBridge.warmUpTts(this)
         if (VoiceAntiNoiseBridge.isContinuousWifiVoiceEnabled(this)) {
             // Bật app lên là tự kích hoạt chạy cùng app & trực 24/24 chờ gọi "Lâm ơi" kể cả khi tắt màn hình!
@@ -259,18 +260,34 @@ class MainActivity : ComponentActivity() {
             interceptVolumeKeys = interceptVol
         )
         if (translated != null) {
-            if (resolvedTvIp != primaryIp && resolvedTvIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            val routeDirectlyToTvOs = resolvedTvIp != WirelessTvCastEngine.LOCAL_HOST_IP && (
+                resolvedTvIp != primaryIp ||
+                    DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value ||
+                    DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(resolvedTvIp)
+                )
+            if (routeDirectlyToTvOs) {
                 val roomName = BluetoothRemoteEngine.lockedRoomsFlow.value
                     .firstOrNull { it.tvIp == resolvedTvIp }?.tvName
                     ?: WirelessTvCastEngine.friendlyTvName(resolvedTvIp, resolvedTvIp)
+                val isWakeKey = translated is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction ||
+                    event.keyCode == KeyEvent.KEYCODE_HOME ||
+                    event.keyCode == KeyEvent.KEYCODE_WAKEUP
                 activityBgScope.launch {
+                    if (translated !is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction) {
+                        BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
+                            context = applicationContext,
+                            targetTvIp = resolvedTvIp,
+                            targetTvName = roomName,
+                            isExplicitWakeKey = isWakeKey
+                        )
+                    }
                     val msg = DuyBoxTvPresentationEngine.handleSecondaryRoomRemoteIntent(
                         context = applicationContext,
                         roomTvIp = resolvedTvIp,
                         roomTvName = roomName,
                         intent = translated
                     )
-                    if (msg.isNotBlank()) {
+                    if (msg.isNotBlank() && !DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value) {
                         withContext(Dispatchers.Main) { remoteMatrixToastBanner.value = msg }
                     }
                 }
@@ -818,6 +835,26 @@ internal fun DuyBoxUltraHome(
             )
             tick++
             delay(5000L)
+        }
+    }
+
+    // Tự động tắt hẳn màn hình điện thoại (0.000-nit AMOLED Pitch-Black) sau 20s không chạm khi đã kết nối Tivi:
+    // Lúc này chỉ điều khiển qua Remote Bluetooth hoặc Giọng nói "Lâm ơi" mà màn hình điện thoại vẫn tắt đen 100%!
+    LaunchedEffect(isActivityResumed, isOledBlackout, isExternalTvWindow, activeTargetIp, lockedTvRooms.size, isSearchingText) {
+        if (!isActivityResumed || isOledBlackout || isExternalTvWindow || isSearchingText) return@LaunchedEffect
+        val hasConnectedWifiTv = activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP || lockedTvRooms.isNotEmpty()
+        if (!hasConnectedWifiTv) return@LaunchedEffect
+        while (true) {
+            delay(2000L)
+            if (!DuyBoxTvPresentationEngine.isAutoPhoneScreenOffEnabled(context)) continue
+            val delayMs = DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context) * 1000L
+            val idleMs = System.currentTimeMillis() - lastUserTouchMs
+            if (idleMs >= delayMs && !isSearchingText && !isManualVoiceActive) {
+                (context as? ComponentActivity)?.let { act ->
+                    DuyBoxTvPresentationEngine.setOledBlackoutRemoteMode(act, true)
+                }
+                break
+            }
         }
     }
 
@@ -1650,12 +1687,6 @@ internal fun DuyBoxUltraHome(
                 currentTabMovies, installedApps, uiFormTier, screenCfg.screenWidthDp
             ) {
                 registerRemoteIntentHandler { intent ->
-                    val act = context as? ComponentActivity
-                    if (isOledBlackout && intent is BluetoothRemoteEngine.RemoteKeyIntent.Back && act != null) {
-                        DuyBoxTvPresentationEngine.setOledBlackoutRemoteMode(act, false)
-                        statusBanner = "☀️ Đã bật sáng lại màn hình điện thoại"
-                        return@registerRemoteIntentHandler
-                    }
                     when (intent) {
                         is BluetoothRemoteEngine.RemoteKeyIntent.VoiceTrigger -> startVoiceCommand()
                         is BluetoothRemoteEngine.RemoteKeyIntent.ToggleTvProjectionMenu -> {
@@ -1692,6 +1723,13 @@ internal fun DuyBoxUltraHome(
                         }
                         is BluetoothRemoteEngine.RemoteKeyIntent.OpenTimers -> { showTimerPanel = true }
                         is BluetoothRemoteEngine.RemoteKeyIntent.OpenDefaultYouTube -> openRealYouTubeNow()
+                        is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction -> {
+                            val on = intent.forceTurnOn ?: nextPowerToggleOn
+                            scope.launch {
+                                statusBanner = CecAndTvControlBridge.powerTv(context, on)
+                                nextPowerToggleOn = !on
+                            }
+                        }
                         is BluetoothRemoteEngine.RemoteKeyIntent.Back -> {
                             when {
                                 DuyBoxTvPresentationEngine.closeEmbeddedPresentationPlayer() -> {
@@ -2485,7 +2523,7 @@ internal fun DuyBoxUltraHome(
                         indication = null
                     ) {
                         val now = System.currentTimeMillis()
-                        if (now - lastOledWakeTapMs <= 450L) {
+                        if (now - lastOledWakeTapMs <= 650L) {
                             lastOledWakeTapMs = 0L
                             showOledSingleTapHint = false
                             lastUserTouchMs = now
@@ -4570,7 +4608,12 @@ private fun DuyBoxSettingsOverlay(
                 SmallBtn("🧠 Ghi Nhớ DuyAI") { onOpenAiMemory() }
             }
 
+            var autoPhoneOffWifi by remember { mutableStateOf(DuyBoxTvPresentationEngine.isAutoPhoneScreenOffEnabled(context)) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                SmallBtn(if (autoPhoneOffWifi) "🌙 Tự tắt màn ĐT sau 20s khi nối TV: BẬT" else "⚪ Tự tắt màn ĐT khi nối TV: TẮT") {
+                    autoPhoneOffWifi = !autoPhoneOffWifi
+                    DuyBoxTvPresentationEngine.setAutoPhoneScreenOffEnabled(context, autoPhoneOffWifi)
+                }
                 SmallBtn(if (autoOledOnHdmi) "🌑 Cắm HDMI tự tắt đen OLED: BẬT" else "⚪ Cắm HDMI tắt OLED: TẮT") {
                     autoOledOnHdmi = !autoOledOnHdmi
                     DuyBoxHardwareCore.setAutoOledOnHdmiEnabled(context, autoOledOnHdmi)
