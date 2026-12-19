@@ -1721,8 +1721,8 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(22.dp))
-                                            .background(Color(0x99121722))
-                                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp))
+                                            .background(Color(0x2B0F172A))
+                                            .border(1.dp, Color(0x42FFFFFF), RoundedCornerShape(22.dp))
                                             .padding(horizontal = 16.dp, vertical = 14.dp)
                                     ) {
                                         LazyRow(
@@ -2093,8 +2093,8 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(22.dp))
-                                                .background(Color(0x99121722))
-                                                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp))
+                                                .background(Color(0x2B0F172A))
+                                                .border(1.dp, Color(0x42FFFFFF), RoundedCornerShape(22.dp))
                                                 .padding(horizontal = 16.dp, vertical = 14.dp)
                                         ) {
                                             LazyRow(

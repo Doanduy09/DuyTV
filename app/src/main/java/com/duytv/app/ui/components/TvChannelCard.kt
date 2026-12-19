@@ -71,27 +71,14 @@ fun TvChannelCard(
         programInfo?.progressFraction(epgMinuteBucket * 60_000L) ?: 0f
     }
 
-    // Contrast-Smart Satin-Pearl Plate (chuẩn Editorial TV Launcher):
-    // Các logo chính chủ nhiều màu (VTV1..VTV9, HTV, THVL, ANTV, QPVN...) nổi bật rực rỡ trên nền Ngọc Trai Mờ Satin-Pearl;
-    // riêng các logo chữ trắng thuần (SCTV*) hoặc thẻ chữ fallback tự động giữ nền Kính Đen Sapphire để tương phản 100%!
-    val isWhiteGlyphLogo = remember(channel.name, effectiveLogo) {
-        channel.name.startsWith("SCTV", ignoreCase = true) ||
-            effectiveLogo?.contains("/sctv", ignoreCase = true) == true
-    }
-    val useSatinPearlPlate = !effectiveLogo.isNullOrBlank() && !logoFailed && !isWhiteGlyphLogo
-
+    // Translucent Crystal Liquid-Glass Tile (~24%–28% alpha + luminous crystal rim + compact smoked caption strip >= 6.5:1 contrast):
+    // Toàn bộ logo VTV/HTV/THVL/ANTV/QPVN/SCTV nổi trong suốt trên ảnh nền bốn mùa mà không còn tấm nền trắng đục che cảnh!
     val bgBrush = when {
-        useSatinPearlPlate && isHighlighted -> Brush.verticalGradient(
-            colors = listOf(Color(0xFFFFFFFF), Color(0xFFECF1F7))
-        )
-        useSatinPearlPlate -> Brush.verticalGradient(
-            colors = listOf(Color(0xFFF4F7FB), Color(0xFFE3E9F2))
-        )
         isHighlighted -> Brush.verticalGradient(
-            colors = listOf(Color(0xFF283754), Color(0xFF162033))
+            colors = listOf(Color(0x5C1E3A5F), Color(0x6811223B))
         )
         else -> Brush.verticalGradient(
-            colors = listOf(Color(0xFF161D2C), Color(0xFF0E131F))
+            colors = listOf(Color(0x3D141E33), Color(0x4F0B1220))
         )
     }
 
@@ -108,12 +95,8 @@ fun TvChannelCard(
             .clip(RoundedCornerShape(18.dp))
             .background(brush = bgBrush)
             .border(
-                width = if (isHighlighted) 2.8.dp else 1.dp,
-                color = when {
-                    isHighlighted -> Color(0xFF38BDF8)
-                    useSatinPearlPlate -> Color(0xAAFFFFFF)
-                    else -> Color(0x2EFFFFFF)
-                },
+                width = if (isHighlighted) 2.8.dp else 1.1.dp,
+                color = if (isHighlighted) Color(0xFF38BDF8) else Color(0x59FFFFFF),
                 shape = RoundedCornerShape(18.dp)
             )
             .combinedClickable(
@@ -122,14 +105,14 @@ fun TvChannelCard(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
 
             // Channel Logo centered large & crisp like TV Dock (giới hạn decode 240x160 giữ kênh Alpha PNG)
             if (!effectiveLogo.isNullOrBlank() && !logoFailed) {
@@ -157,25 +140,25 @@ fun TvChannelCard(
                     },
                     onError = { logoFailed = true },
                     modifier = Modifier
-                        .height(54.dp)
+                        .height(52.dp)
                         .fillMaxWidth(0.88f),
                     contentScale = ContentScale.Fit
                 )
             } else {
                 val upper = callSign.uppercase()
                 val (badgeColors, borderColor) = when {
-                    upper.startsWith("VTV1") -> listOf(Color(0xFFB91C1C), Color(0xFF7F1D1D)) to Color(0xFFFCA5A5)
-                    upper.startsWith("VTV") -> listOf(Color(0xFF1D4ED8), Color(0xFF1E3A8A)) to Color(0xFF93C5FD)
-                    upper.startsWith("THVL") -> listOf(Color(0xFF0369A1), Color(0xFF0C4A6E)) to Color(0xFFFDE047)
-                    upper.startsWith("HTV") -> listOf(Color(0xFF0F766E), Color(0xFF134E4A)) to Color(0xFF5EEAD4)
-                    upper.contains("ANTV") -> listOf(Color(0xFF991B1B), Color(0xFF450A0A)) to Color(0xFFF87171)
-                    upper.contains("QPVN") -> listOf(Color(0xFF166534), Color(0xFF052E16)) to Color(0xFF86EFAC)
-                    upper.contains("HÀ NỘI") || upper.contains("HANOI") -> listOf(Color(0xFFC2410C), Color(0xFF7C2D12)) to Color(0xFFFDBA74)
-                    else -> listOf(Color(0xFF232B3E), Color(0xFF1A202E)) to Color(0x44FFFFFF)
+                    upper.startsWith("VTV1") -> listOf(Color(0x6BB91C1C), Color(0x7A7F1D1D)) to Color(0xFFFCA5A5)
+                    upper.startsWith("VTV") -> listOf(Color(0x6B1D4ED8), Color(0x7A1E3A8A)) to Color(0xFF93C5FD)
+                    upper.startsWith("THVL") -> listOf(Color(0x6B0369A1), Color(0x7A0C4A6E)) to Color(0xFFFDE047)
+                    upper.startsWith("HTV") -> listOf(Color(0x6B0F766E), Color(0x7A134E4A)) to Color(0xFF5EEAD4)
+                    upper.contains("ANTV") -> listOf(Color(0x6B991B1B), Color(0x7A450A0A)) to Color(0xFFF87171)
+                    upper.contains("QPVN") -> listOf(Color(0x6B166534), Color(0x7A052E16)) to Color(0xFF86EFAC)
+                    upper.contains("HÀ NỘI") || upper.contains("HANOI") -> listOf(Color(0x6BC2410C), Color(0x7A7C2D12)) to Color(0xFFFDBA74)
+                    else -> listOf(Color(0x66232B3E), Color(0x751A202E)) to Color(0x55FFFFFF)
                 }
                 Box(
                     modifier = Modifier
-                        .height(50.dp)
+                        .height(48.dp)
                         .fillMaxWidth(0.9f)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Brush.horizontalGradient(colors = badgeColors))
@@ -193,21 +176,16 @@ fun TvChannelCard(
                 }
             }
 
-            // Channel Name, Live Dot & Current EPG Program
-            val titleTextColor = if (useSatinPearlPlate) Color(0xFF0F172A) else Color.White
-            val subTextColor = when {
-                useSatinPearlPlate && isHighlighted -> Color(0xFF0369A1)
-                useSatinPearlPlate -> Color(0xFF475569)
-                isHighlighted -> Color(0xFF00E676)
-                else -> Color(0xFF9E9E9E)
-            }
-            val liveBadgeColor = when {
-                useSatinPearlPlate && isHighlighted -> Color(0xFF059669)
-                useSatinPearlPlate -> Color(0xFFDC2626)
-                isHighlighted -> Color(0xFF00E676)
-                else -> Color(0xFFFF5252)
-            }
-            Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact smoked-glass caption capsule (>= 6.5:1 WCAG contrast on bright seasonal snow/sky)
+            val subTextColor = if (isHighlighted) Color(0xFF6EE7B7) else Color(0xFFCBD5E1)
+            val liveBadgeColor = if (isHighlighted) Color(0xFF00E676) else Color(0xFFFF5252)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xAD0B111E))
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -215,7 +193,7 @@ fun TvChannelCard(
                 ) {
                     Text(
                         text = channel.name,
-                        color = titleTextColor,
+                        color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -247,7 +225,7 @@ fun TvChannelCard(
                             .fillMaxWidth()
                             .height(2.5.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (useSatinPearlPlate) Color(0x220F172A) else Color(0x33FFFFFF))
+                            .background(Color(0x33FFFFFF))
                     ) {
                         Box(
                             modifier = Modifier

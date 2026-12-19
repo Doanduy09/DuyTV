@@ -52,15 +52,15 @@ fun FootballMatchCard(
 
     val borderColor = when {
         isHighlighted -> AccentRed
-        state.status == MatchStatus.LIVE -> Color(0xFFFF1744)
-        state.status == MatchStatus.UPCOMING -> Color(0xFFFFB300)
-        else -> Color(0x22FFFFFF)
+        state.status == MatchStatus.LIVE -> Color(0xCCFF1744)
+        state.status == MatchStatus.UPCOMING -> Color(0xCCFFB300)
+        else -> Color(0x48FFFFFF)
     }
 
     val cardBg = when (state.status) {
-        MatchStatus.FINISHED -> Color(0x33121722)
-        MatchStatus.LIVE -> Color(0xEE1E1528)
-        else -> CardBg
+        MatchStatus.FINISHED -> Color(0x2E121722)
+        MatchStatus.LIVE -> Color(0x52261220)
+        else -> Color(0x48131B2E)
     }
 
     val context = LocalContext.current

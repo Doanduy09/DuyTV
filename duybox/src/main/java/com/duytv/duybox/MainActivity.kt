@@ -3668,8 +3668,11 @@ private fun AppDockTile(
             .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(16.dp))
             .scale(if (foc) 1.08f else 1f)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (foc) Color(0xFF1E3A5F) else Color(0xFF151E30))
-            .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x3364748B), RoundedCornerShape(16.dp))
+            .background(
+                if (foc) Brush.verticalGradient(listOf(Color(0x5E1E3A5F), Color(0x6B12243E)))
+                else Brush.verticalGradient(listOf(Color(0x3D162238), Color(0x4D0D1526)))
+            )
+            .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x52FFFFFF), RoundedCornerShape(16.dp))
             .clickable(interactionSource = inter, indication = null, onClick = onClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3916,14 +3919,11 @@ private fun ChannelPosterTile(
         }
     }
     val logoBmp = logoPair.first
-    val isWhiteGlyphLogo = logoPair.second
     val logoImg = remember(logoBmp) { logoBmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
-    val useSatinPearl = logoImg != null && !isWhiteGlyphLogo
     val bgBrush = when {
-        useSatinPearl && highlighted -> Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFECF2F9)))
-        useSatinPearl -> Brush.verticalGradient(listOf(Color(0xFFF4F7FB), Color(0xFFE3E9F2)))
-        logoImg != null -> Brush.verticalGradient(listOf(Color(0xFF1A253B), Color(0xFF0E1526)))
-        else -> Brush.linearGradient(listOf(card.gradientStart, card.gradientEnd))
+        highlighted -> Brush.verticalGradient(listOf(Color(0x5E1E3A5F), Color(0x6B12243E)))
+        logoImg != null -> Brush.verticalGradient(listOf(Color(0x3D141E33), Color(0x4D0B1220)))
+        else -> Brush.linearGradient(listOf(card.gradientStart.copy(alpha = 0.36f), card.gradientEnd.copy(alpha = 0.44f)))
     }
 
     Column(
@@ -3935,11 +3935,11 @@ private fun ChannelPosterTile(
             .background(bgBrush)
             .border(
                 width = if (highlighted) 2.5.dp else 1.dp,
-                color = if (highlighted) Color(0xFF38BDF8) else if (useSatinPearl) Color(0xBBFFFFFF) else Color(0x33FFFFFF),
+                color = if (highlighted) Color(0xFF38BDF8) else Color(0x55FFFFFF),
                 shape = RoundedCornerShape(16.dp)
             )
             .clickable(interactionSource = inter, indication = null, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         if (logoImg != null) {
@@ -3962,14 +3962,18 @@ private fun ChannelPosterTile(
             Text(card.badge, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color(0xAD0D1424))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 card.title,
-                color = if (useSatinPearl) Color(0xFF0F172A) else Color.White,
-                fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 13.5.sp else 12.5.sp,
+                color = Color.White,
+                fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 13.sp else 12.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3977,7 +3981,7 @@ private fun ChannelPosterTile(
             )
             Text(
                 "●",
-                color = if (highlighted) Color(0xFF10B981) else Color(0xFFDC2626),
+                color = if (highlighted) Color(0xFF10B981) else Color(0xFFEF4444),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Black
             )
