@@ -596,6 +596,34 @@ object ZeroAppTvCasterEngine {
         }
     }
 
+    /**
+     * Tự phục hồi trên các máy Android đã root (như Z Flip3 chạy script lab/Magisk): nếu interface `lo` bị gắn nhầm
+     * một dải `/8..30` trùng với lớp mạng Wi-Fi thật (vd: `192.168.1.1/24 dev lo` làm bảng định tuyến `local` nuốt sạch gói tin tới Tivi `.218` / `.169`),
+     * hệ thống tự gỡ prefix `/24` thừa trên `lo` để khôi phục 100% đường truyền LAN ra `wlan0`.
+     */
+    fun healCollidingLoopbackSubnetIfNeeded(context: Context) {
+        try {
+            val wlanIp = getLocalPhoneIpv4(context) ?: return
+            val parts = wlanIp.split(".")
+            if (parts.size != 4) return
+            val prefix24 = "${parts[0]}.${parts[1]}.${parts[2]}."
+            val loIf = java.net.NetworkInterface.getByName("lo") ?: return
+            for (ia in loIf.interfaceAddresses) {
+                val addr = ia.address as? Inet4Address ?: continue
+                val host = addr.hostAddress ?: continue
+                val maskLen = ia.networkPrefixLength.toInt()
+                if (!host.startsWith("127.") && host.startsWith(prefix24) && maskLen in 8..31) {
+                    val safeCidr = "$host/$maskLen"
+                    if (Regex("""^\d{1,3}(?:\.\d{1,3}){3}/\d{1,2}$""").matches(safeCidr)) {
+                        val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "ip addr del $safeCidr dev lo"))
+                        p.waitFor()
+                        Log.i(TAG, "Self-healed colliding loopback subnet on lo: $safeCidr (wlan0=$wlanIp)")
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
     fun registerLocalMediaUri(
         context: Context,
         uri: Uri,
@@ -858,6 +886,7 @@ object ZeroAppTvCasterEngine {
         if (serverJob?.isActive == true) return
         val appCtx = context.applicationContext
         serverJob = scope.launch {
+            healCollidingLoopbackSubnetIfNeeded(appCtx)
             while (isActive) {
                 try {
                     val ss = ServerSocket().apply {
