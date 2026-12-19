@@ -457,6 +457,7 @@ internal fun DuyBoxUltraHome(
     val voiceOverlayState by VoiceAntiNoiseBridge.liveOverlayState.collectAsState()
     val globalVoiceBanner by VoiceAntiNoiseBridge.globalVoiceStatusFlow.collectAsState()
     val globalVoiceExecutedTick by VoiceAntiNoiseBridge.globalVoiceExecutedTick.collectAsState()
+    val targetChangedTick by WirelessTvCastEngine.targetChangedTickFlow.collectAsState()
     val geminiSuggestions by PhoneGeminiBridgeEngine.pendingGeminiSuggestions.collectAsState()
     val wakeProgressBanner by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.wakeProgressFlow.collectAsState()
     val sleepRemainingSec by com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.sleepRemainingSecFlow.collectAsState()
@@ -493,9 +494,12 @@ internal fun DuyBoxUltraHome(
             statusBanner = globalVoiceBanner
         }
     }
-    LaunchedEffect(globalVoiceExecutedTick) {
-        if (globalVoiceExecutedTick > 0L) {
+    LaunchedEffect(globalVoiceExecutedTick, targetChangedTick) {
+        if (globalVoiceExecutedTick > 0L || targetChangedTick > 0L) {
             wakeName = DuyAiBrainEngine.getWakeName(context)
+            activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
+            activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
+            sessionLocked = WirelessTvCastEngine.isSessionLocked()
         }
     }
     // Khi đang ở màn đen thuần OLED 0.0W hoặc có Remote BT đa phòng đang khóa: giữ Window tỉnh (0.000 nit đen tuyệt đối) để cả 4 Remote BT nhận 100% phím D-Pad/0-9!

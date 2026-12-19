@@ -6,7 +6,9 @@ import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import androidx.compose.foundation.border
@@ -16,9 +18,15 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -239,7 +247,8 @@ object BluetoothRemoteEngine {
             val fa = DuyAiBrainEngine.foldVietnamese(alias)
                 .replace(Regex("""^(?:tivi|tv)\s+"""), "")
                 .trim()
-            if (fa.isNotEmpty() && (folded == fa || folded.contains(fa) || fa.contains(folded))) {
+            val faWords = fa.split(" ").filter { it.isNotEmpty() }
+            if (fa.isNotEmpty() && (folded == fa || folded.contains(fa) || (folded.length >= 3 && folded != "phong" && folded in faWords))) {
                 return rooms.firstOrNull { it.tvIp == ip } ?: LockedTvRoom(ip, alias)
             }
         }
@@ -302,21 +311,318 @@ object BluetoothRemoteEngine {
         return false
     }
 
+    private val hidWatcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var rootedHidWatcherJob: Job? = null
+    @Volatile private var rootedHidProcess: Process? = null
+
+    internal data class ExternalHidNode(
+        val eventPath: String,
+        val name: String,
+        val vendorId: Int,
+        val productId: Int,
+        val uniq: String
+    )
+
+    private val INTERNAL_BOARD_INPUT_NOISE = listOf(
+        "gpio-keys", "gpio_keys", "qpnp_pon", "pmic", "headset", "jack", "sec_touch",
+        "fts_ts", "synaptics", "goodix", "nvtc", "hall", "grip", "fingerprint",
+        "uinput-fpc", "s2mpb", "max77", "spmi", "vibrator", "haptics"
+    )
+
+    private val EXTERNAL_REMOTE_KEYWORDS = listOf(
+        "remote", "ble", "bluetooth", "shield", "aquos", "sharp", "tv",
+        "air mouse", "g10", "g20", "hid", "gamepad", "controller", "duybox"
+    )
+
+    internal fun parseProcBusInputExternalRemotes(procDevicesText: String): Map<String, ExternalHidNode> {
+        if (procDevicesText.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, ExternalHidNode>()
+        val blocks = procDevicesText.split(Regex("""\r?\n\r?\n+"""))
+        for (block in blocks) {
+            if (block.isBlank()) continue
+            var busHex = ""
+            var vendor = 0
+            var product = 0
+            var name = ""
+            var uniq = ""
+            val eventNodes = mutableListOf<String>()
+            for (rawLine in block.lineSequence()) {
+                val line = rawLine.trim()
+                when {
+                    line.startsWith("I:") -> {
+                        Regex("""Bus=([0-9a-fA-F]+)""").find(line)?.groupValues?.getOrNull(1)?.let { busHex = it.lowercase(Locale.ROOT) }
+                        Regex("""Vendor=([0-9a-fA-F]+)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull(16)?.let { vendor = it }
+                        Regex("""Product=([0-9a-fA-F]+)""").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull(16)?.let { product = it }
+                    }
+                    line.startsWith("N:") -> {
+                        name = line.substringAfter("Name=", "").trim().trim('"')
+                    }
+                    line.startsWith("U:") -> {
+                        uniq = line.substringAfter("Uniq=", "").trim().trim('"')
+                    }
+                    line.startsWith("H:") -> {
+                        val handlers = line.substringAfter("Handlers=", "")
+                        Regex("""\bevent\d+\b""").findAll(handlers).forEach { m ->
+                            eventNodes.add("/dev/input/${m.value}")
+                        }
+                    }
+                }
+            }
+            if (eventNodes.isEmpty() || name.isBlank()) continue
+            val nameLower = name.lowercase(Locale.ROOT)
+            if (INTERNAL_BOARD_INPUT_NOISE.any { nameLower.contains(it) }) continue
+            val isBtOrUsbBus = busHex == "0005" || busHex == "0003"
+            val hasRemoteName = EXTERNAL_REMOTE_KEYWORDS.any { nameLower.contains(it) }
+            if (isBtOrUsbBus || hasRemoteName) {
+                for (ep in eventNodes) {
+                    out[ep] = ExternalHidNode(
+                        eventPath = ep,
+                        name = name,
+                        vendorId = vendor,
+                        productId = product,
+                        uniq = uniq
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun mapLinuxEvKeyNameToAndroidKeyCode(linuxKeyName: String): Int = when (linuxKeyName.trim().uppercase(Locale.ROOT)) {
+        "KEY_POWER", "KEY_POWER2" -> KeyEvent.KEYCODE_TV_POWER
+        "KEY_WAKEUP" -> KeyEvent.KEYCODE_WAKEUP
+        "KEY_SLEEP", "KEY_SUSPEND" -> KeyEvent.KEYCODE_SLEEP
+        "KEY_UP" -> KeyEvent.KEYCODE_DPAD_UP
+        "KEY_DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+        "KEY_LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+        "KEY_RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+        "KEY_ENTER", "KEY_KPENTER", "KEY_OK", "BTN_SELECT", "BTN_SOUTH", "BTN_A" -> KeyEvent.KEYCODE_DPAD_CENTER
+        "KEY_BACK", "KEY_ESC", "BTN_EAST", "BTN_B" -> KeyEvent.KEYCODE_BACK
+        "KEY_HOMEPAGE", "KEY_HOME" -> KeyEvent.KEYCODE_HOME
+        "KEY_MENU", "KEY_PROPS", "KEY_PROGRAM", "KEY_PVR" -> KeyEvent.KEYCODE_MENU
+        "KEY_VOLUMEUP" -> KeyEvent.KEYCODE_VOLUME_UP
+        "KEY_VOLUMEDOWN" -> KeyEvent.KEYCODE_VOLUME_DOWN
+        "KEY_MUTE" -> KeyEvent.KEYCODE_VOLUME_MUTE
+        "KEY_CHANNELUP", "KEY_PAGEUP", "KEY_NEXTSONG" -> KeyEvent.KEYCODE_CHANNEL_UP
+        "KEY_CHANNELDOWN", "KEY_PAGEDOWN", "KEY_PREVIOUSSONG" -> KeyEvent.KEYCODE_CHANNEL_DOWN
+        "KEY_PLAYPAUSE" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        "KEY_PLAY" -> KeyEvent.KEYCODE_MEDIA_PLAY
+        "KEY_PAUSE" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+        "KEY_STOP", "KEY_STOPCD" -> KeyEvent.KEYCODE_MEDIA_STOP
+        "KEY_SEARCH", "KEY_VOICECOMMAND", "KEY_ASSISTANT" -> KeyEvent.KEYCODE_VOICE_ASSIST
+        "KEY_RED", "KEY_F1" -> KeyEvent.KEYCODE_PROG_RED
+        "KEY_GREEN", "KEY_F2" -> KeyEvent.KEYCODE_PROG_GREEN
+        "KEY_YELLOW", "KEY_F3" -> KeyEvent.KEYCODE_PROG_YELLOW
+        "KEY_BLUE", "KEY_F4" -> KeyEvent.KEYCODE_PROG_BLUE
+        "KEY_0", "KEY_KP0" -> KeyEvent.KEYCODE_0
+        "KEY_1", "KEY_KP1" -> KeyEvent.KEYCODE_1
+        "KEY_2", "KEY_KP2" -> KeyEvent.KEYCODE_2
+        "KEY_3", "KEY_KP3" -> KeyEvent.KEYCODE_3
+        "KEY_4", "KEY_KP4" -> KeyEvent.KEYCODE_4
+        "KEY_5", "KEY_KP5" -> KeyEvent.KEYCODE_5
+        "KEY_6", "KEY_KP6" -> KeyEvent.KEYCODE_6
+        "KEY_7", "KEY_KP7" -> KeyEvent.KEYCODE_7
+        "KEY_8", "KEY_KP8" -> KeyEvent.KEYCODE_8
+        "KEY_9", "KEY_KP9" -> KeyEvent.KEYCODE_9
+        else -> KeyEvent.KEYCODE_UNKNOWN
+    }
+
+    suspend fun dispatchScreenOffExternalKey(
+        context: Context,
+        keyCode: Int,
+        descriptor: String,
+        vpKey: String,
+        remoteName: String = "Bluetooth HID Remote"
+    ): String {
+        val appCtx = context.applicationContext
+        ensureMatrixLoaded(appCtx)
+        val cleanDesc = descriptor.trim()
+        val effectiveVp = vpKey.trim().ifBlank { buildVendorProductKey(0, 0, remoteName) }
+
+        val pending = _pendingLearnFlow.value
+        if (pending != null && System.currentTimeMillis() <= pending.expiresAtMs && cleanDesc.isNotEmpty()) {
+            _lockedRoomsFlow.value = bindDescriptorSetToTvPure(
+                existingRooms = _lockedRoomsFlow.value,
+                targetTvIp = pending.tvIp,
+                targetTvName = pending.tvName,
+                remoteName = remoteName,
+                descriptorsToBind = setOf(cleanDesc),
+                vpKey = effectiveVp
+            )
+            _pendingLearnFlow.value = null
+            saveMatrixToPrefs(appCtx)
+            return "🔒 Đã khóa cứng \"$remoteName\" ➔ ${pending.tvName} (${pending.tvIp})!"
+        }
+
+        val primaryIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val resolvedTvIp = resolveLockedTvIpPure(
+            rooms = _lockedRoomsFlow.value,
+            descriptor = cleanDesc,
+            vpKey = effectiveVp,
+            fallbackPrimaryTvIp = primaryIp
+        )
+        if (resolvedTvIp.isBlank() || resolvedTvIp == WirelessTvCastEngine.LOCAL_HOST_IP) return ""
+
+        val translated = if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            RemoteKeyIntent.ConfirmShort
+        } else {
+            val interceptVol = !VoiceAntiNoiseBridge.isTtsCurrentlyActive()
+            translateKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode), interceptVolumeKeys = interceptVol)
+        } ?: return ""
+
+        if (translated is RemoteKeyIntent.MediaCommand && translated.command.isBlank()) return ""
+
+        val roomName = _lockedRoomsFlow.value.firstOrNull { it.tvIp == resolvedTvIp }?.tvName
+            ?: WirelessTvCastEngine.friendlyTvName(resolvedTvIp, resolvedTvIp)
+        VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(appCtx)
+        if (translated !is RemoteKeyIntent.TvPowerAction) {
+            ensureTargetTvAwakeOnRemotePress(
+                context = appCtx,
+                targetTvIp = resolvedTvIp,
+                targetTvName = roomName,
+                isExplicitWakeKey = (keyCode == KeyEvent.KEYCODE_HOME)
+            )
+        }
+        Log.i("BtRemoteScreenOff", "Screen-off BT key=$keyCode remote='$remoteName' desc='$cleanDesc' -> $roomName ($resolvedTvIp) intent=$translated")
+        return DuyBoxTvPresentationEngine.handleSecondaryRoomRemoteIntent(
+            context = appCtx,
+            roomTvIp = resolvedTvIp,
+            roomTvName = roomName,
+            intent = translated
+        )
+    }
+
+    private fun resolveDescriptorForHidNode(node: ExternalHidNode): Pair<String, String> {
+        val vpKey = buildVendorProductKey(node.vendorId, node.productId, node.name)
+        runCatching {
+            for (id in InputDevice.getDeviceIds()) {
+                val dev = InputDevice.getDevice(id) ?: continue
+                if (dev.name?.trim().equals(node.name, ignoreCase = true)) {
+                    val d = dev.descriptor?.trim().orEmpty()
+                    if (d.isNotEmpty()) return d to buildVendorProductKey(dev.vendorId, dev.productId, dev.name.orEmpty())
+                }
+            }
+        }
+        val fallbackDesc = node.uniq.ifBlank { "hid:${node.name.lowercase(Locale.ROOT)}" }
+        return fallbackDesc to vpKey
+    }
+
+    private fun readProcBusInputDevicesRootOrDirect(): String {
+        runCatching {
+            val f = java.io.File("/proc/bus/input/devices")
+            if (f.canRead()) {
+                val t = f.readText()
+                if (t.isNotBlank()) return t
+            }
+        }
+        return runCatching {
+            val p = Runtime.getRuntime().exec(arrayOf("su", "-c", "cat /proc/bus/input/devices"))
+            val txt = p.inputStream.bufferedReader().use { it.readText() }
+            p.waitFor()
+            txt
+        }.getOrDefault("")
+    }
+
+    /**
+     * Trực gác HID cấp nhân Linux (`/dev/input/event*` qua `su -c getevent -ql`) cho điện thoại TV Box đã root:
+     * Khắc phục giới hạn AOSP `PhoneWindowManager` nuốt phím D-Pad & `KEY_POWER` của Remote Bluetooth khi màn hình
+     * vật lý của điện thoại TẮT ĐEN HOÀN TOÀN (`Display Power: state=OFF`).
+     * Chỉ xử lý khi `!powerManager.isInteractive` để 0% trùng lặp với `MainActivity` / `AccessibilityService` lúc màn hình sáng!
+     */
+    fun syncRootedScreenOffHidWatcher(context: Context) {
+        if (rootedHidWatcherJob?.isActive == true) return
+        val appCtx = context.applicationContext
+        rootedHidWatcherJob = hidWatcherScope.launch {
+            var knownNodes = parseProcBusInputExternalRemotes(readProcBusInputDevicesRootOrDirect())
+            var lastNodeRefreshMs = System.currentTimeMillis()
+            val getEventLineRx = Regex("""^(/dev/input/event\d+):\s+EV_KEY\s+([A-Z0-9_]+)\s+DOWN$""")
+            val proc = try {
+                Runtime.getRuntime().exec(arrayOf("su", "-c", "getevent -ql"))
+            } catch (_: Exception) {
+                return@launch
+            }
+            rootedHidProcess = proc
+            try {
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    for (raw in lines) {
+                        if (!isActive) break
+                        if (pm?.isInteractive != false) continue
+                        val m = getEventLineRx.find(raw.trim()) ?: continue
+                        val devPath = m.groupValues[1]
+                        val linuxKey = m.groupValues[2]
+                        var node = knownNodes[devPath]
+                        val now = System.currentTimeMillis()
+                        if (node == null && now - lastNodeRefreshMs >= 1500L) {
+                            lastNodeRefreshMs = now
+                            knownNodes = parseProcBusInputExternalRemotes(readProcBusInputDevicesRootOrDirect())
+                            node = knownNodes[devPath]
+                        }
+                        if (node == null) continue
+                        val androidKey = mapLinuxEvKeyNameToAndroidKeyCode(linuxKey)
+                        if (androidKey == KeyEvent.KEYCODE_UNKNOWN) continue
+                        val (desc, vpKey) = resolveDescriptorForHidNode(node)
+                        hidWatcherScope.launch {
+                            dispatchScreenOffExternalKey(
+                                context = appCtx,
+                                keyCode = androidKey,
+                                descriptor = desc,
+                                vpKey = vpKey,
+                                remoteName = node.name
+                            )
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { proc.destroy() }
+                if (rootedHidProcess === proc) rootedHidProcess = null
+            }
+        }
+    }
+
+    fun stopRootedScreenOffHidWatcher() {
+        rootedHidWatcherJob?.cancel()
+        rootedHidWatcherJob = null
+        runCatching { rootedHidProcess?.destroy() }
+        rootedHidProcess = null
+    }
+
     fun tryAutoEnableAccessibilityKeyFilter(context: Context): Boolean {
         val appCtx = context.applicationContext
         val svcComponent = "${appCtx.packageName}/com.duytv.duybox.DuyBoxBtRemoteAccessibilityService"
-        return try {
-            val cr = appCtx.contentResolver
+        val cr = appCtx.contentResolver
+        val alreadyEnabled = runCatching {
+            Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty().contains(svcComponent)
+        }.getOrDefault(false)
+        if (alreadyEnabled) return true
+        val directOk = try {
             val cur = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
-            if (!cur.contains(svcComponent)) {
-                val updated = if (cur.isBlank()) svcComponent else "$cur:$svcComponent"
-                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
-            }
+            val updated = if (cur.isBlank() || cur == "null") svcComponent else "$cur:$svcComponent"
+            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
             Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
             true
         } catch (_: Exception) {
             false
         }
+        if (directOk) return true
+        // Fallback tự kích hoạt qua root (`su -c`) trên máy TV Box đã root (vd: Samsung Z Flip3 Magisk)
+        hidWatcherScope.launch {
+            runCatching {
+                val cur = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                    ?.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+                if (!cur.contains(svcComponent)) {
+                    val updated = if (cur.isEmpty()) svcComponent else "$cur:$svcComponent"
+                    Runtime.getRuntime().exec(
+                        arrayOf(
+                            "su", "-c",
+                            "settings put secure enabled_accessibility_services '$updated'; settings put secure accessibility_enabled 1"
+                        )
+                    ).waitFor()
+                }
+            }
+        }
+        return false
     }
 
     fun lockOrAddTvRoom(context: Context, tvIp: String, tvName: String) {
@@ -583,7 +889,7 @@ object BluetoothRemoteEngine {
         val nameLower = dev.name?.lowercase(Locale.ROOT).orEmpty()
         // Loại trừ các cảm biến/nút nguồn nội bộ của bo mạch điện thoại
         val internalNoise = listOf(
-            "gpio-keys", "qpnp_pon", "pmic", "headset", "jack", "sec_touchscreen",
+            "gpio-keys", "gpio_keys", "qpnp_pon", "pmic", "headset", "jack", "sec_touch",
             "fts_ts", "synaptics", "goodix", "NVTCapacitive", "hall", "grip", "fingerprint", "uinput-fpc"
         )
         if (internalNoise.any { nameLower.contains(it.lowercase(Locale.ROOT)) }) return false
@@ -785,6 +1091,10 @@ object BluetoothRemoteEngine {
                 return RemoteKeyIntent.TvPowerAction(forceTurnOn = true)
             KeyEvent.KEYCODE_SLEEP ->
                 return RemoteKeyIntent.TvPowerAction(forceTurnOn = false)
+            KeyEvent.KEYCODE_POWER ->
+                if (event.device == null || isExternalRemoteOrController(event.device)) {
+                    return RemoteKeyIntent.TvPowerAction(forceTurnOn = null)
+                }
             KeyEvent.KEYCODE_TV_POWER, KeyEvent.KEYCODE_AVR_POWER, KeyEvent.KEYCODE_STB_POWER ->
                 return RemoteKeyIntent.TvPowerAction(forceTurnOn = null)
             KeyEvent.KEYCODE_HOME ->

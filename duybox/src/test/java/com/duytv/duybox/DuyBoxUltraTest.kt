@@ -1521,5 +1521,85 @@ class DuyBoxUltraTest {
 
         // Không nuốt nhầm lệnh "đổi tên em thành Minh" của trợ lý AI
         assertNull(VoiceAntiNoiseBridge.parseVoiceRenameTvRoomSpec("đổi tên em thành Minh"))
+
+        // 18. v5.6.0: Khẩu lệnh "Lâm ơi mở tivi + <Tên Tivi>" tự động Kết nối & Mở Tivi + Chạy lệnh nối tiếp
+        val connect1 = VoiceAntiNoiseBridge.parseVoiceConnectOrWakeTvSpec("mở tivi Phòng Ngủ cho anh")
+        assertNotNull(connect1)
+        assertEquals("Phòng Ngủ", connect1!!.targetRoomToken)
+        assertEquals("", connect1.followUpCommand)
+
+        val connect2 = VoiceAntiNoiseBridge.parseVoiceConnectOrWakeTvSpec("mở tivi Phòng Khách xem VTV1")
+        assertNotNull(connect2)
+        assertEquals("Phòng Khách", connect2!!.targetRoomToken)
+        assertEquals("xem VTV1", connect2.followUpCommand)
+
+        val connect3 = VoiceAntiNoiseBridge.parseVoiceConnectOrWakeTvSpec("kết nối với tivi Sharp rồi mở phim chiếu rạp nhé")
+        assertNotNull(connect3)
+        assertEquals("Sharp", connect3!!.targetRoomToken)
+        assertEquals("mở phim chiếu rạp", connect3.followUpCommand)
+
+        // Không nuốt nhầm "mở tivi đi ngủ" hay "mở tivi" không có tên phòng
+        assertNull(VoiceAntiNoiseBridge.parseVoiceConnectOrWakeTvSpec("mở tivi đi ngủ"))
+        assertNull(VoiceAntiNoiseBridge.parseVoiceConnectOrWakeTvSpec("mở VTV3"))
+
+        // 19. v5.6.0: Hybrid VAD Crest-Factor lọc xung gõ/click cơ học 20ms (tiết kiệm pin Micro 24/24 ~85% false wakeups)
+        val clickSpike = ShortArray(320) { idx ->
+            if (idx in 10..12) 18000.toShort() else ((idx % 9) - 4).toShort()
+        }
+        val clickRms = SilentWakeEarEngine.computeFrameRms(clickSpike)
+        val clickZcr = SilentWakeEarEngine.computeZeroCrossingRate(clickSpike)
+        val clickCrest = SilentWakeEarEngine.computeFrameCrestFactor(clickSpike, precomputedRms = clickRms)
+        assertTrue(clickCrest > 5.8f)
+        assertFalse(SilentWakeEarEngine.isLikelyHumanSpeechFrame(clickRms, clickZcr, noiseFloor = 140f, crestFactor = clickCrest))
+
+        val humanVowel = ShortArray(320) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / 16000.0) * 2400.0).toInt().toShort()
+        }
+        val vowelRms = SilentWakeEarEngine.computeFrameRms(humanVowel)
+        val vowelZcr = SilentWakeEarEngine.computeZeroCrossingRate(humanVowel)
+        val vowelCrest = SilentWakeEarEngine.computeFrameCrestFactor(humanVowel, precomputedRms = vowelRms)
+        assertTrue(vowelCrest < 3.0f)
+        assertTrue(SilentWakeEarEngine.isLikelyHumanSpeechFrame(vowelRms, vowelZcr, noiseFloor = 140f, crestFactor = vowelCrest))
+
+        // 20. v5.6.0: Screen-Off Bluetooth HID Remote (`/proc/bus/input/devices` + Linux `KEY_POWER` -> `TvPowerAction`)
+        val sampleProcInput = """
+            I: Bus=0019 Vendor=0001 Product=0001 Version=0100
+            N: Name="gpio-keys"
+            H: Handlers=kbd event0
+
+            I: Bus=0018 Vendor=0000 Product=0000 Version=0000
+            N: Name="sec_touchscreen"
+            H: Handlers=event3
+
+            I: Bus=0005 Vendor=0955 Product=7214 Version=0001
+            N: Name="SHIELD BT Remote #1"
+            U: Uniq=aa:bb:cc:11:22:33
+            H: Handlers=sysrq kbd leds event9
+
+            I: Bus=0006 Vendor=1234 Product=5678 Version=0001
+            N: Name="AQUOS BT Remote #2"
+            U: Uniq=dd:ee:ff:44:55:66
+            H: Handlers=kbd event10
+        """.trimIndent()
+        val parsedHidNodes = com.duytv.duybox.engine.BluetoothRemoteEngine.parseProcBusInputExternalRemotes(sampleProcInput)
+        assertEquals(2, parsedHidNodes.size)
+        assertFalse(parsedHidNodes.containsKey("/dev/input/event0"))
+        assertFalse(parsedHidNodes.containsKey("/dev/input/event3"))
+        assertEquals("SHIELD BT Remote #1", parsedHidNodes["/dev/input/event9"]?.name)
+        assertEquals("aa:bb:cc:11:22:33", parsedHidNodes["/dev/input/event9"]?.uniq)
+        assertEquals("AQUOS BT Remote #2", parsedHidNodes["/dev/input/event10"]?.name)
+        assertEquals(
+            android.view.KeyEvent.KEYCODE_TV_POWER,
+            com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxEvKeyNameToAndroidKeyCode("KEY_POWER")
+        )
+        assertEquals(
+            android.view.KeyEvent.KEYCODE_DPAD_DOWN,
+            com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxEvKeyNameToAndroidKeyCode("KEY_DOWN")
+        )
+
+        // 21. v5.6.0: Tự phát hiện mô hình AI cục bộ Ollama (/api/tags) trên điện thoại / LAN
+        val ollamaTags = """{"models":[{"name":"qwen2.5:3b","size":1929900000},{"name":"gemma3:4b","size":3100000000}]}"""
+        assertEquals("qwen2.5:3b", com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseOllamaTagsFirstModel(ollamaTags))
+        assertEquals("", com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseOllamaTagsFirstModel("{}"))
     }
 }

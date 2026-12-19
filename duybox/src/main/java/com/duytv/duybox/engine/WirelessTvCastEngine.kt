@@ -18,6 +18,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +61,8 @@ object WirelessTvCastEngine {
 
     // Khóa phiên kết nối trong suốt thời gian mở app: chọn 1 lần -> giữ kết nối xuyên suốt không hỏi lại!
     private val sessionLocked = AtomicBoolean(false)
+    private val _targetChangedTickFlow = MutableStateFlow(0L)
+    val targetChangedTickFlow: StateFlow<Long> = _targetChangedTickFlow.asStateFlow()
     private val reconnectMutex = Mutex()
     private val bgBeamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
@@ -338,6 +343,7 @@ object WirelessTvCastEngine {
                 }
             }
         }
+        _targetChangedTickFlow.value = System.currentTimeMillis()
         com.duytv.duybox.DuyBoxCastSessionService.syncWithActiveSession(context)
     }
 
@@ -368,10 +374,12 @@ object WirelessTvCastEngine {
 
     fun lockSession() {
         sessionLocked.set(true)
+        _targetChangedTickFlow.value = System.currentTimeMillis()
     }
 
     fun disconnectSession() {
         sessionLocked.set(false)
+        _targetChangedTickFlow.value = System.currentTimeMillis()
     }
 
     fun isWifiSessionActive(context: Context): Boolean =

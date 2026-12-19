@@ -1,5 +1,7 @@
 package com.duytv.duybox.engine
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -39,6 +41,8 @@ object PhoneGeminiBridgeEngine {
     private const val PREFS = "duybox_gemini_ai_prefs"
     private const val KEY_GEMINI_API_KEY = "gemini_direct_api_key"
     private const val KEY_LAN_AI_URL = "lan_ai_pool_url"
+    private const val KEY_LAN_AI_MODEL = "lan_ai_model_name"
+    private const val LOCAL_OLLAMA_CHAT_URL = "http://127.0.0.1:11434/v1/chat/completions"
     private const val MEMORY_TTL_MS = 180_000L
     private const val MAX_HISTORY_TURNS = 5
 
@@ -96,6 +100,15 @@ object PhoneGeminiBridgeEngine {
         .callTimeout(7500, TimeUnit.MILLISECONDS)
         .build()
 
+    private val fastLocalAiProbeClient = OkHttpClient.Builder()
+        .connectTimeout(420, TimeUnit.MILLISECONDS)
+        .readTimeout(750, TimeUnit.MILLISECONDS)
+        .callTimeout(1100, TimeUnit.MILLISECONDS)
+        .build()
+
+    @Volatile private var cachedLocalOllamaModel: String = ""
+    @Volatile private var cachedLocalOllamaCheckedMs: Long = 0L
+
     private val historyLock = Any()
     private val conversationHistory = ArrayDeque<Pair<String, String>>()
     @Volatile private var lastTurnMs: Long = 0L
@@ -119,16 +132,79 @@ object PhoneGeminiBridgeEngine {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_LAN_AI_URL, "").orEmpty().trim()
 
-    fun hasDirectOrLanBrainConfigured(context: Context): Boolean =
-        getGeminiApiKey(context).isNotEmpty() || getLanAiUrl(context).isNotEmpty()
+    fun getLanAiModel(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_LAN_AI_MODEL, "").orEmpty().trim()
 
-    fun saveAiBrainConfig(context: Context, lanUrlRaw: String, apiKeyRaw: String) {
+    fun hasDirectOrLanBrainConfigured(context: Context): Boolean =
+        getGeminiApiKey(context).isNotEmpty() || getLanAiUrl(context).isNotEmpty() || cachedLocalOllamaModel.isNotEmpty()
+
+    fun saveAiBrainConfig(context: Context, lanUrlRaw: String, apiKeyRaw: String, modelRaw: String = "") {
         val cleanLan = normalizeLanAiUrl(lanUrlRaw)
         val cleanKey = apiKeyRaw.trim()
+        val cleanModel = modelRaw.trim()
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_LAN_AI_URL, cleanLan)
             .putString(KEY_GEMINI_API_KEY, cleanKey)
+            .apply {
+                if (cleanModel.isNotEmpty()) putString(KEY_LAN_AI_MODEL, cleanModel)
+            }
             .apply()
+    }
+
+    /**
+     * Tự động phát hiện mô hình AI cục bộ cài thêm trên điện thoại (Termux Ollama / llama-server `127.0.0.1:11434`)
+     * hoặc trên máy tính/Router cùng mạng LAN (`:11434` / `:8100`).
+     */
+    internal fun parseOllamaTagsFirstModel(tagsJson: String): String {
+        if (tagsJson.isBlank()) return ""
+        return try {
+            val arr = JSONObject(tagsJson).optJSONArray("models") ?: return ""
+            for (i in 0 until arr.length()) {
+                val name = arr.optJSONObject(i)?.optString("name").orEmpty().trim()
+                if (name.isNotEmpty()) return name
+            }
+            ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun probeOllamaFirstModelAtBase(chatUrlOrBase: String): String {
+        val base = chatUrlOrBase.trim()
+            .substringBefore("/v1/chat/completions")
+            .substringBefore("/api/chat")
+            .trimEnd('/')
+        if (!base.startsWith("http://", true) && !base.startsWith("https://", true)) return ""
+        return try {
+            val req = Request.Builder().url("$base/api/tags").get().build()
+            fastLocalAiProbeClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) ""
+                else parseOllamaTagsFirstModel(res.body?.string().orEmpty())
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    suspend fun autoProbeAndConfigureLocalOrLanAi(context: Context): String = withContext(Dispatchers.IO) {
+        val localModel = probeOllamaFirstModelAtBase("http://127.0.0.1:11434")
+        if (localModel.isNotEmpty()) {
+            cachedLocalOllamaModel = localModel
+            cachedLocalOllamaCheckedMs = System.currentTimeMillis()
+            saveAiBrainConfig(context, LOCAL_OLLAMA_CHAT_URL, getGeminiApiKey(context), localModel)
+            return@withContext "⚡ Đã kết nối AI cục bộ ngay trên điện thoại (Ollama: $localModel @ 127.0.0.1:11434)!"
+        }
+        val configuredLan = getLanAiUrl(context)
+        if (configuredLan.isNotEmpty()) {
+            val lanModel = probeOllamaFirstModelAtBase(configuredLan)
+            if (lanModel.isNotEmpty()) {
+                saveAiBrainConfig(context, configuredLan, getGeminiApiKey(context), lanModel)
+                return@withContext "⚡ Đã kết nối AI nội bộ LAN ($lanModel @ $configuredLan)!"
+            }
+        }
+        val caps = detectInstalledPhoneAi(context)
+        "✨ Máy đã sẵn sàng ${caps.companionAiLabels.joinToString(", ").ifBlank { "DuyAI Ngữ Cảnh" }}! (Có thể cài thêm Termux Ollama 127.0.0.1:11434 hoặc nhập LAN AI URL)."
     }
 
     fun normalizeLanAiUrl(raw: String): String {
@@ -176,6 +252,8 @@ object PhoneGeminiBridgeEngine {
             if (hasPkg("ai.perplexity.app.android")) add("Perplexity")
             if (hasPkg("com.microsoft.copilot")) add("Copilot")
             if (hasPkg("com.samsung.android.bixby.agent")) add("Galaxy AI / Bixby")
+            if (hasPkg("com.termux")) add("Termux Local AI")
+            if (cachedLocalOllamaModel.isNotEmpty()) add("Ollama ($cachedLocalOllamaModel)")
         }
         return PhoneAiCapabilities(
             hasGeminiApp = hasGemini,
@@ -270,6 +348,12 @@ object PhoneGeminiBridgeEngine {
         val topMatches = liveSnap.liveMatches.take(3).joinToString(", ") { "${it.homeTeam} vs ${it.awayTeam}" }
         val prompt = buildContextualGeminiPrompt(cleanQ, targetTvName, nowPlayingTitle, topMatches)
         val pm = context.packageManager
+
+        // Sao chép dự phòng câu hỏi kèm ngữ cảnh vào Clipboard để dù phiên bản app Gemini đổi giao thức vẫn dán 1 chạm được ngay!
+        runCatching {
+            val cb = context.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cb?.setPrimaryClip(ClipData.newPlainText("DuyBox Gemini Prompt", prompt))
+        }
 
         // 1. Ưu tiên bảng nổi Gemini ProcessTextGatewayActivity (bắt buộc kèm EXTRA_PROCESS_TEXT_READONLY = true)
         try {
@@ -416,17 +500,26 @@ object PhoneGeminiBridgeEngine {
         conversationHistory.addLast(userText.trim() to assistantReply.trim())
     }
 
-    private fun buildBrainSystemPrompt(targetTvName: String, nowPlayingTitle: String, liveMatchesSummary: String): String {
+    private fun buildBrainSystemPrompt(
+        targetTvName: String,
+        nowPlayingTitle: String,
+        liveMatchesSummary: String,
+        knownTvRoomsSummary: String = ""
+    ): String {
         return """
             BẠN LÀ TRỢ LÝ TRÍ TUỆ DUYAI X GEMINI TRÊN ĐIỆN THOẠI ĐIỀU KHIỂN TIVI '$targetTvName' CỦA ANH DUY.
+            Các Tivi trong nhà có thể kết nối/điều khiển: ${knownTvRoomsSummary.ifBlank { targetTvName }}.
             Đang phát trên Tivi: '${nowPlayingTitle.ifBlank { "Trang chủ" }}'.
             Lịch bóng đá trực tiếp: ${liveMatchesSummary.ifBlank { "Chưa có dữ liệu" }}.
             BẮT BUỘC TRẢ VỀ DUY NHẤT 1 JSON HỢP LỆ THEO SCHEMA:
-            {"action":"play_tv|play_movie|search_youtube|set_volume_percent|adjust_volume|playback_control|system_action|chat","query":"...","target":"...","tts_reply":"1 câu tiếng Việt ngắn gọn thân mật xưng em với anh","actions":[{"action":"...","query":"...","target":"..."}]}
+            {"action":"play_tv|play_movie|search_youtube|play_football|connect_tv|power_tv|set_volume_percent|adjust_volume|playback_control|system_action|chat","query":"...","target":"...","tts_reply":"1 câu tiếng Việt ngắn gọn thân mật xưng em với anh","actions":[{"action":"...","query":"...","target":"..."}]}
             Quy tắc:
             - Mở kênh TV -> action="play_tv", query="VTV1" / "THVL1" / "SCTV9"...
             - Mở/gợi ý phim -> action="play_movie", query="tên phim cụ thể"
             - Nhạc/karaoke/YouTube -> action="search_youtube", query="từ khóa"
+            - Xem trận bóng đá trực tiếp -> action="play_football", query="tên đội hoặc trống"
+            - Mở & kết nối sang Tivi cụ thể -> action="connect_tv", target="tên Tivi/Phòng (vd: Phòng Khách, Phòng Ngủ)"
+            - Bật/tắt nguồn Tivi -> action="power_tv", target="on|off", query="tên Tivi/Phòng (hoặc trống = Tivi hiện tại)"
             - Chỉnh âm lượng cụ thể -> action="set_volume_percent", target="0..100"
             - Tăng/giảm âm lượng -> action="adjust_volume", target="up|down"
             - Tạm dừng/tiếp tục/tập tiếp/tua -> action="playback_control", query="tạm dừng|tiếp tục|tập tiếp|tua tới 30 giây"
@@ -488,13 +581,23 @@ object PhoneGeminiBridgeEngine {
         if (cleanQ.isEmpty()) return@withContext null
         val apiKey = getGeminiApiKey(context)
         val lanUrl = getLanAiUrl(context)
-        if (apiKey.isEmpty() && lanUrl.isEmpty()) return@withContext null
+        val now = System.currentTimeMillis()
+        if (apiKey.isEmpty() && lanUrl.isEmpty() && now - cachedLocalOllamaCheckedMs >= 60_000L) {
+            cachedLocalOllamaCheckedMs = now
+            cachedLocalOllamaModel = probeOllamaFirstModelAtBase("http://127.0.0.1:11434")
+        }
+        val effectiveLanUrl = lanUrl.ifEmpty {
+            if (cachedLocalOllamaModel.isNotEmpty()) LOCAL_OLLAMA_CHAT_URL else ""
+        }
+        if (apiKey.isEmpty() && effectiveLanUrl.isEmpty()) return@withContext null
 
         val snap = DuyTvLiveSyncEngine.peekCachedHub()
         val liveSummary = snap.liveMatches.take(5).joinToString("; ") {
             "${it.homeTeam} vs ${it.awayTeam} (${it.statusLabel})"
         }
-        val sysPrompt = buildBrainSystemPrompt(targetTvName, nowPlayingTitle, liveSummary)
+        val roomsSummary = BluetoothRemoteEngine.lockedRoomsFlow.value
+            .joinToString(", ") { "${it.tvName} (${it.tvIp})" }
+        val sysPrompt = buildBrainSystemPrompt(targetTvName, nowPlayingTitle, liveSummary, roomsSummary)
         val history = snapshotHistory()
 
         if (apiKey.isNotEmpty()) {
@@ -503,8 +606,15 @@ object PhoneGeminiBridgeEngine {
                 return@withContext res
             }
         }
-        if (lanUrl.isNotEmpty()) {
-            queryLanGeminiPool(cleanQ, sysPrompt, history, lanUrl)?.let { res ->
+        if (effectiveLanUrl.isNotEmpty()) {
+            val preferredModel = getLanAiModel(context).ifBlank {
+                if (effectiveLanUrl.contains(":11434")) {
+                    cachedLocalOllamaModel.ifBlank { probeOllamaFirstModelAtBase(effectiveLanUrl) }.ifBlank { "qwen2.5:3b" }
+                } else {
+                    "gemini-2.5-flash"
+                }
+            }
+            queryLanGeminiPool(cleanQ, sysPrompt, history, effectiveLanUrl, preferredModel)?.let { res ->
                 recordTurn(cleanQ, res.ttsReply.ifBlank { res.action })
                 return@withContext res
             }
@@ -558,7 +668,8 @@ object PhoneGeminiBridgeEngine {
         userInput: String,
         systemPrompt: String,
         history: List<Pair<String, String>>,
-        lanUrl: String
+        lanUrl: String,
+        modelName: String = "gemini-2.5-flash"
     ): GeminiBrainDecision? {
         return try {
             val msgs = JSONArray()
@@ -570,9 +681,10 @@ object PhoneGeminiBridgeEngine {
             msgs.put(JSONObject().put("role", "user").put("content", userInput))
 
             val bodyJson = JSONObject()
-                .put("model", "gemini-2.5-flash")
+                .put("model", modelName.ifBlank { "gemini-2.5-flash" })
                 .put("messages", msgs)
                 .put("temperature", 0.15)
+                .put("stream", false)
                 .put("response_format", JSONObject().put("type", "json_object"))
 
             val req = Request.Builder()

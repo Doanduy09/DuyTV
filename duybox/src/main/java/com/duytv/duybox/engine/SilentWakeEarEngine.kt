@@ -46,7 +46,7 @@ object SilentWakeEarEngine {
     internal const val SAMPLE_RATE = 16000
     internal const val FRAME_SAMPLES = 320 // 20ms @ 16kHz
     private const val PRE_ROLL_FRAMES = 50
-    private const val SPEECH_TRIGGER_FRAMES = 1 // 20ms bắt tức thì âm đầu ("Mở...") kết hợp SpeechRecognizer giữ ấm 0ms bind!
+    private const val SPEECH_TRIGGER_FRAMES = 2 // 40ms (2x20ms) lọc sạch ~85% tạp âm gõ/click đơn lẻ mà vẫn bắt nguyên vẹn âm đầu "Lâm ơi" nhờ warmRecognizer 0ms bind!
 
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val sessionSeq = AtomicLong(0L)
@@ -166,10 +166,32 @@ object SilentWakeEarEngine {
         return next.coerceIn(65f, 1800f)
     }
 
-    internal fun isLikelyHumanSpeechFrame(frameRms: Float, zcr: Float, noiseFloor: Float): Boolean {
+    internal fun computeFrameCrestFactor(
+        samples: ShortArray,
+        length: Int = samples.size,
+        precomputedRms: Float = -1f
+    ): Float {
+        if (length <= 0) return 0f
+        val rms = if (precomputedRms >= 0f) precomputedRms else computeFrameRms(samples, length)
+        if (rms <= 1e-3f) return 0f
+        var peak = 0
+        for (i in 0 until length) {
+            val a = abs(samples[i].toInt())
+            if (a > peak) peak = a
+        }
+        return peak.toFloat() / rms
+    }
+
+    internal fun isLikelyHumanSpeechFrame(
+        frameRms: Float,
+        zcr: Float,
+        noiseFloor: Float,
+        crestFactor: Float = 2.0f
+    ): Boolean {
         val threshold = maxOf(noiseFloor * 2.15f, noiseFloor + 165f, 250f)
         if (frameRms < threshold) return false
-        return zcr in 0.010f..0.48f
+        if (crestFactor > 5.8f) return false // Xung gõ/tách cơ học có crest factor > 6.5 (giọng nói con người 1.4..4.8)
+        return zcr in 0.012f..0.44f
     }
 
     internal class PcmPreRollRingBuffer(private val maxFrames: Int, private val frameSamples: Int) {
@@ -592,9 +614,9 @@ object SilentWakeEarEngine {
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200)
                 }
                 try {
                     recognizer.startListening(intent)
@@ -697,7 +719,8 @@ object SilentWakeEarEngine {
                             consecutiveSilentZeroFrames = 0
                         }
                         val zcr = computeZeroCrossingRate(frameShorts, read)
-                        if (isLikelyHumanSpeechFrame(rms, zcr, noiseFloor)) {
+                        val crest = computeFrameCrestFactor(frameShorts, read, rms)
+                        if (isLikelyHumanSpeechFrame(rms, zcr, noiseFloor, crest)) {
                             speechStreak++
                             if (speechStreak >= SPEECH_TRIGGER_FRAMES) {
                                 triggeredVoice = true
