@@ -152,11 +152,17 @@ object DuyBoxTvPresentationEngine {
     internal fun peekAppContext(): Context? = appContextRef
 
     private data class CachedRoomJpeg(val keyHash: Int, val bytes: ByteArray)
+    private data class ScenicBackdropBundle(
+        val scenic: Bitmap,
+        val blurred: Bitmap,
+        val buildBlurMicros: Long
+    )
     private val encodedJpegCacheByIp = java.util.concurrent.ConcurrentHashMap<String, CachedRoomJpeg>()
-    @Volatile private var cachedScenicBackdrop: Bitmap? = null
-    @Volatile private var cachedBlurredBackdrop: Bitmap? = null
-    @Volatile private var lastBackdropBlurMicros: Long = 0L
-    fun getLastBackdropBlurMicros(): Long = lastBackdropBlurMicros
+    @Volatile private var cachedBackdropBundle: ScenicBackdropBundle? = null
+    @Volatile private var lastBackdropBlurBuildMicros: Long = 0L
+    @Volatile private var lastBackdropBlurRenderMicros: Long = 0L
+    fun getLastBackdropBlurMicros(): Long = lastBackdropBlurBuildMicros
+    fun getLastBackdropBlurRenderMicros(): Long = lastBackdropBlurRenderMicros
     private val logoDropShadowPaint: Paint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = android.graphics.ColorMatrixColorFilter(
@@ -1309,12 +1315,17 @@ object DuyBoxTvPresentationEngine {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
+    private fun createScenicBackdropBundle(scenic: Bitmap): ScenicBackdropBundle {
+        val (blurred, blurUs) = buildBlurredBackdrop(scenic)
+        lastBackdropBlurBuildMicros = blurUs
+        return ScenicBackdropBundle(scenic = scenic, blurred = blurred, buildBlurMicros = blurUs)
+    }
+
     private fun downloadAndApplyScenicWallpaper(context: Context, title: String, url: String): Boolean {
         if (url.isBlank()) {
-            val def = decodeDefaultScenicBackdrop(context)
-            if (def != null) {
-                cachedScenicBackdrop = def
-                cachedBlurredBackdrop = buildBlurredBackdrop(def)
+            val defBundle = decodeDefaultScenicBackdrop(context)
+            if (defBundle != null) {
+                cachedBackdropBundle = defBundle
                 activeWallpaperTitle = title
                 encodedJpegCacheByIp.clear()
                 return true
@@ -1337,8 +1348,7 @@ object DuyBoxTvPresentationEngine {
             val raw = decodeSampledWallpaper(bytes) ?: return false
             val composited = buildCompositedScenicBackdrop(raw)
             if (raw != composited) raw.recycle()
-            cachedScenicBackdrop = composited
-            cachedBlurredBackdrop = buildBlurredBackdrop(composited)
+            cachedBackdropBundle = createScenicBackdropBundle(composited)
             activeWallpaperTitle = title
             encodedJpegCacheByIp.clear()
             true
@@ -1412,7 +1422,7 @@ object DuyBoxTvPresentationEngine {
         return out
     }
 
-    private fun buildBlurredBackdrop(src: Bitmap): Bitmap {
+    private fun buildBlurredBackdrop(src: Bitmap): Pair<Bitmap, Long> {
         val t0 = System.nanoTime()
         val bw = 240
         val bh = 135
@@ -1426,7 +1436,7 @@ object DuyBoxTvPresentationEngine {
         val pix = IntArray(bw * bh)
         val tmp = IntArray(bw * bh)
         small.getPixels(pix, 0, bw, 0, 0, bw, bh)
-        // 3-pass separable radius-2 box blur at 1/8 scale == ~20px Gaussian optical backdrop blur at 1920x1080 (<1ms!)
+        // 3-pass separable radius-2 box blur at 1/8 scale (~20px effective blur radius at 1920x1080; computed once per wallpaper load, 0 us on cached frames)
         repeat(3) {
             for (y in 0 until bh) {
                 val row = y * bw
@@ -1459,8 +1469,8 @@ object DuyBoxTvPresentationEngine {
             }
         }
         small.setPixels(pix, 0, bw, 0, 0, bw, bh)
-        lastBackdropBlurMicros = ((System.nanoTime() - t0) / 1_000L).coerceAtLeast(1L)
-        return small
+        val elapsedUs = ((System.nanoTime() - t0) / 1_000L).coerceAtLeast(1L)
+        return small to elapsedUs
     }
 
     private fun drawFrostedCrystalCard(
@@ -1515,7 +1525,7 @@ object DuyBoxTvPresentationEngine {
         paint.style = Paint.Style.FILL
     }
 
-    private fun decodeDefaultScenicBackdrop(context: Context?): Bitmap? {
+    private fun decodeDefaultScenicBackdrop(context: Context?): ScenicBackdropBundle? {
         val ctx = context ?: appContextRef ?: return null
         return try {
             val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
@@ -1523,8 +1533,7 @@ object DuyBoxTvPresentationEngine {
                 ?: return null
             val out = buildCompositedScenicBackdrop(raw)
             if (raw != out) raw.recycle()
-            cachedBlurredBackdrop = buildBlurredBackdrop(out)
-            out
+            createScenicBackdropBundle(out)
         } catch (_: Exception) {
             null
         }
@@ -2180,10 +2189,18 @@ object DuyBoxTvPresentationEngine {
         val weather = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
 
         // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM + PHỦ KÍNH MỜ CINEMA GLASS THOÁNG ĐÃNG
-        val scenic = cachedScenicBackdrop?.takeIf { !it.isRecycled }
-            ?: decodeDefaultScenicBackdrop(context)?.also { cachedScenicBackdrop = it }
-        val blurred = cachedBlurredBackdrop?.takeIf { !it.isRecycled }
-            ?: scenic?.let { buildBlurredBackdrop(it).also { b -> cachedBlurredBackdrop = b } }
+        val existingBundle = cachedBackdropBundle?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+        val backdropBundle = if (existingBundle != null) {
+            lastBackdropBlurRenderMicros = 0L
+            existingBundle
+        } else {
+            decodeDefaultScenicBackdrop(context)?.also {
+                cachedBackdropBundle = it
+                lastBackdropBlurRenderMicros = it.buildBlurMicros
+            }
+        }
+        val scenic = backdropBundle?.scenic
+        val blurred = backdropBundle?.blurred
         if (scenic != null) {
             canvas.drawBitmap(scenic, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
         } else {
@@ -2844,7 +2861,7 @@ object DuyBoxTvPresentationEngine {
                 boldPaint.textSize = 12.5f
                 val blvW = boldPaint.measureText(blv)
                 val blvPill = RectF(left + mW - 14f - blvW - 14f, mTop + 13f, left + mW - 14f, mTop + 36f)
-                paint.color = 0xBD0B111E.toInt()
+                paint.color = 0xCC0B111E.toInt()
                 canvas.drawRoundRect(blvPill, 8f, 8f, paint)
                 boldPaint.color = 0xFFFDE047.toInt()
                 canvas.drawText(blv, left + mW - 21f - blvW, mTop + 29f, boldPaint)
@@ -2853,7 +2870,7 @@ object DuyBoxTvPresentationEngine {
                 val homeStr = ellipsizeText(match.homeTeam, boldPaint, mW - 44f)
                 val homeW = boldPaint.measureText(homeStr)
                 val homePill = RectF(left + 14f, mTop + 47f, (left + 14f + homeW + 18f).coerceAtMost(left + mW - 14f), mTop + 76f)
-                paint.color = 0xBD0B111E.toInt()
+                paint.color = 0xCC0B111E.toInt()
                 canvas.drawRoundRect(homePill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
                 canvas.drawText(homeStr, left + 23f, mTop + 68f, boldPaint)
@@ -2862,16 +2879,16 @@ object DuyBoxTvPresentationEngine {
                 val awayStr = ellipsizeText("vs ${match.awayTeam}", boldPaint, mW - 114f)
                 val awayW = boldPaint.measureText(awayStr)
                 val awayPill = RectF(left + 14f, mTop + 81f, (left + 14f + awayW + 18f).coerceAtMost(left + mW - 86f), mTop + 109f)
-                paint.color = 0xBD0B111E.toInt()
+                paint.color = 0xCC0B111E.toInt()
                 canvas.drawRoundRect(awayPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFE0F2FE.toInt()
                 canvas.drawText(awayStr, left + 23f, mTop + 101f, boldPaint)
 
                 val xemPill = RectF(left + mW - 78f, mTop + 81f, left + mW - 14f, mTop + 109f)
-                paint.color = 0xBD0B111E.toInt()
+                paint.color = 0xCC0B111E.toInt()
                 canvas.drawRoundRect(xemPill, 8.5f, 8.5f, paint)
                 boldPaint.textSize = 13.5f
-                boldPaint.color = if (isFocused) 0xFF34D399.toInt() else 0xFFFFFFFF.toInt()
+                boldPaint.color = if (isFocused) 0xFF86EFAC.toInt() else 0xFFFFFFFF.toInt()
                 canvas.drawText("XEM ▸", left + mW - 69f, mTop + 100f, boldPaint)
             }
         } else {
@@ -2888,11 +2905,13 @@ object DuyBoxTvPresentationEngine {
                 borderBotArgb = 0x22FFFFFF,
                 borderWidth = 1.4f
             )
+            paint.color = 0xCC0B111E.toInt()
+            canvas.drawRoundRect(RectF(marginX + 16f, mTop + 40f, marginX + contentW - 16f, mTop + 80f), 10f, 10f, paint)
             boldPaint.textSize = 18.5f
-            boldPaint.color = 0xEEFFFFFF.toInt()
-            canvas.drawText("Đang đồng bộ lịch thi đấu trực tiếp từ 6 nguồn thể thao HD (Kho Gà · Xôi Chè · CooCaa)...", marginX + 26f, mTop + 67f, boldPaint)
-            boldPaint.color = 0xFFFBBF24.toInt()
-            canvas.drawText("TẢI LẠI ▸", marginX + contentW - 126f, mTop + 67f, boldPaint)
+            boldPaint.color = 0xFFFFFFFF.toInt()
+            canvas.drawText("Đang đồng bộ lịch thi đấu trực tiếp từ 6 nguồn thể thao HD (Kho Gà · Xôi Chè · CooCaa)...", marginX + 28f, mTop + 67f, boldPaint)
+            boldPaint.color = 0xFFFDE047.toInt()
+            canvas.drawText("TẢI LẠI ▸", marginX + contentW - 132f, mTop + 67f, boldPaint)
         }
 
         // --- KỆ 3: DOCK ỨNG DỤNG & KHO PHIM NEO SÁT ĐÁY (7 CỘT, Y = 910 .. 1032, LỀ ĐÁY 48px) ---
@@ -2959,21 +2978,23 @@ object DuyBoxTvPresentationEngine {
                 boldPaint.textSize = 17.5f
                 val tw = boldPaint.measureText("YouTube")
                 val lblPill = RectF(icX - tw / 2f - 12f, aTop + 79f, icX + tw / 2f + 12f, aTop + 105f)
-                paint.color = 0xB30D1424.toInt()
+                paint.color = 0xCC0B111E.toInt()
                 canvas.drawRoundRect(lblPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
                 canvas.drawText("YouTube", icX - tw / 2f, aTop + 98f, boldPaint)
             } else if (app.id == "duytv_cinema") {
-                boldPaint.textSize = 29.5f
-                boldPaint.setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
+                boldPaint.textSize = 27.5f
                 val dW = boldPaint.measureText("DUY")
                 val tW = boldPaint.measureText("TV")
                 val startX = left + (aW - (dW + tW)) / 2f
-                boldPaint.color = 0xFFFF2A35.toInt()
-                canvas.drawText("DUY", startX, aTop + 53f, boldPaint)
-                boldPaint.color = 0xFF38BDF8.toInt()
-                canvas.drawText("TV", startX + dW, aTop + 53f, boldPaint)
-                boldPaint.clearShadowLayer()
+                val wmPill = RectF(startX - 13f, aTop + 21f, startX + dW + tW + 13f, aTop + 60f)
+                paint.style = Paint.Style.FILL
+                paint.color = 0xCC0B111E.toInt()
+                canvas.drawRoundRect(wmPill, 10f, 10f, paint)
+                boldPaint.color = 0xFFFF8A8A.toInt()
+                canvas.drawText("DUY", startX, aTop + 50.5f, boldPaint)
+                boldPaint.color = 0xFF7DD3FC.toInt()
+                canvas.drawText("TV", startX + dW, aTop + 50.5f, boldPaint)
                 val tagLbl = "4K · 8K ULTRA"
                 boldPaint.textSize = 12.5f
                 val pillW = boldPaint.measureText(tagLbl) + 28f
@@ -2981,7 +3002,7 @@ object DuyBoxTvPresentationEngine {
                     canvas, paint, boldPaint,
                     x = left + (aW - pillW) / 2f, y = aTop + 71f,
                     label = tagLbl,
-                    bgColor = 0x990D182C.toInt(),
+                    bgColor = 0xCC0B111E.toInt(),
                     borderColor = 0xBB38BDF8.toInt(),
                     fontPx = 12.5f,
                     textColor = 0xFFBAE6FD.toInt(),
@@ -3055,7 +3076,7 @@ object DuyBoxTvPresentationEngine {
                 val tw = boldPaint.measureText(app.title)
                 val pillHalf = (tw / 2f + 11f).coerceAtMost(aW / 2f - 8f)
                 val lblPill = RectF(icX - pillHalf, aTop + 79f, icX + pillHalf, aTop + 105f)
-                paint.color = 0xB30D1424.toInt()
+                paint.color = 0xCC0B111E.toInt()
                 canvas.drawRoundRect(lblPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
                 canvas.drawText(ellipsizeText(app.title, boldPaint, pillHalf * 2f - 14f), icX - tw.coerceAtMost(pillHalf * 2f - 14f) / 2f, aTop + 98f, boldPaint)
