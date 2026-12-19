@@ -1248,21 +1248,22 @@ internal fun DuyBoxUltraHome(
             }
 
             // ================= THANH ĐỈNH CINEMA GLASS GỌN ĐẸP CHUẨN TIVI & SHIELD (LOGO · 120FPS · CHỌN TIVI · MIC · CÀI ĐẶT · NGUỒN) =================
+            val isNarrowTopBar = isCoverCompact || screenCfg.screenWidthDp < 440
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("DUY", color = Color(0xFFE50914), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                        Text("TV", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        Text("DUY", color = Color(0xFFE50914), fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
+                        Text("TV", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1, softWrap = false)
                     }
-                    if (!isCoverCompact) {
+                    if (!isNarrowTopBar) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -1270,7 +1271,7 @@ internal fun DuyBoxUltraHome(
                                 .border(1.dp, Color(0x6638BDF8), RoundedCornerShape(999.dp))
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text("⚡120fps", color = Color(0xFF7DD3FC), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                            Text("⚡120fps", color = Color(0xFF7DD3FC), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -1319,7 +1320,7 @@ internal fun DuyBoxUltraHome(
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = if (isCoverCompact) "📺" else "📺 Chiếu TV",
+                            text = if (isNarrowTopBar) "📺" else "📺 Chiếu TV",
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -1347,14 +1348,15 @@ internal fun DuyBoxUltraHome(
                         )
                     }
 
-                    if (!isCoverCompact) {
+                    if (!isNarrowTopBar) {
                         Text(
                             text = clockStr,
                             color = Color(0xFFE2E8F0),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -2736,6 +2738,27 @@ private fun TvBoxLauncherContent(
                 .padding(horizontal = 14.dp, vertical = 11.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x330284C7))
+                            .border(1.dp, Color(0x7738BDF8), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "⚡ 120FPS · DUYTV CINEMA GLASS",
+                            color = Color(0xFF7DD3FC),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
                 Text(
                     text = heroTitle,
                     color = Color.White,
@@ -2894,12 +2917,22 @@ private fun TvBoxLauncherContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("📡 TRUYỀN HÌNH VTV · HTV7 · HTV9 · THVL", color = Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    text = "📡 TRUYỀN HÌNH VTV · HTV7 · HTV9 · THVL",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
                 Text(
                     text = "Tất cả $totalChannelCount kênh →",
                     color = Color(0xFF4ADE80),
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.clickable(onClick = onOpenLiveTab)
                 )
             }
@@ -2970,12 +3003,22 @@ private fun TvBoxLauncherContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("⊞ ỨNG DỤNG (${installedApps.size})", color = Color(0xFFCBD5E1), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        text = "⊞ ỨNG DỤNG (${installedApps.size})",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
                     Text(
                         text = "Xem tất cả →",
                         color = Color(0xFF38BDF8),
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable(onClick = onOpenAllApps)
                     )
                 }

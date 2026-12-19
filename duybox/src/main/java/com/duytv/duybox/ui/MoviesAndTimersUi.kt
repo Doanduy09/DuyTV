@@ -67,13 +67,18 @@ internal fun HomeMoviesPreviewShelf(
                 text = "🎬 KHO PHIM MỚI · PHIM CHIẾU RẠP · PHIM LẺ & PHIM BỘ",
                 color = Color(0xFFE2E8F0),
                 fontSize = 12.sp,
-                fontWeight = FontWeight.ExtraBold
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
             Text(
                 text = "Vào trang phim →",
                 color = Color(0xFFFBBF24),
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.clickable {
                     onOpenMovieCategory(DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW)
                 }
