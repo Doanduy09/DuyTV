@@ -2,7 +2,10 @@ package com.duytv.duybox.engine
 
 import android.annotation.SuppressLint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,6 +59,26 @@ object GoogleCastV2Client {
         .readTimeout(4500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
+
+    // Single-Writer Lock per TV IP để chống 2 luồng ghi chồng socket TLS :8009 làm vỡ frame Protobuf
+    private val hostMutexMap = ConcurrentHashMap<String, Mutex>()
+    private fun lockForHost(ip: String): Mutex = hostMutexMap.getOrPut(ip.trim()) { Mutex() }
+
+    data class CastV2LiveSnapshot(
+        val reachable: Boolean,
+        val rttMs: Int = -1,
+        val isStandBy: Boolean = false,
+        val volumePct: Int = -1,
+        val isMuted: Boolean = false,
+        val activeAppId: String = "",
+        val activeAppName: String = "",
+        val playerState: String = "",
+        val mediaTitle: String = "",
+        val contentId: String = "",
+        val currentTimeSec: Double = 0.0,
+        val durationSec: Double = 0.0,
+        val streamType: String = ""
+    )
 
     internal data class CastEnvelope(
         val sourceId: String,
@@ -158,6 +181,67 @@ object GoogleCastV2Client {
         return if (sid.isNotEmpty() && gsession.isNotEmpty()) sid to gsession else null
     }
 
+    internal fun parseLiveSnapshotFromJson(
+        receiverStatusJson: String,
+        mediaStatusJson: String?,
+        rttMs: Int
+    ): CastV2LiveSnapshot? {
+        if (receiverStatusJson.isBlank()) return null
+        return try {
+            val st = JSONObject(receiverStatusJson).optJSONObject("status") ?: return null
+            val standBy = st.optBoolean("isStandBy", false)
+            val vol = st.optJSONObject("volume")
+            val volPct = vol?.let { (it.optDouble("level", -0.01) * 100.0).toInt().takeIf { p -> p in 0..100 } } ?: -1
+            val muted = vol?.optBoolean("muted", false) ?: false
+            val app = st.optJSONArray("applications")?.optJSONObject(0)
+            val appId = app?.optString("universalAppId")?.takeIf { it.isNotBlank() }
+                ?: app?.optString("appId").orEmpty()
+            val appName = app?.optString("displayName").orEmpty()
+            val statusText = app?.optString("statusText").orEmpty()
+
+            var pState = ""
+            var mTitle = ""
+            var cId = ""
+            var curSec = 0.0
+            var durSec = 0.0
+            var sType = ""
+            if (!mediaStatusJson.isNullOrBlank()) {
+                val ms = JSONObject(mediaStatusJson).optJSONArray("status")?.optJSONObject(0)
+                if (ms != null) {
+                    pState = ms.optString("playerState", "")
+                    curSec = ms.optDouble("currentTime", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+                    val media = ms.optJSONObject("media")
+                    if (media != null) {
+                        cId = media.optString("contentId", "")
+                        sType = media.optString("streamType", "")
+                        durSec = media.optDouble("duration", 0.0).takeIf { !it.isNaN() && it >= 0.0 } ?: 0.0
+                        mTitle = media.optJSONObject("metadata")?.optString("title", "").orEmpty()
+                    }
+                }
+            }
+            if (mTitle.isBlank() && statusText.startsWith("Casting:", ignoreCase = true)) {
+                mTitle = statusText.substringAfter(":").trim()
+            }
+            CastV2LiveSnapshot(
+                reachable = true,
+                rttMs = rttMs.coerceAtLeast(1),
+                isStandBy = standBy,
+                volumePct = volPct,
+                isMuted = muted,
+                activeAppId = appId,
+                activeAppName = appName,
+                playerState = pState,
+                mediaTitle = mTitle,
+                contentId = cId,
+                currentTimeSec = curSec,
+                durationSec = durSec,
+                streamType = sType
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     // ==================== TLS :8009 TRANSPORT ====================
 
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
@@ -208,8 +292,9 @@ object GoogleCastV2Client {
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1" || mediaUrl.isBlank()) return@withContext false
-        return@withContext try {
-            openCastSocket(cleanIp, port).use { sock ->
+        return@withContext lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port).use { sock ->
                 // Tivi SHARP / Google TV thức dậy từ Standby cần tới 9–11s để bật panel & nạp Default Media Receiver
                 sock.soTimeout = 12_000
                 val out = sock.outputStream
@@ -231,7 +316,7 @@ object GoogleCastV2Client {
                         if (transportId != null) break
                     }
                 }
-                val tid = transportId ?: return@withContext false
+                val tid = transportId ?: return@use false
 
                 writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
                 val ctype = inferCastContentType(mediaUrl, explicitMimeType)
@@ -260,10 +345,10 @@ object GoogleCastV2Client {
                         val env = readNextEnvelope(dis, out) ?: break
                         if (env.namespace == NS_MEDIA) {
                             if (env.payloadUtf8.contains("LOAD_FAILED") || env.payloadUtf8.contains("INVALID_REQUEST")) {
-                                return@withContext false
+                                return@use false
                             }
                             if (env.payloadUtf8.contains("MEDIA_STATUS") && env.payloadUtf8.contains("mediaSessionId")) {
-                                return@withContext true
+                                return@use true
                             }
                         }
                     }
@@ -272,6 +357,7 @@ object GoogleCastV2Client {
             }
         } catch (_: Exception) {
             false
+        }
         }
     }
 
@@ -283,8 +369,9 @@ object GoogleCastV2Client {
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
-        return@withContext try {
-            openCastSocket(cleanIp, port).use { sock ->
+        return@withContext lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port).use { sock ->
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
@@ -292,13 +379,14 @@ object GoogleCastV2Client {
                 for (step in 0 until 20) {
                     val env = readNextEnvelope(dis, out) ?: break
                     if (env.namespace == NS_RECEIVER && extractTransportIdForApp(env.payloadUtf8, APP_YOUTUBE) != null) {
-                        return@withContext true
+                        return@use true
                     }
                 }
                 false
             }
         } catch (_: Exception) {
             false
+        }
         }
     }
 
@@ -313,8 +401,9 @@ object GoogleCastV2Client {
             ?: return@withContext false
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
 
-        val screenId = try {
-            openCastSocket(cleanIp, port).use { sock ->
+        val screenId = lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port).use { sock ->
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
@@ -352,6 +441,7 @@ object GoogleCastV2Client {
             }
         } catch (_: Exception) {
             null
+        }
         } ?: return@withContext false
 
         return@withContext try {
@@ -403,8 +493,9 @@ object GoogleCastV2Client {
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
-        return@withContext try {
-            openCastSocket(cleanIp, port, connectTimeoutMs = 1600).use { sock ->
+        return@withContext lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port, connectTimeoutMs = 1600).use { sock ->
                 sock.soTimeout = 2000
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
@@ -448,6 +539,7 @@ object GoogleCastV2Client {
         } catch (_: Exception) {
             false
         }
+        }
     }
 
     suspend fun sendMediaControlViaCastV2(
@@ -458,8 +550,9 @@ object GoogleCastV2Client {
         val cleanIp = hostIp.trim()
         val normAction = action.trim().uppercase(Locale.ROOT)
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
-        return@withContext try {
-            openCastSocket(cleanIp, port, connectTimeoutMs = 1600).use { sock ->
+        return@withContext lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port, connectTimeoutMs = 1600).use { sock ->
                 sock.soTimeout = 2200
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
@@ -481,9 +574,9 @@ object GoogleCastV2Client {
                 if (normAction == "STOP" && activeSid != null) {
                     val stopReq = JSONObject().put("type", "STOP").put("sessionId", activeSid).put("requestId", 2).toString()
                     writeCast(out, RECEIVER_ID, NS_RECEIVER, stopReq)
-                    return@withContext true
+                    return@use true
                 }
-                val tid = activeTid ?: return@withContext false
+                val tid = activeTid ?: return@use false
                 writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
                 writeCast(out, tid, NS_MEDIA, """{"type":"GET_STATUS","requestId":2}""")
 
@@ -496,7 +589,7 @@ object GoogleCastV2Client {
                         if (mediaSessionId >= 0L) break
                     }
                 }
-                if (mediaSessionId < 0L) return@withContext false
+                if (mediaSessionId < 0L) return@use false
                 val ctrlReq = JSONObject()
                     .put("type", normAction)
                     .put("mediaSessionId", mediaSessionId)
@@ -508,6 +601,144 @@ object GoogleCastV2Client {
             }
         } catch (_: Exception) {
             false
+        }
+        }
+    }
+
+    /**
+     * Đọc trạng thái sống 2 chiều + đo độ trễ Wi-Fi RTT (ms) trực tiếp từ Tivi KHÔNG cài app qua `:8009`:
+     * Chỉ gọi khi màn hình DuyBox đang mở (Foreground) để 0% tốn pin ngầm!
+     */
+    suspend fun queryLiveStatusViaCastV2(
+        hostIp: String,
+        port: Int = CAST_PORT
+    ): CastV2LiveSnapshot? = withContext(Dispatchers.IO) {
+        val cleanIp = hostIp.trim()
+        if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext null
+        val mutex = lockForHost(cleanIp)
+        if (mutex.isLocked) return@withContext null // nhường luồng điều khiển chính nếu đang bận LOAD/VOLUME
+        return@withContext mutex.withLock {
+            try {
+                val t0 = System.nanoTime()
+                openCastSocket(cleanIp, port, connectTimeoutMs = 1100).use { sock ->
+                    sock.soTimeout = 1300
+                    val out = sock.outputStream
+                    val dis = DataInputStream(sock.inputStream)
+                    writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":501}""")
+
+                    var receiverJson: String? = null
+                    var activeTid: String? = null
+                    var rttMs = -1
+                    for (step in 0 until 4) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
+                            rttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+                            receiverJson = env.payloadUtf8
+                            val app = JSONObject(env.payloadUtf8).optJSONObject("status")
+                                ?.optJSONArray("applications")?.optJSONObject(0)
+                            activeTid = app?.optString("transportId")?.takeIf { it.isNotBlank() }
+                            break
+                        }
+                    }
+                    val rec = receiverJson ?: return@use null
+                    var mediaJson: String? = null
+                    if (activeTid != null) {
+                        writeCast(out, activeTid, NS_CONNECTION, """{"type":"CONNECT"}""")
+                        writeCast(out, activeTid, NS_MEDIA, """{"type":"GET_STATUS","requestId":502}""")
+                        sock.soTimeout = 900
+                        for (step in 0 until 3) {
+                            val env = readNextEnvelope(dis, out) ?: break
+                            if (env.namespace == NS_MEDIA && env.payloadUtf8.contains("MEDIA_STATUS")) {
+                                mediaJson = env.payloadUtf8
+                                break
+                            }
+                        }
+                    }
+                    parseLiveSnapshotFromJson(rec, mediaJson, rttMs)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Tua nhanh / tua lùi / nhảy tới đúng phút trên Tivi KHÔNG cài app qua `CASTV2 :8009 SEEK`:
+     * Tự kiểm tra `streamType == "LIVE"` để chặn tua nhầm trên kênh truyền hình trực tiếp!
+     */
+    suspend fun seekMediaViaCastV2(
+        hostIp: String,
+        targetPositionSec: Double? = null,
+        deltaSec: Double? = null,
+        port: Int = CAST_PORT
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanIp = hostIp.trim()
+        if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false to "⚠️ Chưa chọn Tivi Wi-Fi"
+        return@withContext lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port, connectTimeoutMs = 1500).use { sock ->
+                    sock.soTimeout = 2000
+                    val out = sock.outputStream
+                    val dis = DataInputStream(sock.inputStream)
+                    writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":601}""")
+
+                    var activeTid: String? = null
+                    for (step in 0 until 5) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
+                            activeTid = JSONObject(env.payloadUtf8).optJSONObject("status")
+                                ?.optJSONArray("applications")?.optJSONObject(0)
+                                ?.optString("transportId")?.takeIf { it.isNotBlank() }
+                            break
+                        }
+                    }
+                    val tid = activeTid ?: return@use false to "⚠️ Tivi hiện chưa mở nội dung nào để tua"
+                    writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
+                    writeCast(out, tid, NS_MEDIA, """{"type":"GET_STATUS","requestId":602}""")
+
+                    var mediaSessionId = -1L
+                    var curTime = 0.0
+                    var durTime = 0.0
+                    var sType = ""
+                    for (step in 0 until 5) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_MEDIA && env.payloadUtf8.contains("MEDIA_STATUS")) {
+                            val st = JSONObject(env.payloadUtf8).optJSONArray("status")?.optJSONObject(0)
+                            if (st != null) {
+                                mediaSessionId = st.optLong("mediaSessionId", -1L)
+                                curTime = st.optDouble("currentTime", 0.0).coerceAtLeast(0.0)
+                                val m = st.optJSONObject("media")
+                                sType = m?.optString("streamType", "").orEmpty()
+                                durTime = m?.optDouble("duration", 0.0)?.takeIf { !it.isNaN() } ?: 0.0
+                                break
+                            }
+                        }
+                    }
+                    if (mediaSessionId < 0L) return@use false to "⚠️ Không tìm thấy phiên video đang phát để tua"
+                    if (sType.equals("LIVE", ignoreCase = true) && durTime <= 0.0) {
+                        return@use false to "⚠️ Kênh truyền hình trực tiếp không hỗ trợ tua"
+                    }
+                    var newSec = targetPositionSec ?: (curTime + (deltaSec ?: 0.0))
+                    if (durTime > 1.0) newSec = newSec.coerceIn(0.0, (durTime - 2.0).coerceAtLeast(0.0))
+                    else newSec = newSec.coerceAtLeast(0.0)
+
+                    val seekReq = JSONObject()
+                        .put("type", "SEEK")
+                        .put("mediaSessionId", mediaSessionId)
+                        .put("currentTime", newSec)
+                        .put("requestId", 603)
+                        .toString()
+                    writeCast(out, tid, NS_MEDIA, seekReq)
+                    readNextEnvelope(dis, out)
+                    val mm = (newSec.toInt() / 60)
+                    val ss = (newSec.toInt() % 60)
+                    true to "⏩ Đã tua tới %02d:%02d (Zero-App Cast)".format(Locale.US, mm, ss)
+                }
+            } catch (_: Exception) {
+                false to "⚠️ Không gửi được lệnh tua tới Tivi"
+            }
         }
     }
 }

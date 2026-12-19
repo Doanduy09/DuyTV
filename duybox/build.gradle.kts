@@ -14,8 +14,8 @@ android {
         applicationId = "com.duytv.duybox"
         minSdk = 24
         targetSdk = 34
-        versionCode = 30
-        versionName = "4.3.2"
+        versionCode = 31
+        versionName = "4.4.0"
 
         vectorDrawables {
             useSupportLibrary = true

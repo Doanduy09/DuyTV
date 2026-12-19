@@ -150,13 +150,13 @@ object DuyAiBrainEngine {
         """^(?:tat|bat|mo|dong|thoat|ngat)\s+(?:tivi|tv|box|shield|sharp|man\s+hinh|ung\s+dung|app|duong\s+truyen|ket\s+noi|het|tat\s+ca)\b.*$"""
     )
     private val REGEX_DIRECT_TRANSPORT_TV = Regex(
-        """^(?:tam\s+dung|dung\s+lai|tiep\s+tuc|phat\s+tiep|kenh\s+tiep|kenh\s+sau|chuyen\s+kenh\s+tiep|kenh\s+truoc|kenh\s+lui|chuyen\s+kenh\s+truoc|tap\s+tiep(?:\s+theo)?|tap\s+sau|tap\s+truoc|ve\s+trang\s+chu|ve\s+man\s+hinh\s+chinh|thoat\s+ra|doi\s+server|doi\s+may\s+chu|doi\s+nguon|doi\s+sang\s+thuyet\s+minh|chuyen\s+thuyet\s+minh|doi\s+sang\s+vietsub|chuyen\s+vietsub|bo\s+qua\s+mo\s+dau|bat\s+phu\s+de|tat\s+phu\s+de|(?:mo\s+tap|xem\s+tap|chuyen\s+tap|tap)\s+\d+|(?:tua|lui)\s+(?:qua\s+|lai\s+|nhanh\s+|toi\s+|them\s+)?\d+\s*(?:giay|s|phut|p)?|(?:doi\s+ten\s+tro\s+ly\s+thanh|doi\s+ten\s+thanh|dat\s+ten\s+la|goi\s+ten\s+moi\s+la)\s+\S+.*)$"""
+        """^(?:tam\s+dung|dung\s+lai|tiep\s+tuc|phat\s+tiep|kenh\s+tiep|kenh\s+sau|chuyen\s+kenh\s+tiep|kenh\s+truoc|kenh\s+lui|chuyen\s+kenh\s+truoc|kenh\s+vua\s+nay|kenh\s+vua\s+xem|quay\s+lai\s+kenh\s+truoc|ve\s+kenh\s+cu|kenh\s+cu|tap\s+tiep(?:\s+theo)?|tap\s+sau|tap\s+truoc|ve\s+trang\s+chu|ve\s+man\s+hinh\s+chinh|thoat\s+ra|doi\s+server|doi\s+may\s+chu|doi\s+nguon|doi\s+sang\s+thuyet\s+minh|chuyen\s+thuyet\s+minh|doi\s+sang\s+vietsub|chuyen\s+vietsub|bo\s+qua\s+mo\s+dau|bat\s+phu\s+de|tat\s+phu\s+de|(?:mo\s+tap|xem\s+tap|chuyen\s+tap|tap)\s+\d+|tua\s+ve\s+dau|phat\s+lai\s+tu\s+dau|(?:tua|lui)\s+.+\d+\s*(?:giay|s|phut|p|tieng|gio)?.*|(?:doi\s+ten\s+tro\s+ly\s+thanh|doi\s+ten\s+thanh|dat\s+ten\s+la|goi\s+ten\s+moi\s+la)\s+\S+.*)$"""
     )
     private val REGEX_FOOTBALL_SCHEDULE_QUERY = Regex(
         """^(?!(?:mo|bat|chuyen)\s+(?:kenh|dai|bong\s+da|da\s+banh)\b).*(?:lich\s+(?:thi\s+dau\s+)?(?:bong\s+da|da\s+banh)|(?:co|kiem\s+tra|xem\s+lich)\s+(?:tran\s+|lich\s+|keo\s+)?(?:bong\s+da|da\s+banh)|(?:bong\s+da|da\s+banh)\s+(?:gi\s+|nao\s+)?khong|tran\s+nao\s+dang\s+da|ai\s+dang\s+da).*$"""
     )
     private val REGEX_DIRECT_GEMINI_OR_CONTEXT = Regex(
-        """^(?:(?:mo|goi|bat|vao)\s+gemini(?:\s+live)?|gemini\s+live|(?:hoi|nho|tim\s+bang)\s+gemini\s+\S+.*|gemini\s+(?:oi\s+)?\S+.*|bat\s+thoi\s+su|mo\s+thoi\s+su|xem\s+thoi\s+su|tat\s+tivi\s+di\s+ngu|(?:mo|xem|chieu)\s+tran\s+(?:bong\s+da\s+|da\s+banh\s+)?dang\s+da|(?:mo|xem)\s+tiep\s+phim\s+dang\s+xem.*|(?:mo\s+lai|xem\s+tiep)\s+phim\s+hom\s+qua.*)$"""
+        """^(?:(?:mo|goi|bat|vao)\s+gemini(?:\s+live)?|gemini\s+live|(?:hoi|nho|tim\s+bang)\s+gemini\s+\S+.*|gemini\s+(?:oi\s+)?\S+.*|bat\s+thoi\s+su|mo\s+thoi\s+su|xem\s+thoi\s+su|tat\s+tivi\s+di\s+ngu|(?:hen(?:\s+gio)?|huy\s+hen\s+gio|tat\s+hen\s+gio|bo\s+hen\s+gio)\b.*|(?:bat|mo|tat)\s+(?:nghe\s+rieng|tai\s+nghe\s+dem|che\s+do\s+nghe\s+dem)\b.*|che\s+do\s+(?:dem\s+khuya|ban\s+dem|bong\s+da|buoi\s+sang|sang\s+som)\b.*|chao\s+buoi\s+sang\b.*|(?:mo|xem|chieu)\s+tran\s+(?:bong\s+da\s+|da\s+banh\s+)?dang\s+da|(?:mo|xem)\s+tiep\s+phim\s+dang\s+xem.*|(?:mo\s+lai|xem\s+tiep)\s+phim\s+hom\s+qua.*)$"""
     )
     private val REGEX_MULTI_CLAUSE_SPLIT = Regex("""\s+(?:xong\s+rồi|rồi|sau\s+đó)\s+""")
     private val REGEX_OPEN_ENDED_AI_QUERY = Regex(

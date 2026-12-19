@@ -203,8 +203,20 @@ object CecAndTvControlBridge {
         val title: String = "",
         val episode: String = "",
         val screen: String = "",
-        val availableServers: List<String> = emptyList()
-    )
+        val availableServers: List<String> = emptyList(),
+        val rttMs: Int = -1,
+        val volumePct: Int = -1,
+        val isMuted: Boolean = false,
+        val positionSec: Double = 0.0,
+        val playerStateLabel: String = ""
+    ) {
+        fun wifiHealthBadge(): String = when {
+            !online || rttMs < 0 -> ""
+            rttMs <= 35 -> "📶 ${rttMs}ms"
+            rttMs <= 110 -> "🟡 ${rttMs}ms"
+            else -> "🔴 ${rttMs}ms"
+        }
+    }
 
     suspend fun pollLocalDuyTvStatus(): DuyTvLiveStatus = withContext(Dispatchers.IO) {
         try {
