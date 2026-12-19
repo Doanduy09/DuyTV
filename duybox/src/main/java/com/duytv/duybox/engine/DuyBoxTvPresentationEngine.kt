@@ -154,6 +154,19 @@ object DuyBoxTvPresentationEngine {
     private data class CachedRoomJpeg(val keyHash: Int, val bytes: ByteArray)
     private val encodedJpegCacheByIp = java.util.concurrent.ConcurrentHashMap<String, CachedRoomJpeg>()
     @Volatile private var cachedScenicBackdrop: Bitmap? = null
+    @Volatile private var cachedBlurredBackdrop: Bitmap? = null
+    private val logoDropShadowPaint: Paint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(
+                floatArrayOf(
+                    0f, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 0f, 0f,
+                    0f, 0f, 0f, 0.58f, 0f
+                )
+            )
+        }
+    }
     @Volatile private var activeWallpaperTitle: String = "Bing Hôm Nay · Rừng Thông & Núi Tuyết"
     @Volatile private var activeWallpaperIdx: Int = 0
     @Volatile private var bingWallpaperFetched: Boolean = false
@@ -1299,6 +1312,7 @@ object DuyBoxTvPresentationEngine {
             val def = decodeDefaultScenicBackdrop(context)
             if (def != null) {
                 cachedScenicBackdrop = def
+                cachedBlurredBackdrop = buildBlurredBackdrop(def)
                 activeWallpaperTitle = title
                 encodedJpegCacheByIp.clear()
                 return true
@@ -1322,6 +1336,7 @@ object DuyBoxTvPresentationEngine {
             val composited = buildCompositedScenicBackdrop(raw)
             if (raw != composited) raw.recycle()
             cachedScenicBackdrop = composited
+            cachedBlurredBackdrop = buildBlurredBackdrop(composited)
             activeWallpaperTitle = title
             encodedJpegCacheByIp.clear()
             true
@@ -1358,17 +1373,17 @@ object DuyBoxTvPresentationEngine {
         val dy = (h - dh) / 2f
         c.drawBitmap(src, null, RectF(dx, dy, dx + dw, dy + dh), p)
 
-        // Lớp phủ kính mờ Cinema Glass OLED / QLED / MicroLED 18K: mở thoáng toàn bộ cửa sổ thiên nhiên 52% phía trên và neo nền Obsidian sâu cho 3 kệ sát đáy!
+        // Lớp phủ kính trong suốt Cinema Crystal Glass: giữ sáng rõ phong cảnh từ đỉnh xuống tận đáy màn hình để 3 kệ icon kính mờ xuyên thấu đẹp tự nhiên!
         p.shader = LinearGradient(
             0f, 0f, 0f, h.toFloat(),
             intArrayOf(
-                0x9E050914.toInt(),
-                0x1A050914.toInt(),
-                0x36050914.toInt(),
-                0xB8040812.toInt(),
-                0xF403060E.toInt()
+                0x80050914.toInt(),
+                0x14050914,
+                0x1E050914,
+                0x36040812,
+                0x5C03060E
             ),
-            floatArrayOf(0f, 0.20f, 0.48f, 0.64f, 1f),
+            floatArrayOf(0f, 0.20f, 0.50f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
         c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
@@ -1395,6 +1410,107 @@ object DuyBoxTvPresentationEngine {
         return out
     }
 
+    private fun buildBlurredBackdrop(src: Bitmap): Bitmap {
+        val bw = 240
+        val bh = 135
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val mid = Bitmap.createBitmap(480, 270, Bitmap.Config.ARGB_8888)
+        Canvas(mid).drawBitmap(src, null, RectF(0f, 0f, 480f, 270f), p)
+        val small = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        Canvas(small).drawBitmap(mid, null, RectF(0f, 0f, bw.toFloat(), bh.toFloat()), p)
+        mid.recycle()
+
+        val pix = IntArray(bw * bh)
+        val tmp = IntArray(bw * bh)
+        small.getPixels(pix, 0, bw, 0, 0, bw, bh)
+        // 3-pass separable radius-2 box blur at 1/8 scale == ~20px Gaussian optical backdrop blur at 1920x1080 (<1ms!)
+        repeat(3) {
+            for (y in 0 until bh) {
+                val row = y * bw
+                for (x in 0 until bw) {
+                    var sr = 0
+                    var sg = 0
+                    var sb = 0
+                    for (k in -2..2) {
+                        val c = pix[row + (x + k).coerceIn(0, bw - 1)]
+                        sr += (c ushr 16) and 0xFF
+                        sg += (c ushr 8) and 0xFF
+                        sb += c and 0xFF
+                    }
+                    tmp[row + x] = (0xFF shl 24) or ((sr / 5) shl 16) or ((sg / 5) shl 8) or (sb / 5)
+                }
+            }
+            for (x in 0 until bw) {
+                for (y in 0 until bh) {
+                    var sr = 0
+                    var sg = 0
+                    var sb = 0
+                    for (k in -2..2) {
+                        val c = tmp[(y + k).coerceIn(0, bh - 1) * bw + x]
+                        sr += (c ushr 16) and 0xFF
+                        sg += (c ushr 8) and 0xFF
+                        sb += c and 0xFF
+                    }
+                    pix[y * bw + x] = (0xFF shl 24) or ((sr / 5) shl 16) or ((sg / 5) shl 8) or (sb / 5)
+                }
+            }
+        }
+        small.setPixels(pix, 0, bw, 0, 0, bw, bh)
+        return small
+    }
+
+    private fun drawFrostedCrystalCard(
+        canvas: Canvas,
+        paint: Paint,
+        blurredBackdrop: Bitmap?,
+        rect: RectF,
+        cornerRadius: Float,
+        topTintArgb: Int,
+        botTintArgb: Int,
+        borderTopArgb: Int,
+        borderBotArgb: Int,
+        borderWidth: Float
+    ) {
+        val save = canvas.save()
+        val clipPath = Path().apply { addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW) }
+        canvas.clipPath(clipPath)
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        if (blurredBackdrop != null && !blurredBackdrop.isRecycled) {
+            val sx = blurredBackdrop.width / 1920f
+            val sy = blurredBackdrop.height / 1080f
+            val srcRect = Rect(
+                (rect.left * sx).toInt().coerceIn(0, blurredBackdrop.width - 1),
+                (rect.top * sy).toInt().coerceIn(0, blurredBackdrop.height - 1),
+                kotlin.math.ceil((rect.right * sx).toDouble()).toInt().coerceIn(1, blurredBackdrop.width),
+                kotlin.math.ceil((rect.bottom * sy).toDouble()).toInt().coerceIn(1, blurredBackdrop.height)
+            )
+            canvas.drawBitmap(blurredBackdrop, srcRect, rect, paint)
+        }
+        paint.shader = LinearGradient(rect.left, rect.top, rect.left, rect.bottom, topTintArgb, botTintArgb, Shader.TileMode.CLAMP)
+        canvas.drawRect(rect, paint)
+        // Top liquid-glass specular reflection
+        paint.shader = LinearGradient(
+            rect.left,
+            rect.top,
+            rect.left,
+            rect.top + rect.height() * 0.42f,
+            0x28FFFFFF,
+            0x00FFFFFF,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.42f, paint)
+        paint.shader = null
+        canvas.restoreToCount(save)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = borderWidth
+        paint.shader = LinearGradient(rect.left, rect.top, rect.left, rect.bottom, borderTopArgb, borderBotArgb, Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, paint)
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+    }
+
     private fun decodeDefaultScenicBackdrop(context: Context?): Bitmap? {
         val ctx = context ?: appContextRef ?: return null
         return try {
@@ -1403,6 +1519,7 @@ object DuyBoxTvPresentationEngine {
                 ?: return null
             val out = buildCompositedScenicBackdrop(raw)
             if (raw != out) raw.recycle()
+            cachedBlurredBackdrop = buildBlurredBackdrop(out)
             out
         } catch (_: Exception) {
             null
@@ -2061,6 +2178,8 @@ object DuyBoxTvPresentationEngine {
         // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM + PHỦ KÍNH MỜ CINEMA GLASS THOÁNG ĐÃNG
         val scenic = cachedScenicBackdrop?.takeIf { !it.isRecycled }
             ?: decodeDefaultScenicBackdrop(context)?.also { cachedScenicBackdrop = it }
+        val blurred = cachedBlurredBackdrop?.takeIf { !it.isRecycled }
+            ?: scenic?.let { buildBlurredBackdrop(it).also { b -> cachedBlurredBackdrop = b } }
         if (scenic != null) {
             canvas.drawBitmap(scenic, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
         } else {
@@ -2137,10 +2256,11 @@ object DuyBoxTvPresentationEngine {
                 lightPaint = lightPaint,
                 italicPaint = italicPaint,
                 atm = atm,
-                weather = weather
+                weather = weather,
+                blurredBackdrop = blurred
             )
 
-            drawOriginalThreeRowTvHome(canvas, paint, boldPaint, regPaint, width, height, snapshot, context)
+            drawOriginalThreeRowTvHome(canvas, paint, boldPaint, regPaint, width, height, snapshot, context, blurred)
         } else {
             drawSubGridScreen(canvas, paint, boldPaint, width, height, snapshot)
         }
@@ -2205,7 +2325,8 @@ object DuyBoxTvPresentationEngine {
         lightPaint: Paint,
         italicPaint: Paint,
         atm: ProjectedLuxuryAtmosphere,
-        weather: DuyBoxSuperIntelligenceEngine.AmbientWeatherBadge
+        weather: DuyBoxSuperIntelligenceEngine.AmbientWeatherBadge,
+        blurredBackdrop: Bitmap? = null
     ) {
         val cardLeft = 1236f
         val cardRight = 1852f
@@ -2214,21 +2335,19 @@ object DuyBoxTvPresentationEngine {
         val cardW = cardRight - cardLeft // 616f
         val cardRect = RectF(cardLeft, cardTop, cardRight, cardBot)
 
-        // Thẻ Kính Mờ Đếm Ngược Lễ / Tết (Crimson-Amber Frosted Glass chuẩn Hình Mẫu 1)
-        paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            cardLeft, cardTop, cardRight, cardBot,
-            intArrayOf(0xBA3B101C.toInt(), 0xBA241022.toInt(), 0xCC140E1E.toInt()),
-            null,
-            Shader.TileMode.CLAMP
+        // Thẻ Kính Pha Lê Trong Suốt Đếm Ngược Lễ / Tết (~30% alpha + 20px backdrop blur xuyên thấu cảnh nền)
+        drawFrostedCrystalCard(
+            canvas = canvas,
+            paint = paint,
+            blurredBackdrop = blurredBackdrop,
+            rect = cardRect,
+            cornerRadius = 24f,
+            topTintArgb = 0x4A3B101C,
+            botTintArgb = 0x56140E1E,
+            borderTopArgb = 0x99F59E0B.toInt(),
+            borderBotArgb = 0x38F59E0B,
+            borderWidth = 1.5f
         )
-        canvas.drawRoundRect(cardRect, 24f, 24f, paint)
-        paint.shader = null
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.5f
-        paint.color = 0x88F59E0B.toInt()
-        canvas.drawRoundRect(cardRect, 24f, 24f, paint)
-        paint.style = Paint.Style.FILL
 
         italicPaint.textSize = 21f
         italicPaint.color = 0xFFFDE68A.toInt()
@@ -2248,11 +2367,11 @@ object DuyBoxTvPresentationEngine {
             val tx = cardLeft + 22f + i * (tileW + tileGap)
             val tRect = RectF(tx, tileTop, tx + tileW, tileTop + tileH)
             paint.style = Paint.Style.FILL
-            paint.color = 0x7A090D18
+            paint.color = 0x3D090D18
             canvas.drawRoundRect(tRect, 16f, 16f, paint)
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.2f
-            paint.color = 0x33FFFFFF
+            paint.color = 0x44FFFFFF
             canvas.drawRoundRect(tRect, 16f, 16f, paint)
             paint.style = Paint.Style.FILL
 
@@ -2295,13 +2414,18 @@ object DuyBoxTvPresentationEngine {
         val calW = cardW - halfGap - weatherW // 278f
 
         val wRect = RectF(cardLeft, wTop, cardLeft + weatherW, wTop + wH)
-        paint.color = 0x9E0B1220.toInt()
-        canvas.drawRoundRect(wRect, 18f, 18f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.2f
-        paint.color = 0x38FFFFFF
-        canvas.drawRoundRect(wRect, 18f, 18f, paint)
-        paint.style = Paint.Style.FILL
+        drawFrostedCrystalCard(
+            canvas = canvas,
+            paint = paint,
+            blurredBackdrop = blurredBackdrop,
+            rect = wRect,
+            cornerRadius = 18f,
+            topTintArgb = 0x420E172A,
+            botTintArgb = 0x52090F1D,
+            borderTopArgb = 0x62FFFFFF,
+            borderBotArgb = 0x22FFFFFF,
+            borderWidth = 1.2f
+        )
 
         // Icon mặt trời & mây vector tinh tế
         paint.color = 0xFFFBBF24.toInt()
@@ -2313,23 +2437,28 @@ object DuyBoxTvPresentationEngine {
         boldPaint.color = 0xFFFFFFFF.toInt()
         canvas.drawText(weather.tempC, cardLeft + 68f, wTop + 39f, boldPaint)
         regPaint.textSize = 14f
-        regPaint.color = 0xFF93C5FD.toInt()
+        regPaint.color = 0xFFBAE6FD.toInt()
         val cityW = regPaint.measureText(weather.cityVi)
         canvas.drawText(weather.cityVi, cardLeft + weatherW - 16f - cityW, wTop + 34f, regPaint)
         regPaint.textSize = 14f
-        regPaint.color = 0xFFCBD5E1.toInt()
+        regPaint.color = 0xFFE2E8F0.toInt()
         canvas.drawText(ellipsizeText("${weather.conditionVi} · Cảm giác ${weather.feelsC}", regPaint, weatherW - 80f), cardLeft + 68f, wTop + 64f, regPaint)
 
         // Thẻ Lịch Âm Dương & Cảnh Mùa
         val cLeft = cardLeft + weatherW + halfGap
         val cRect = RectF(cLeft, wTop, cLeft + calW, wTop + wH)
-        paint.color = 0x9E0B1220.toInt()
-        canvas.drawRoundRect(cRect, 18f, 18f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.2f
-        paint.color = 0x38FFFFFF
-        canvas.drawRoundRect(cRect, 18f, 18f, paint)
-        paint.style = Paint.Style.FILL
+        drawFrostedCrystalCard(
+            canvas = canvas,
+            paint = paint,
+            blurredBackdrop = blurredBackdrop,
+            rect = cRect,
+            cornerRadius = 18f,
+            topTintArgb = 0x420E172A,
+            botTintArgb = 0x52090F1D,
+            borderTopArgb = 0x62FFFFFF,
+            borderBotArgb = 0x22FFFFFF,
+            borderWidth = 1.2f
+        )
 
         val badgeRect = RectF(cLeft + 14f, wTop + 17f, cLeft + 62f, wTop + 67f)
         paint.shader = LinearGradient(badgeRect.left, badgeRect.top, badgeRect.left, badgeRect.bottom, 0xFFF59E0B.toInt(), 0xFFD97706.toInt(), Shader.TileMode.CLAMP)
@@ -2456,7 +2585,8 @@ object DuyBoxTvPresentationEngine {
         width: Int,
         height: Int,
         snapshot: TvDashboardSnapshot,
-        context: Context?
+        context: Context?,
+        blurredBackdrop: Bitmap? = null
     ) {
         val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
         val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
@@ -2563,45 +2693,30 @@ object DuyBoxTvPresentationEngine {
             val left = marginX + idx * (chW + chGap)
             val rect = RectF(left, chTop, left + chW, chTop + chH)
 
-            val logoSlug = resolveChannelLogoSlug(ch.id.ifBlank { ch.title }).ifEmpty { resolveChannelLogoSlug(ch.title) }
             val logoBmp = loadChannelLogoBitmap(context, ch.id.ifBlank { ch.title })
                 ?: loadChannelLogoBitmap(context, ch.title)
-            val isWhiteGlyphLogo = logoSlug.startsWith("sctv", ignoreCase = true)
-            val useSatinPearl = logoBmp != null && !logoBmp.isRecycled && !isWhiteGlyphLogo
 
-            paint.style = Paint.Style.FILL
-            if (useSatinPearl) {
-                // Thẻ Satin-Pearl Ngọc Trai Mờ cao cấp chuẩn Hình Mẫu 2: tôn rực rỡ logo VTV1..VTV9, HTV7, THVL1, ANTV, QPVN!
-                paint.shader = LinearGradient(
-                    left, chTop, left, chTop + chH,
-                    if (isFocused) 0xFFFFFFFF.toInt() else 0xFFF4F7FB.toInt(),
-                    if (isFocused) 0xFFECF2F9.toInt() else 0xFFE2E8F0.toInt(),
-                    Shader.TileMode.CLAMP
-                )
-            } else {
-                // Logo chữ trắng thuần (SCTV*) hoặc thẻ chữ fallback giữ Kính Đen Sapphire để chữ trắng sắc nét 100%!
-                paint.shader = LinearGradient(
-                    left, chTop, left, chTop + chH,
-                    if (isFocused) 0xF21B3258.toInt() else 0xE60F172A.toInt(),
-                    if (isFocused) 0xEE0F1D38.toInt() else 0xF2080D1A.toInt(),
-                    Shader.TileMode.CLAMP
-                )
-            }
-            canvas.drawRoundRect(rect, 22f, 22f, paint)
-            paint.shader = null
-
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = if (isFocused) 3.8f else if (globalIdx == 0) 1.9f else 1.3f
-            if (isFocused) {
-                paint.shader = LinearGradient(left, chTop, left, chTop + chH, 0xFF00E5FF.toInt(), 0xFFFFFFFF.toInt(), Shader.TileMode.CLAMP)
-            } else if (globalIdx == 0) {
-                paint.color = if (useSatinPearl) 0xFFD97706.toInt() else 0xBBFDE047.toInt()
-            } else {
-                paint.color = if (useSatinPearl) 0xCCFFFFFF.toInt() else 0x44FFFFFF
-            }
-            canvas.drawRoundRect(rect, 22f, 22f, paint)
-            paint.shader = null
-            paint.style = Paint.Style.FILL
+            // Thẻ Kính Pha Lê Trong Suốt ~24% Alpha + 20px Backdrop Blur: xuyên thấu cảnh nền thiên nhiên/mùa lễ hội!
+            drawFrostedCrystalCard(
+                canvas = canvas,
+                paint = paint,
+                blurredBackdrop = blurredBackdrop,
+                rect = rect,
+                cornerRadius = 22f,
+                topTintArgb = if (isFocused) 0x4F1A345C else 0x3D121A2B,
+                botTintArgb = if (isFocused) 0x5910223E else 0x470B1120,
+                borderTopArgb = when {
+                    isFocused -> 0xFF00E5FF.toInt()
+                    globalIdx == 0 -> 0xCCFDE047.toInt()
+                    else -> 0x6EFFFFFF
+                },
+                borderBotArgb = when {
+                    isFocused -> 0xFFFFFFFF.toInt()
+                    globalIdx == 0 -> 0x55FDE047
+                    else -> 0x24FFFFFF
+                },
+                borderWidth = if (isFocused) 3.6f else if (globalIdx == 0) 1.8f else 1.35f
+            )
 
             if (logoBmp != null && !logoBmp.isRecycled) {
                 val maxLW = chW * 0.62f
@@ -2610,37 +2725,43 @@ object DuyBoxTvPresentationEngine {
                 val lw = logoBmp.width * sc
                 val lh = logoBmp.height * sc
                 val lx = left + (chW - lw) / 2f
-                val ly = chTop + 15f + (maxLH - lh) / 2f
+                val ly = chTop + 13f + (maxLH - lh) / 2f
+                canvas.drawBitmap(logoBmp, null, RectF(lx, ly + 2.4f, lx + lw, ly + lh + 2.4f), logoDropShadowPaint)
                 canvas.drawBitmap(logoBmp, null, RectF(lx, ly, lx + lw, ly + lh), paint)
             } else {
                 val callSign = ch.title.replace(" HD", "", true).take(8)
-                val badgeRect = RectF(left + 32f, chTop + 19f, left + chW - 32f, chTop + 67f)
+                val badgeRect = RectF(left + 32f, chTop + 17f, left + chW - 32f, chTop + 65f)
                 paint.shader = LinearGradient(
                     badgeRect.left, badgeRect.top, badgeRect.right, badgeRect.bottom,
-                    if (callSign.startsWith("VTV", true)) 0xFFB91C1C.toInt() else 0xFF0F766E.toInt(),
-                    0xFF0F172A.toInt(),
+                    if (callSign.startsWith("VTV", true)) 0x7AB91C1C else 0x7A0F766E,
+                    0x660F172A,
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawRoundRect(badgeRect, 12f, 12f, paint)
                 paint.shader = null
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.3f
+                paint.color = 0x77FFFFFF
+                canvas.drawRoundRect(badgeRect, 12f, 12f, paint)
+                paint.style = Paint.Style.FILL
                 boldPaint.textSize = 20.5f
                 boldPaint.color = 0xFFFFFFFF.toInt()
                 val tw = boldPaint.measureText(callSign)
-                canvas.drawText(callSign, left + (chW - tw) / 2f, chTop + 50f, boldPaint)
+                canvas.drawText(callSign, left + (chW - tw) / 2f, chTop + 48f, boldPaint)
             }
 
-            val labelText = if (globalIdx == 0) "★ ${ch.title}" else "${globalIdx + 1}. ${ch.title}"
-            boldPaint.textSize = 15f
-            boldPaint.color = when {
-                useSatinPearl && globalIdx == 0 -> 0xFFB45309.toInt()
-                useSatinPearl -> 0xFF0F172A.toInt()
-                globalIdx == 0 -> 0xFFFDE047.toInt()
-                else -> 0xF0F8FAFC.toInt()
-            }
-            canvas.drawText(ellipsizeText(labelText, boldPaint, chW - 40f), left + 15f, chTop + chH - 16f, boldPaint)
+            // Viên nang kính khói siêu gọn ôm sát nhãn kênh (>= 6.6:1 WCAG contrast ngay cả trên nền tuyết trắng!)
+            val labelText = ellipsizeText(if (globalIdx == 0) "★ ${ch.title}" else "${globalIdx + 1}. ${ch.title}", boldPaint.apply { textSize = 14.5f }, chW - 50f)
+            val pillRight = (left + 10f + boldPaint.measureText(labelText) + 34f).coerceAtMost(left + chW - 10f)
+            val lblPill = RectF(left + 10f, chTop + chH - 32f, pillRight, chTop + chH - 8f)
+            paint.style = Paint.Style.FILL
+            paint.color = 0xB30D1424.toInt()
+            canvas.drawRoundRect(lblPill, 9f, 9f, paint)
+            boldPaint.color = if (globalIdx == 0) 0xFFFDE047.toInt() else 0xFFFFFFFF.toInt()
+            canvas.drawText(labelText, left + 17f, chTop + chH - 15f, boldPaint)
 
-            paint.color = if (isFocused) 0xFF10B981.toInt() else 0xFFDC2626.toInt()
-            canvas.drawCircle(left + chW - 17f, chTop + chH - 21f, 4.8f, paint)
+            paint.color = if (isFocused) 0xFF10B981.toInt() else 0xFFEF4444.toInt()
+            canvas.drawCircle(pillRight - 11f, chTop + chH - 20f, 4.4f, paint)
         }
 
         // --- KỆ 2: LỊCH BÓNG ĐÁ TRỰC TIẾP (5 CỘT ĐỐI XỨNG TUYỆT ĐỐI X = 68 .. 1852, Y = 742 .. 864) ---
@@ -2676,34 +2797,36 @@ object DuyBoxTvPresentationEngine {
                 val left = marginX + idx * (mW + mGap)
                 val rect = RectF(left, mTop, left + mW, mTop + mH)
 
-                paint.style = Paint.Style.FILL
-                paint.shader = LinearGradient(
-                    left, mTop, left, mTop + mH,
-                    when {
-                        isFocused -> 0xF21B336B.toInt()
-                        match.isLive -> 0xE2240E16.toInt()
-                        else -> 0xE00B111E.toInt()
+                drawFrostedCrystalCard(
+                    canvas = canvas,
+                    paint = paint,
+                    blurredBackdrop = blurredBackdrop,
+                    rect = rect,
+                    cornerRadius = 22f,
+                    topTintArgb = when {
+                        isFocused -> 0x521B336B
+                        match.isLive -> 0x452A101A
+                        else -> 0x40121A2B
                     },
-                    0xEE050811.toInt(),
-                    Shader.TileMode.CLAMP
+                    botTintArgb = when {
+                        isFocused -> 0x5C0F1F44
+                        match.isLive -> 0x52140B14
+                        else -> 0x4D0A101E
+                    },
+                    borderTopArgb = when {
+                        isFocused -> 0xFFFFFFFF.toInt()
+                        match.isLive -> 0xCCEF4444.toInt()
+                        else -> 0x68FFFFFF
+                    },
+                    borderBotArgb = when {
+                        isFocused -> 0xFFFBBF24.toInt()
+                        match.isLive -> 0x38EF4444
+                        else -> 0x22FFFFFF
+                    },
+                    borderWidth = if (isFocused) 3.4f else 1.35f
                 )
-                canvas.drawRoundRect(rect, 22f, 22f, paint)
-                paint.shader = null
 
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = if (isFocused) 3.4f else 1.3f
-                if (isFocused) {
-                    paint.shader = LinearGradient(left, mTop, left, mTop + mH, 0xFFFFFFFF.toInt(), 0xFFFBBF24.toInt(), Shader.TileMode.CLAMP)
-                } else if (match.isLive) {
-                    paint.shader = LinearGradient(left, mTop, left, mTop + mH, 0xCCEF4444.toInt(), 0x33EF4444, Shader.TileMode.CLAMP)
-                } else {
-                    paint.shader = LinearGradient(left, mTop, left, mTop + mH, 0x58FFFFFF, 0x18FFFFFF, Shader.TileMode.CLAMP)
-                }
-                canvas.drawRoundRect(rect, 22f, 22f, paint)
-                paint.shader = null
-                paint.style = Paint.Style.FILL
-
-                val badgeBg = if (match.isLive) 0xFFDC2626.toInt() else 0xFF0284C7.toInt()
+                val badgeBg = if (match.isLive) 0xD9DC2626.toInt() else 0xCC0284C7.toInt()
                 val badgeLbl = if (match.isLive) "● LIVE ${match.kickoffTime}" else match.kickoffTime.ifBlank { "HÔM NAY" }
                 boldPaint.textSize = 13.5f
                 val bRect = RectF(left + 16f, mTop + 13f, left + 16f + boldPaint.measureText(badgeLbl) + 18f, mTop + 36f)
@@ -2715,7 +2838,8 @@ object DuyBoxTvPresentationEngine {
                 val blvBase = match.commentator.ifBlank { "Kho Gà TV" }.take(14)
                 val blv = if (match.serverCount > 1) "$blvBase · ${match.serverCount} link" else blvBase
                 boldPaint.textSize = 13f
-                boldPaint.color = 0xFFFBBF24.toInt()
+                boldPaint.setShadowLayer(6f, 0f, 1.8f, 0xCC000000.toInt())
+                boldPaint.color = 0xFFFDE047.toInt()
                 val blvW = boldPaint.measureText(blv)
                 canvas.drawText(blv, left + mW - 16f - blvW, mTop + 29.5f, boldPaint)
 
@@ -2724,22 +2848,28 @@ object DuyBoxTvPresentationEngine {
                 canvas.drawText(ellipsizeText(match.homeTeam, boldPaint, mW - 32f), left + 16f, mTop + 71f, boldPaint)
 
                 boldPaint.textSize = 17f
-                boldPaint.color = 0xFFBAE6FD.toInt()
+                boldPaint.color = 0xFFE0F2FE.toInt()
                 canvas.drawText(ellipsizeText("vs ${match.awayTeam}", boldPaint, mW - 92f), left + 16f, mTop + 103f, boldPaint)
 
                 boldPaint.textSize = 14f
-                boldPaint.color = if (isFocused) 0xFF00E676.toInt() else 0xB8FFFFFF.toInt()
+                boldPaint.color = if (isFocused) 0xFF00E676.toInt() else 0xE6FFFFFF.toInt()
                 canvas.drawText("XEM ▸", left + mW - 66f, mTop + 103f, boldPaint)
+                boldPaint.clearShadowLayer()
             }
         } else {
             val barRect = RectF(marginX, mTop, marginX + contentW, mTop + mH)
-            paint.color = 0xD80A101E.toInt()
-            canvas.drawRoundRect(barRect, 22f, 22f, paint)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.4f
-            paint.color = 0x44FFFFFF
-            canvas.drawRoundRect(barRect, 22f, 22f, paint)
-            paint.style = Paint.Style.FILL
+            drawFrostedCrystalCard(
+                canvas = canvas,
+                paint = paint,
+                blurredBackdrop = blurredBackdrop,
+                rect = barRect,
+                cornerRadius = 22f,
+                topTintArgb = 0x3D121A2B,
+                botTintArgb = 0x4A0A101E,
+                borderTopArgb = 0x62FFFFFF,
+                borderBotArgb = 0x22FFFFFF,
+                borderWidth = 1.4f
+            )
             boldPaint.textSize = 18.5f
             boldPaint.color = 0xEEFFFFFF.toInt()
             canvas.drawText("Đang đồng bộ lịch thi đấu trực tiếp từ 6 nguồn thể thao HD (Kho Gà · Xôi Chè · CooCaa)...", marginX + 26f, mTop + 67f, boldPaint)
@@ -2772,142 +2902,146 @@ object DuyBoxTvPresentationEngine {
             val left = marginX + idx * (aW + aGap)
             val rect = RectF(left, aTop, left + aW, aTop + aH)
 
-            paint.style = Paint.Style.FILL
+            // Nền kính pha lê trong suốt đồng nhất cho CẢ 7 Ô (kể cả YouTube — xóa bỏ ô trắng đục che cảnh nền!)
+            drawFrostedCrystalCard(
+                canvas = canvas,
+                paint = paint,
+                blurredBackdrop = blurredBackdrop,
+                rect = rect,
+                cornerRadius = 22f,
+                topTintArgb = if (isFocused) 0x4F1A345C else 0x3D121A2B,
+                botTintArgb = if (isFocused) 0x5910223E else 0x470B1120,
+                borderTopArgb = if (isFocused) 0xFFFFFFFF.toInt() else 0x6EFFFFFF,
+                borderBotArgb = if (isFocused) 0xFF38BDF8.toInt() else 0x24FFFFFF,
+                borderWidth = if (isFocused) 3.4f else 1.35f
+            )
+
             if (app.id == "youtube") {
-                // Thẻ Satin Pearl chống chói OLED (chuẩn màn hình gốc Hình 1)
-                paint.shader = LinearGradient(
-                    left, aTop, left, aTop + aH,
-                    if (isFocused) 0xFFFFFFFF.toInt() else 0xFFF1F5F9.toInt(),
-                    if (isFocused) 0xFFF1F5F9.toInt() else 0xFFE2E8F0.toInt(),
-                    Shader.TileMode.CLAMP
-                )
-                canvas.drawRoundRect(rect, 22f, 22f, paint)
+                val icX = left + aW / 2f
+                val icY = aTop + 42f
+                val ytBox = RectF(icX - 27f, icY - 19f, icX + 27f, icY + 19f)
+                paint.style = Paint.Style.FILL
+                paint.shader = LinearGradient(ytBox.left, ytBox.top, ytBox.right, ytBox.bottom, 0xA8FF1E1E.toInt(), 0xBDCC0000.toInt(), Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(ytBox, 11f, 11f, paint)
                 paint.shader = null
-                val iconLeft = left + 30f
-                val iconTop = aTop + (aH - 36f) / 2f
-                paint.color = 0xFFFF0000.toInt()
-                canvas.drawRoundRect(RectF(iconLeft, iconTop, iconLeft + 50f, iconTop + 36f), 10f, 10f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.5f
+                paint.color = 0xAAFF9E9E.toInt()
+                canvas.drawRoundRect(ytBox, 11f, 11f, paint)
+                paint.style = Paint.Style.FILL
                 val tri = Path().apply {
-                    moveTo(iconLeft + 19f, iconTop + 10f)
-                    lineTo(iconLeft + 19f, iconTop + 26f)
-                    lineTo(iconLeft + 35f, iconTop + 18f)
+                    moveTo(icX - 6f, icY - 8.5f)
+                    lineTo(icX - 6f, icY + 8.5f)
+                    lineTo(icX + 9.5f, icY)
                     close()
                 }
                 paint.color = 0xFFFFFFFF.toInt()
                 canvas.drawPath(tri, paint)
-                boldPaint.textSize = 25.5f
-                boldPaint.color = 0xFF0F172A.toInt()
-                canvas.drawText("YouTube", iconLeft + 62f, aTop + aH / 2f + 9f, boldPaint)
-            } else {
-                // Nền kính đen OLED Obsidian Smoked Glass đồng nhất cho toàn bộ 6 ô còn lại (y hệt dock gốc trên Sony/SHIELD!)
-                paint.shader = LinearGradient(
-                    left, aTop, left, aTop + aH,
-                    if (isFocused) 0xF2172B4D.toInt() else 0xE60B101D.toInt(),
-                    if (isFocused) 0xEE0C182E.toInt() else 0xF4050810.toInt(),
-                    Shader.TileMode.CLAMP
+
+                boldPaint.textSize = 17.5f
+                val tw = boldPaint.measureText("YouTube")
+                val lblPill = RectF(icX - tw / 2f - 12f, aTop + 79f, icX + tw / 2f + 12f, aTop + 105f)
+                paint.color = 0xB30D1424.toInt()
+                canvas.drawRoundRect(lblPill, 8.5f, 8.5f, paint)
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawText("YouTube", icX - tw / 2f, aTop + 98f, boldPaint)
+            } else if (app.id == "duytv_cinema") {
+                boldPaint.textSize = 29.5f
+                boldPaint.setShadowLayer(8f, 0f, 2f, 0xCC000000.toInt())
+                val dW = boldPaint.measureText("DUY")
+                val tW = boldPaint.measureText("TV")
+                val startX = left + (aW - (dW + tW)) / 2f
+                boldPaint.color = 0xFFFF2A35.toInt()
+                canvas.drawText("DUY", startX, aTop + 53f, boldPaint)
+                boldPaint.color = 0xFF38BDF8.toInt()
+                canvas.drawText("TV", startX + dW, aTop + 53f, boldPaint)
+                boldPaint.clearShadowLayer()
+                val tagLbl = "4K · 8K ULTRA"
+                boldPaint.textSize = 12.5f
+                val pillW = boldPaint.measureText(tagLbl) + 28f
+                drawPill(
+                    canvas, paint, boldPaint,
+                    x = left + (aW - pillW) / 2f, y = aTop + 71f,
+                    label = tagLbl,
+                    bgColor = 0x990D182C.toInt(),
+                    borderColor = 0xBB38BDF8.toInt(),
+                    fontPx = 12.5f,
+                    textColor = 0xFFBAE6FD.toInt(),
+                    borderWidth = 1.2f
                 )
-                canvas.drawRoundRect(rect, 22f, 22f, paint)
-                paint.shader = null
-
-                if (app.id == "duytv_cinema") {
-                    boldPaint.textSize = 29.5f
-                    val dW = boldPaint.measureText("DUY")
-                    val tW = boldPaint.measureText("TV")
-                    val startX = left + (aW - (dW + tW)) / 2f
-                    boldPaint.color = 0xFFE50914.toInt()
-                    canvas.drawText("DUY", startX, aTop + 53f, boldPaint)
-                    boldPaint.color = 0xFF38BDF8.toInt()
-                    canvas.drawText("TV", startX + dW, aTop + 53f, boldPaint)
-                    val tagLbl = "4K · 8K ULTRA"
-                    boldPaint.textSize = 12.5f
-                    val pillW = boldPaint.measureText(tagLbl) + 28f
-                    drawPill(
-                        canvas, paint, boldPaint,
-                        x = left + (aW - pillW) / 2f, y = aTop + 69f,
-                        label = tagLbl,
-                        bgColor = 0x2E38BDF8,
-                        borderColor = 0xAA38BDF8.toInt(),
-                        fontPx = 12.5f,
-                        textColor = 0xFF7DD3FC.toInt(),
-                        borderWidth = 1.2f
-                    )
-                } else {
-                    val (gradTop, gradBot) = when (app.id) {
-                        "theater" -> 0xFFFB7185.toInt() to 0xFFE11D48.toInt()
-                        "series" -> 0xFF38BDF8.toInt() to 0xFF0284C7.toInt()
-                        "livetv_all" -> 0xFF34D399.toInt() to 0xFF059669.toInt()
-                        "bolero" -> 0xFFFBBF24.toInt() to 0xFFD97706.toInt()
-                        else -> 0xFF94A3B8.toInt() to 0xFF475569.toInt()
-                    }
-                    val icX = left + aW / 2f
-                    val icY = aTop + 43f
-                    val badgeBox = RectF(icX - 24f, icY - 21f, icX + 24f, icY + 21f)
-                    paint.shader = LinearGradient(badgeBox.left, badgeBox.top, badgeBox.right, badgeBox.bottom, gradTop, gradBot, Shader.TileMode.CLAMP)
-                    canvas.drawRoundRect(badgeBox, 13f, 13f, paint)
-                    paint.shader = null
-
-                    paint.style = Paint.Style.STROKE
-                    paint.strokeWidth = 2.2f
-                    paint.color = 0xFFFFFFFF.toInt()
-                    when (app.id) {
-                        "theater" -> {
-                            canvas.drawLine(icX - 15f, icY - 8f, icX + 15f, icY - 8f, paint)
-                            paint.style = Paint.Style.FILL
-                            val pTri = Path().apply {
-                                moveTo(icX - 5f, icY - 1f)
-                                lineTo(icX - 5f, icY + 12f)
-                                lineTo(icX + 8.5f, icY + 5.5f)
-                                close()
-                            }
-                            canvas.drawPath(pTri, paint)
-                        }
-                        "series" -> {
-                            canvas.drawRoundRect(RectF(icX - 13f, icY - 8f, icX + 13f, icY + 10f), 3.5f, 3.5f, paint)
-                            canvas.drawLine(icX - 8f, icY - 13f, icX + 8f, icY - 13f, paint)
-                        }
-                        "livetv_all" -> {
-                            canvas.drawRoundRect(RectF(icX - 13f, icY - 6.5f, icX + 13f, icY + 10.5f), 3.5f, 3.5f, paint)
-                            canvas.drawLine(icX - 6.5f, icY - 14f, icX, icY - 6.5f, paint)
-                            canvas.drawLine(icX + 6.5f, icY - 14f, icX, icY - 6.5f, paint)
-                        }
-                        "bolero" -> {
-                            canvas.drawCircle(icX, icY, 11.5f, paint)
-                            paint.style = Paint.Style.FILL
-                            canvas.drawCircle(icX, icY, 3.8f, paint)
-                        }
-                        else -> {
-                            canvas.drawCircle(icX, icY, 8f, paint)
-                            for (deg in 0 until 360 step 45) {
-                                val rad = Math.toRadians(deg.toDouble())
-                                canvas.drawLine(
-                                    icX + kotlin.math.cos(rad).toFloat() * 8f,
-                                    icY + kotlin.math.sin(rad).toFloat() * 8f,
-                                    icX + kotlin.math.cos(rad).toFloat() * 12.5f,
-                                    icY + kotlin.math.sin(rad).toFloat() * 12.5f,
-                                    paint
-                                )
-                            }
-                        }
-                    }
-                    paint.style = Paint.Style.FILL
-
-                    boldPaint.textSize = 17.5f
-                    boldPaint.color = 0xFFF8FAFC.toInt()
-                    val tw = boldPaint.measureText(app.title)
-                    canvas.drawText(app.title, left + (aW - tw) / 2f, aTop + 98f, boldPaint)
-                }
-            }
-
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = if (isFocused) 3.4f else 1.3f
-            if (isFocused) {
-                paint.shader = LinearGradient(left, aTop, left, aTop + aH, 0xFFFFFFFF.toInt(), 0xFF38BDF8.toInt(), Shader.TileMode.CLAMP)
             } else {
-                paint.shader = LinearGradient(left, aTop, left, aTop + aH, 0x58FFFFFF, 0x18FFFFFF, Shader.TileMode.CLAMP)
+                // Huy hiệu Icon Pha Lê Ngọc Trong Suốt (~36% tint + viền sáng neon-pastel) thay cho khối hộp đục!
+                val (jewelFill, jewelBorder) = when (app.id) {
+                    "theater" -> 0x5CFA3E68 to 0xCCFDA4AF.toInt()
+                    "series" -> 0x5C0EA5E9 to 0xCC7DD3FC.toInt()
+                    "livetv_all" -> 0x5C10B981 to 0xCC6EE7B7.toInt()
+                    "bolero" -> 0x5CF59E0B to 0xCCFDE047.toInt()
+                    else -> 0x5C64748B to 0xCCBAE6FD.toInt()
+                }
+                val icX = left + aW / 2f
+                val icY = aTop + 42f
+                val badgeBox = RectF(icX - 24f, icY - 20f, icX + 24f, icY + 20f)
+                paint.style = Paint.Style.FILL
+                paint.color = jewelFill
+                canvas.drawRoundRect(badgeBox, 13f, 13f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.7f
+                paint.color = jewelBorder
+                canvas.drawRoundRect(badgeBox, 13f, 13f, paint)
+
+                paint.strokeWidth = 2.2f
+                paint.color = 0xFFFFFFFF.toInt()
+                when (app.id) {
+                    "theater" -> {
+                        canvas.drawLine(icX - 15f, icY - 8f, icX + 15f, icY - 8f, paint)
+                        paint.style = Paint.Style.FILL
+                        val pTri = Path().apply {
+                            moveTo(icX - 5f, icY - 1f)
+                            lineTo(icX - 5f, icY + 12f)
+                            lineTo(icX + 8.5f, icY + 5.5f)
+                            close()
+                        }
+                        canvas.drawPath(pTri, paint)
+                    }
+                    "series" -> {
+                        canvas.drawRoundRect(RectF(icX - 13f, icY - 8f, icX + 13f, icY + 10f), 3.5f, 3.5f, paint)
+                        canvas.drawLine(icX - 8f, icY - 13f, icX + 8f, icY - 13f, paint)
+                    }
+                    "livetv_all" -> {
+                        canvas.drawRoundRect(RectF(icX - 13f, icY - 6.5f, icX + 13f, icY + 10.5f), 3.5f, 3.5f, paint)
+                        canvas.drawLine(icX - 6.5f, icY - 14f, icX, icY - 6.5f, paint)
+                        canvas.drawLine(icX + 6.5f, icY - 14f, icX, icY - 6.5f, paint)
+                    }
+                    "bolero" -> {
+                        canvas.drawCircle(icX, icY, 11.5f, paint)
+                        paint.style = Paint.Style.FILL
+                        canvas.drawCircle(icX, icY, 3.8f, paint)
+                    }
+                    else -> {
+                        canvas.drawCircle(icX, icY, 8f, paint)
+                        for (deg in 0 until 360 step 45) {
+                            val rad = Math.toRadians(deg.toDouble())
+                            canvas.drawLine(
+                                icX + kotlin.math.cos(rad).toFloat() * 8f,
+                                icY + kotlin.math.sin(rad).toFloat() * 8f,
+                                icX + kotlin.math.cos(rad).toFloat() * 12.5f,
+                                icY + kotlin.math.sin(rad).toFloat() * 12.5f,
+                                paint
+                            )
+                        }
+                    }
+                }
+                paint.style = Paint.Style.FILL
+
+                boldPaint.textSize = 16.5f
+                val tw = boldPaint.measureText(app.title)
+                val pillHalf = (tw / 2f + 11f).coerceAtMost(aW / 2f - 8f)
+                val lblPill = RectF(icX - pillHalf, aTop + 79f, icX + pillHalf, aTop + 105f)
+                paint.color = 0xB30D1424.toInt()
+                canvas.drawRoundRect(lblPill, 8.5f, 8.5f, paint)
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawText(ellipsizeText(app.title, boldPaint, pillHalf * 2f - 14f), icX - tw.coerceAtMost(pillHalf * 2f - 14f) / 2f, aTop + 98f, boldPaint)
             }
-            canvas.drawRoundRect(rect, 22f, 22f, paint)
-            paint.shader = null
-            paint.style = Paint.Style.FILL
         }
 
         // Thanh hướng dẫn phím tắt & chuột máy tính tinh tế ở góc phải đáy (chuẩn Hình Mẫu 1)
