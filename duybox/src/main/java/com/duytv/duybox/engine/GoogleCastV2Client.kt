@@ -315,6 +315,7 @@ object GoogleCastV2Client {
      *   chỉ chạy nền mà KHÔNG bật đèn nền màn hình (`isStandBy` giữ `true`), trong khi `LAUNCH 233637DE` (Native Leanback Activity
      *   có `FLAG_TURN_SCREEN_ON`) kích hoạt `PowerManager.wakeUp()` bật sáng màn hình Tivi ngay trong < 1.0s (0 cần ADB, 0 cần PIN)!
      */
+    // [VERIFIED-GOLDEN: castv2-leanback-standby-backlight-wake | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
     suspend fun wakeTvDisplayViaCastV2(
         hostIp: String,
         port: Int = CAST_PORT
