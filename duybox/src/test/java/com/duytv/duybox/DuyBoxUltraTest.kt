@@ -1919,5 +1919,101 @@ class DuyBoxUltraTest {
         assertEquals(2, restoredWs[1].savedTabIndex)
         assertEquals(4, restoredWs[2].savedTabIndex)
         assertEquals("Phòng Khách · SHIELD TV", restoredWs[0].displayName)
+
+        // 31. v6.1.0: 2-Phone Multi-Floor Bluetooth Mesh Dedup (Staircase Echo Guard + Rapid Intentional Click Pass-Through),
+        // CORS Redirect Token Cache TTL & Bose 100% Full Audio Engine
+        val seenEv = mutableMapOf<String, Long>()
+        val seenOrigins = mutableMapOf<String, Pair<String, Long>>()
+
+        // (a) Cú bấm đầu tiên từ Z Flip3 Lầu 2 (192.168.1.240) -> CHẤP NHẬN
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.shouldAcceptMeshKeyEventPure(
+                eventId = "ev-101",
+                originTag = "192.168.1.240",
+                descriptorOrFloor = "desc-bt-floor2",
+                keyToken = "CH_UP",
+                hopTtl = 3,
+                nowMs = 10_000L,
+                seenEvents = seenEv,
+                seenKeyOrigins = seenOrigins
+            )
+        )
+        // (b) Cùng eventId lặp lại qua multi-hop -> CHẶN 100%
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.shouldAcceptMeshKeyEventPure(
+                eventId = "ev-101",
+                originTag = "192.168.1.240",
+                descriptorOrFloor = "desc-bt-floor2",
+                keyToken = "CH_UP",
+                hopTtl = 2,
+                nowMs = 10_015L,
+                seenEvents = seenEv,
+                seenKeyOrigins = seenOrigins
+            )
+        )
+        // (c) Cầu thang thu kép: cùng phím CH_UP từ máy khác (LOCAL_MASTER) trong 120ms (< 420ms) -> CHẶN bản sao!
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.shouldAcceptMeshKeyEventPure(
+                eventId = "ev-102-echo",
+                originTag = "LOCAL_MASTER",
+                descriptorOrFloor = "desc-bt-floor2",
+                keyToken = "CH_UP",
+                hopTtl = 3,
+                nowMs = 10_120L,
+                seenEvents = seenEv,
+                seenKeyOrigins = seenOrigins
+            )
+        )
+        // (d) Người dùng chủ động bấm liên tiếp nhanh (180ms/lần) trên CÙNG Z Flip3 Lầu 2 (khác eventId) -> CHO QUA 100% không nuốt phím!
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.shouldAcceptMeshKeyEventPure(
+                eventId = "ev-103-rapid",
+                originTag = "192.168.1.240",
+                descriptorOrFloor = "desc-bt-floor2",
+                keyToken = "CH_UP",
+                hopTtl = 3,
+                nowMs = 10_180L,
+                seenEvents = seenEv,
+                seenKeyOrigins = seenOrigins
+            )
+        )
+        // (e) hopTtl = 0 -> CHẶN vòng lặp vô hạn
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.shouldAcceptMeshKeyEventPure(
+                eventId = "ev-104",
+                originTag = "192.168.1.240",
+                descriptorOrFloor = "desc-bt-floor2",
+                keyToken = "OK",
+                hopTtl = 0,
+                nowMs = 12_000L,
+                seenEvents = seenEv,
+                seenKeyOrigins = seenOrigins
+            )
+        )
+        assertEquals("CH_UP", com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.mapAndroidKeyCodeToMeshKeyTokenPure(android.view.KeyEvent.KEYCODE_CHANNEL_UP))
+        assertEquals("7", com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.mapAndroidKeyCodeToMeshKeyTokenPure(android.view.KeyEvent.KEYCODE_7))
+
+        // (f) Instant Zap CORS Cache TTL: Link chuyển hướng token ngắn hạn (302) cache 90s; link CDN tĩnh cache 10 phút
+        assertEquals(
+            90_000L,
+            com.duytv.duybox.engine.DuyBoxRouterRelayEngine.computeCorsCacheTtlMsPure(
+                "https://freem3u.xyz/vtv1.m3u8",
+                "https://ec02.tv360.vn/token/index.m3u8"
+            )
+        )
+        assertEquals(
+            600_000L,
+            com.duytv.duybox.engine.DuyBoxRouterRelayEngine.computeCorsCacheTtlMsPure(
+                "https://s1.phim1280.tv/20231230/index.m3u8",
+                "https://s1.phim1280.tv/20231230/index.m3u8"
+            )
+        )
+
+        // (g) Bose Full 100% Audio mặc định bật sẵn cho Tivi SHARP (192.168.1.169) & cho phép bật/tắt động
+        assertTrue(com.duytv.duybox.engine.GoogleCastV2Client.isExternalSpeakerFullAudioEnabled("192.168.1.169"))
+        com.duytv.duybox.engine.GoogleCastV2Client.setExternalSpeakerFullAudio("192.168.1.250", true, 1.0)
+        assertTrue(com.duytv.duybox.engine.GoogleCastV2Client.isExternalSpeakerFullAudioEnabled("192.168.1.250"))
+        com.duytv.duybox.engine.GoogleCastV2Client.setExternalSpeakerFullAudio("192.168.1.250", false)
+        assertFalse(com.duytv.duybox.engine.GoogleCastV2Client.isExternalSpeakerFullAudioEnabled("192.168.1.250"))
     }
 }

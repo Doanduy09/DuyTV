@@ -14,6 +14,7 @@ local ROUTER_NAME = arg[3] or "DOANDUY-AX6600"
 local CACHE_DIR = "/tmp/duybox_relay_cache"
 local STAT_HITS_FILE = CACHE_DIR .. "/_hits.cnt"
 local STAT_REQS_FILE = CACHE_DIR .. "/_reqs.cnt"
+local STAT_BYTES_FILE = CACHE_DIR .. "/_bytes.cnt"
 local MAX_CACHE_SEG_BYTES = 2621440 -- 2.5 MB per cached segment
 local MAX_CACHE_FILES = 8           -- <= 20 MB total tmpfs RAM
 local SEG_CACHE_TTL_SEC = 15
@@ -37,6 +38,40 @@ local function bump_counter(path)
   n = n + 1
   fs.writefile(path, tostring(n))
   return n
+end
+
+local function add_counter(path, delta)
+  local n = 0
+  local raw = fs.readfile(path)
+  if raw then n = tonumber(raw) or 0 end
+  n = n + (tonumber(delta) or 0)
+  fs.writefile(path, string.format("%.0f", n))
+  return n
+end
+
+local function read_router_telemetry()
+  local load1, load5 = 0, 0
+  local lraw = fs.readfile("/proc/loadavg")
+  if lraw then
+    local a, b = lraw:match("^([%d%.]+)%s+([%d%.]+)")
+    load1 = tonumber(a) or 0
+    load5 = tonumber(b) or 0
+  end
+  local mem_tot, mem_avail = 0, 0
+  local mraw = fs.readfile("/proc/meminfo")
+  if mraw then
+    mem_tot = math.floor((tonumber(mraw:match("MemTotal:%s*(%d+)")) or 0) / 1024)
+    mem_avail = math.floor((tonumber(mraw:match("MemAvailable:%s*(%d+)")) or 0) / 1024)
+  end
+  local max_temp_c = 0
+  for z = 0, 6 do
+    local traw = fs.readfile(string.format("/sys/class/thermal/thermal_zone%d/temp", z))
+    if traw then
+      local v = (tonumber(traw) or 0) / 1000.0
+      if v > max_temp_c and v < 130 then max_temp_c = v end
+    end
+  end
+  return load1, load5, mem_tot, math.max(0, mem_tot - mem_avail), mem_avail, tonumber(string.format("%.1f", max_temp_c)) or 0
 end
 
 local function read_counter(path)
@@ -469,6 +504,7 @@ local function handle_proxy(sock, method, raw_path, req_headers)
       os.rename(tmp_c, cache_dat)
       prune_cache_if_needed()
     end
+    add_counter(STAT_BYTES_FILE, total_sz)
   end
 
   rpipe:close()
@@ -509,14 +545,23 @@ local function handle_client(client, peer_ip)
   end
 
   if method == "GET" and raw_path == "/status" then
+    local l1, l5, mtot, mused, mavail, t_soc = read_router_telemetry()
     local body = cjson.encode({
       status = "ok",
       service = "DuyBox-Router-Edge-Relay",
+      version = "2.0",
       router = ROUTER_NAME,
       ip = BIND_IP,
       port = BIND_PORT,
+      cpu_load_1m = l1,
+      cpu_load_5m = l5,
+      mem_total_mb = mtot,
+      mem_used_mb = mused,
+      mem_avail_mb = mavail,
+      soc_temp_c = t_soc,
       total_requests = read_counter(STAT_REQS_FILE),
       cache_hits = read_counter(STAT_HITS_FILE),
+      total_bytes_relayed = read_counter(STAT_BYTES_FILE),
       cache_dir = CACHE_DIR
     })
     send_simple(client, 200, "OK", "application/json; charset=utf-8", body)

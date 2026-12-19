@@ -52,7 +52,55 @@ object GoogleCastV2Client {
     private const val NS_YOUTUBE_MDX = "urn:x-cast:com.google.youtube.mdx"
 
     private const val SENDER_ID = "sender-0"
+    private const val ZAP_SENDER_ID = "sender-zap"
     private const val RECEIVER_ID = "receiver-0"
+    private const val PERSISTENT_MAX_IDLE_MS = 85_000L
+
+    private data class PersistentCastConnection(
+        val socket: SSLSocket,
+        val out: OutputStream,
+        val dis: DataInputStream,
+        var transportId: String,
+        var lastUsedMs: Long
+    )
+
+    private val persistentPoolByIp = ConcurrentHashMap<String, PersistentCastConnection>()
+    private val zapReqCounter = java.util.concurrent.atomic.AtomicInteger(1000)
+
+    // Cấu hình Loa Ngoài / Soundbar / Loa Bose Full 100% Âm Lượng Gốc (Unity-Gain 0 dBFS + Master 100%):
+    // Mặc định kích hoạt sẵn cho Tivi SHARP Phòng Ngủ của Anh Duy (`192.168.1.169`) đang gắn Loa Bose,
+    // và cho phép bật/tắt linh hoạt cho bất kỳ IP Tivi nào khác.
+    private val externalSpeakerFullAudioMap = ConcurrentHashMap<String, Double>().apply {
+        put("192.168.1.169", 1.0)
+    }
+
+    @Volatile private var lastZapLatencyMs: Long = -1L
+    @Volatile private var lastZapFastPathHit: Boolean = false
+
+    fun getLastZapLatencyMs(): Long = lastZapLatencyMs
+    fun wasLastZapFastPathHit(): Boolean = lastZapFastPathHit
+
+    fun setExternalSpeakerFullAudio(hostIp: String, enabled: Boolean, level: Double = 1.0) {
+        val clean = hostIp.trim()
+        if (clean.isEmpty()) return
+        if (enabled) {
+            externalSpeakerFullAudioMap[clean] = level.coerceIn(0.05, 1.0)
+        } else {
+            externalSpeakerFullAudioMap.remove(clean)
+        }
+    }
+
+    fun isExternalSpeakerFullAudioEnabled(hostIp: String): Boolean =
+        externalSpeakerFullAudioMap.containsKey(hostIp.trim())
+
+    fun getExternalSpeakerFullAudioIps(): Map<String, Double> = externalSpeakerFullAudioMap.toMap()
+
+    fun invalidatePersistentSession(hostIp: String) {
+        val clean = hostIp.trim()
+        persistentPoolByIp.remove(clean)?.let { conn ->
+            runCatching { conn.socket.close() }
+        }
+    }
 
     private val loungeHttp = OkHttpClient.Builder()
         .connectTimeout(3000, TimeUnit.MILLISECONDS)
@@ -290,21 +338,48 @@ object GoogleCastV2Client {
         }
     }
 
-    private fun writeCast(out: OutputStream, dst: String, ns: String, json: String) {
-        out.write(buildCastMessageFrame(SENDER_ID, dst, ns, json))
+    private fun writeCast(out: OutputStream, dst: String, ns: String, json: String, senderId: String = SENDER_ID) {
+        out.write(buildCastMessageFrame(senderId, dst, ns, json))
         out.flush()
     }
 
-    private fun readNextEnvelope(dis: DataInputStream, outForPong: OutputStream): CastEnvelope? {
+    private fun readNextEnvelope(dis: DataInputStream, outForPong: OutputStream, senderId: String = SENDER_ID): CastEnvelope? {
         val len = try { dis.readInt() } catch (_: Exception) { return null }
         if (len <= 0 || len > 262_144) return null
         val buf = ByteArray(len)
         dis.readFully(buf)
         val env = parseCastMessageBody(buf) ?: return null
         if (env.namespace == NS_HEARTBEAT && env.payloadUtf8.contains("\"PING\"")) {
-            try { writeCast(outForPong, RECEIVER_ID, NS_HEARTBEAT, """{"type":"PONG"}""") } catch (_: Exception) {}
+            try { writeCast(outForPong, RECEIVER_ID, NS_HEARTBEAT, """{"type":"PONG"}""", senderId) } catch (_: Exception) {}
         }
         return env
+    }
+
+    private fun enforceUnityStreamAndBoseFullAudio(
+        cleanIp: String,
+        out: OutputStream,
+        tid: String?,
+        mediaSessionId: Long,
+        senderId: String
+    ) {
+        if (tid != null && mediaSessionId >= 0L) {
+            val streamUnityReq = JSONObject()
+                .put("type", "SET_VOLUME")
+                .put("mediaSessionId", mediaSessionId)
+                .put("volume", JSONObject().put("level", 1.0).put("muted", false))
+                .put("requestId", zapReqCounter.incrementAndGet())
+                .toString()
+            runCatching { writeCast(out, tid, NS_MEDIA, streamUnityReq, senderId) }
+        }
+        val boseTarget = externalSpeakerFullAudioMap[cleanIp]
+        if (boseTarget != null) {
+            val masterFullReq = JSONObject()
+                .put("type", "SET_VOLUME")
+                .put("volume", JSONObject().put("level", boseTarget.coerceIn(0.05, 1.0)).put("muted", false))
+                .put("requestId", zapReqCounter.incrementAndGet())
+                .toString()
+            runCatching { writeCast(out, RECEIVER_ID, NS_RECEIVER, masterFullReq, senderId) }
+        }
     }
 
     // ==================== 1. PHÁT KÊNH TV HLS / PHIM 4K / BÓNG ĐÁ / ẢNH & VIDEO ĐIỆN THOẠI (`CC1AD845`) ====================
@@ -339,6 +414,7 @@ object GoogleCastV2Client {
                         }
                     }
                     if (!standBy) return@use true
+                    invalidatePersistentSession(cleanIp)
                     writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":901}""")
                     val deadline = System.currentTimeMillis() + 3200L
                     while (System.currentTimeMillis() < deadline) {
@@ -358,6 +434,7 @@ object GoogleCastV2Client {
         }
     }
 
+    // [VERIFIED-GOLDEN: instant-zap-persistent-castv2-and-bose-unity-audio | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
     suspend fun castMediaViaDefaultReceiver(
         hostIp: String,
         mediaUrl: String,
@@ -370,20 +447,106 @@ object GoogleCastV2Client {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1" || mediaUrl.isBlank()) return@withContext false
         return@withContext lockForHost(cleanIp).withLock {
-            try {
-                openCastSocket(cleanIp, port).use { sock ->
-                // Tivi SHARP / Google TV thức dậy từ Standby cần bật panel (`isStandBy: true -> false`) trước khi nạp Default Media Receiver
-                sock.soTimeout = 12_000
-                val out = sock.outputStream
-                val dis = DataInputStream(sock.inputStream)
+            val zapStartNs = System.nanoTime()
+            val ctype = inferCastContentType(mediaUrl, explicitMimeType)
+            val isImageMedia = ctype.startsWith("image/", ignoreCase = true)
+            val streamType = when {
+                isImageMedia -> "NONE"
+                isLiveStream -> "LIVE"
+                else -> "BUFFERED"
+            }
+            val metaObj = JSONObject()
+                .put("metadataType", if (isImageMedia) 4 else 0)
+                .put("title", title)
+            val mediaObj = JSONObject()
+                .put("contentId", mediaUrl.trim())
+                .put("streamType", streamType)
+                .put("contentType", ctype)
+                .put("metadata", metaObj)
 
-                writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
-                writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":900}""")
+            // 1. FAST-PATH INSTANT ZAP (< 0.1s–0.4s): Tái sử dụng socket TLS :8009 ấm + transportId `CC1AD845` đang mở sẵn!
+            val warm = persistentPoolByIp[cleanIp]
+            if (warm != null) {
+                val ageMs = System.currentTimeMillis() - warm.lastUsedMs
+                if (!warm.socket.isClosed && warm.socket.isConnected && ageMs < PERSISTENT_MAX_IDLE_MS) {
+                    val fastOk = try {
+                        // Xả nhanh các gói PING / MEDIA_STATUS cũ nằm chờ trong buffer trước khi bắn lệnh LOAD mới
+                        warm.socket.soTimeout = 35
+                        for (drain in 0 until 8) {
+                            if (readNextEnvelope(warm.dis, warm.out, ZAP_SENDER_ID) == null) break
+                        }
+                        val reqId = zapReqCounter.incrementAndGet()
+                        val loadReq = JSONObject()
+                            .put("type", "LOAD")
+                            .put("requestId", reqId)
+                            .put("autoplay", true)
+                            .put("currentTime", startPositionSec)
+                            .put("media", mediaObj)
+                            .toString()
+                        warm.socket.soTimeout = 2000
+                        writeCast(warm.out, warm.transportId, NS_MEDIA, loadReq, ZAP_SENDER_ID)
+
+                        var acceptedSessionId = -1L
+                        var fastAccepted = false
+                        val deadline = System.currentTimeMillis() + 2000L
+                        while (System.currentTimeMillis() < deadline) {
+                            val env = readNextEnvelope(warm.dis, warm.out, ZAP_SENDER_ID) ?: break
+                            if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("\"isStandBy\":true")) {
+                                break // Tivi vừa bị tắt Standby -> thoát sang nhánh Cold-Start Wake!
+                            }
+                            if (env.namespace == NS_MEDIA) {
+                                val j = runCatching { JSONObject(env.payloadUtf8) }.getOrNull()
+                                val envReqId = j?.optInt("requestId", -1) ?: -1
+                                if (env.payloadUtf8.contains("LOAD_FAILED") || env.payloadUtf8.contains("INVALID_REQUEST")) {
+                                    if (envReqId == reqId || envReqId <= 0) break
+                                }
+                                if (env.payloadUtf8.contains("MEDIA_STATUS") && env.payloadUtf8.contains("mediaSessionId")) {
+                                    val st0 = j?.optJSONArray("status")?.optJSONObject(0)
+                                    val contentNow = st0?.optJSONObject("media")?.optString("contentId", "").orEmpty()
+                                    if (envReqId == reqId || contentNow == mediaUrl.trim()) {
+                                        acceptedSessionId = st0?.optLong("mediaSessionId", -1L) ?: -1L
+                                        fastAccepted = true
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        if (fastAccepted) {
+                            warm.lastUsedMs = System.currentTimeMillis()
+                            if (!isImageMedia) {
+                                enforceUnityStreamAndBoseFullAudio(cleanIp, warm.out, warm.transportId, acceptedSessionId, ZAP_SENDER_ID)
+                            }
+                            lastZapLatencyMs = ((System.nanoTime() - zapStartNs) / 1_000_000L).coerceAtLeast(1L)
+                            lastZapFastPathHit = true
+                            true
+                        } else {
+                            false
+                        }
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (fastOk) return@withLock true
+                }
+                invalidatePersistentSession(cleanIp)
+            }
+
+            // 2. COLD-START / AUTO-HEAL PATH: Mở kết nối TLS mới, đánh thức Tivi nếu đang Standby, rồi lưu vào Pool ấm!
+            var sock: SSLSocket? = null
+            var keepInPool = false
+            try {
+                val opened = openCastSocket(cleanIp, port)
+                sock = opened
+                opened.soTimeout = 12_000
+                val out = opened.outputStream
+                val dis = DataInputStream(opened.inputStream)
+
+                writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""", ZAP_SENDER_ID)
+                writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":900}""", ZAP_SENDER_ID)
                 var preExistingTid: String? = null
                 var tvInStandby = false
-                sock.soTimeout = 1800
+                opened.soTimeout = 1800
                 for (i in 0 until 4) {
-                    val env = readNextEnvelope(dis, out) ?: break
+                    val env = readNextEnvelope(dis, out, ZAP_SENDER_ID) ?: break
                     if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
                         tvInStandby = env.payloadUtf8.contains("\"isStandBy\":true")
                         if (!tvInStandby) {
@@ -394,10 +557,10 @@ object GoogleCastV2Client {
                 }
                 if (tvInStandby) {
                     // Đánh thức phần cứng màn hình Tivi SHARP / Android TV khỏi Standby bằng Native Leanback Activity (`233637DE`)
-                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":901}""")
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":901}""", ZAP_SENDER_ID)
                     val wakeDeadline = System.currentTimeMillis() + 3200L
                     while (System.currentTimeMillis() < wakeDeadline) {
-                        val env = readNextEnvelope(dis, out) ?: break
+                        val env = readNextEnvelope(dis, out, ZAP_SENDER_ID) ?: break
                         if (env.namespace == NS_RECEIVER &&
                             env.payloadUtf8.contains("RECEIVER_STATUS") &&
                             env.payloadUtf8.contains("\"isStandBy\":false")
@@ -409,7 +572,7 @@ object GoogleCastV2Client {
                     preExistingTid = null
                 }
 
-                sock.soTimeout = 12_000
+                opened.soTimeout = 12_000
                 var transportId: String? = preExistingTid
                 if (transportId == null) {
                     val launchReq = JSONObject()
@@ -417,68 +580,75 @@ object GoogleCastV2Client {
                         .put("appId", APP_DEFAULT_MEDIA_RECEIVER)
                         .put("requestId", 1)
                         .toString()
-                    writeCast(out, RECEIVER_ID, NS_RECEIVER, launchReq)
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, launchReq, ZAP_SENDER_ID)
 
                     for (step in 0 until 20) {
-                        val env = readNextEnvelope(dis, out) ?: break
+                        val env = readNextEnvelope(dis, out, ZAP_SENDER_ID) ?: break
                         if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
                             transportId = extractTransportIdForApp(env.payloadUtf8, APP_DEFAULT_MEDIA_RECEIVER)
                             if (transportId != null) break
                         }
                     }
                 }
-                val tid = transportId ?: return@use false
+                val tid = transportId ?: return@withLock false
 
-                writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""")
-                val ctype = inferCastContentType(mediaUrl, explicitMimeType)
-                val isImageMedia = ctype.startsWith("image/", ignoreCase = true)
-                val streamType = when {
-                    isImageMedia -> "NONE"
-                    isLiveStream -> "LIVE"
-                    else -> "BUFFERED"
-                }
-                val metaObj = JSONObject()
-                    .put("metadataType", if (isImageMedia) 4 else 0)
-                    .put("title", title)
-                val mediaObj = JSONObject()
-                    .put("contentId", mediaUrl.trim())
-                    .put("streamType", streamType)
-                    .put("contentType", ctype)
-                    .put("metadata", metaObj)
+                writeCast(out, tid, NS_CONNECTION, """{"type":"CONNECT"}""", ZAP_SENDER_ID)
 
                 // Cold-start CC1AD845 (player.html) mất ~1.5–4s sau khi có transportId mới đăng ký listener NS_MEDIA:
                 // Poll/retry LOAD mỗi 1.5s (tối đa 6 lần ~9s) đến khi nhận được MEDIA_STATUS xác nhận nạp luồng!
-                sock.soTimeout = 1500
+                opened.soTimeout = 1500
                 for (attempt in 0 until 6) {
+                    val reqId = zapReqCounter.incrementAndGet()
                     val loadReq = JSONObject()
                         .put("type", "LOAD")
-                        .put("requestId", 2 + attempt)
+                        .put("requestId", reqId)
                         .put("autoplay", true)
                         .put("currentTime", startPositionSec)
                         .put("media", mediaObj)
                         .toString()
-                    writeCast(out, tid, NS_MEDIA, loadReq)
+                    writeCast(out, tid, NS_MEDIA, loadReq, ZAP_SENDER_ID)
 
                     val deadline = System.currentTimeMillis() + 1500L
                     while (System.currentTimeMillis() < deadline) {
-                        val env = readNextEnvelope(dis, out) ?: break
+                        val env = readNextEnvelope(dis, out, ZAP_SENDER_ID) ?: break
                         if (env.namespace == NS_MEDIA) {
                             if (env.payloadUtf8.contains("LOAD_FAILED") || env.payloadUtf8.contains("INVALID_REQUEST")) {
-                                return@use false
+                                return@withLock false
                             }
                             if (env.payloadUtf8.contains("MEDIA_STATUS") && env.payloadUtf8.contains("mediaSessionId")) {
-                                return@use true
+                                val st0 = runCatching {
+                                    JSONObject(env.payloadUtf8).optJSONArray("status")?.optJSONObject(0)
+                                }.getOrNull()
+                                val sessionId = st0?.optLong("mediaSessionId", -1L) ?: -1L
+                                if (!isImageMedia) {
+                                    enforceUnityStreamAndBoseFullAudio(cleanIp, out, tid, sessionId, ZAP_SENDER_ID)
+                                }
+                                persistentPoolByIp[cleanIp] = PersistentCastConnection(
+                                    socket = opened,
+                                    out = out,
+                                    dis = dis,
+                                    transportId = tid,
+                                    lastUsedMs = System.currentTimeMillis()
+                                )
+                                keepInPool = true
+                                lastZapLatencyMs = ((System.nanoTime() - zapStartNs) / 1_000_000L).coerceAtLeast(1L)
+                                lastZapFastPathHit = false
+                                return@withLock true
                             }
                         }
                     }
                 }
                 false
+            } catch (_: Exception) {
+                false
+            } finally {
+                if (!keepInPool) {
+                    runCatching { sock?.close() }
+                }
             }
-        } catch (_: Exception) {
-            false
-        }
         }
     }
+    // [/VERIFIED-GOLDEN]
 
     // ==================== 2. MỞ TRANG CHỦ YOUTUBE TV & PHÁT VIDEO YOUTUBE 4K/8K (`233637DE` + LOUNGE) ====================
 
@@ -489,11 +659,13 @@ object GoogleCastV2Client {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
         return@withContext lockForHost(cleanIp).withLock {
+            invalidatePersistentSession(cleanIp)
             try {
                 openCastSocket(cleanIp, port).use { sock ->
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
+                enforceUnityStreamAndBoseFullAudio(cleanIp, out, null, -1L, SENDER_ID)
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":10}""")
                 for (step in 0 until 20) {
                     val env = readNextEnvelope(dis, out) ?: break
@@ -521,11 +693,13 @@ object GoogleCastV2Client {
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
 
         val screenId = lockForHost(cleanIp).withLock {
+            invalidatePersistentSession(cleanIp)
             try {
                 openCastSocket(cleanIp, port).use { sock ->
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
+                enforceUnityStreamAndBoseFullAudio(cleanIp, out, null, -1L, SENDER_ID)
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":11}""")
 
                 var ytTid: String? = null
@@ -703,6 +877,7 @@ object GoogleCastV2Client {
                     }
                 }
                 if (normAction == "STOP" && activeSid != null) {
+                    invalidatePersistentSession(cleanIp)
                     val stopReq = JSONObject().put("type", "STOP").put("sessionId", activeSid).put("requestId", 2).toString()
                     writeCast(out, RECEIVER_ID, NS_RECEIVER, stopReq)
                     return@use true

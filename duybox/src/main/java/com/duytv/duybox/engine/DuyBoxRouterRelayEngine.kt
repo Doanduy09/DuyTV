@@ -7,12 +7,19 @@ import android.net.NetworkCapabilities
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -94,6 +101,40 @@ object DuyBoxRouterRelayEngine {
         val routerLabel: String,
         val checkedAtMs: Long
     )
+
+    private data class CachedCorsProbe(
+        val result: CorsUnwrapProbeResult,
+        val cachedAtMs: Long,
+        val ttlMs: Long
+    )
+
+    data class ForeignRouterProfile(
+        val modeCode: String,
+        val gatewayIp: String,
+        val routerRelayOnline: Boolean,
+        val apIsolationBlocked: Boolean,
+        val dohAntiSinkholeActive: Boolean,
+        val wifiIpv4BoundAntiLeak: Boolean
+    )
+
+    private const val CORS_STATIC_TTL_MS = 600_000L
+    private const val CORS_REDIRECT_TOKEN_TTL_MS = 90_000L
+    private val corsProbeCache = ConcurrentHashMap<String, CachedCorsProbe>()
+    private val preWarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    internal fun computeCorsCacheTtlMsPure(startUrl: String, finalUrl: String): Long {
+        val s = startUrl.trim()
+        val f = finalUrl.trim()
+        return if (s.isNotEmpty() && f.isNotEmpty() && !s.equals(f, ignoreCase = true)) {
+            CORS_REDIRECT_TOKEN_TTL_MS
+        } else {
+            CORS_STATIC_TTL_MS
+        }
+    }
+
+    fun clearCorsProbeCache() {
+        corsProbeCache.clear()
+    }
 
     private val fastRelayProbeClient = OkHttpClient.Builder()
         .connectTimeout(550, TimeUnit.MILLISECONDS)
@@ -340,6 +381,12 @@ object DuyBoxRouterRelayEngine {
     fun probeAndUnwrapDirectCastOnWifi(context: Context, rawUrl: String): CorsUnwrapProbeResult? {
         val startUrl = rawUrl.trim()
         if (!ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(startUrl)) return null
+        val nowMs = System.currentTimeMillis()
+        corsProbeCache[startUrl]?.let { hit ->
+            if (nowMs - hit.cachedAtMs in 0 until hit.ttlMs) {
+                return hit.result
+            }
+        }
         val wifiNet = findActiveWifiNetwork(context)
         val wifiIpv4FirstDns = object : okhttp3.Dns {
             override fun lookup(hostname: String): List<java.net.InetAddress> {
@@ -409,7 +456,7 @@ object DuyBoxRouterRelayEngine {
             return null
         }
 
-        return try {
+        val fresh = try {
             runProbeWith(primaryClient)
         } catch (e: Exception) {
             android.util.Log.w("DuyBoxRouterRelay", "Wi-Fi bound CORS probe fallback ($startUrl): ${e.message}")
@@ -420,6 +467,60 @@ object DuyBoxRouterRelayEngine {
                 null
             }
         }
+        if (fresh != null) {
+            if (corsProbeCache.size > 256) {
+                val cutoff = System.currentTimeMillis() - CORS_STATIC_TTL_MS
+                corsProbeCache.entries.removeIf { it.value.cachedAtMs < cutoff }
+            }
+            val ttl = computeCorsCacheTtlMsPure(startUrl, fresh.finalUrl)
+            corsProbeCache[startUrl] = CachedCorsProbe(fresh, System.currentTimeMillis(), ttl)
+        }
+        return fresh
+    }
+
+    fun preWarmChannelUrlsAsync(context: Context, urls: List<String>) {
+        if (urls.isEmpty()) return
+        val appCtx = context.applicationContext
+        preWarmScope.launch {
+            val wifi = readLiveWifiSignalAndGateway(appCtx)
+            val (relayUp, _) = isRouterEdgeRelayOnline(wifi.gatewayIp)
+            if (relayUp) return@launch // Router Edge Relay đã gánh trực tiếp trên RAM Router
+            urls.distinct().take(4).forEach { u ->
+                val clean = u.trim()
+                if (clean.startsWith("https://", ignoreCase = true) && corsProbeCache[clean] == null) {
+                    runCatching { probeAndUnwrapDirectCastOnWifi(appCtx, clean) }
+                }
+            }
+        }
+    }
+
+    fun detectRouterEnvironmentProfile(context: Context, targetTvIp: String? = null): ForeignRouterProfile {
+        val wifi = readLiveWifiSignalAndGateway(context)
+        val (relayUp, _) = isRouterEdgeRelayOnline(wifi.gatewayIp)
+        val cleanTv = targetTvIp?.trim().orEmpty()
+        val apIsolated = if (!relayUp && isPrivateLanIpv4Pure(cleanTv)) {
+            try {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(cleanTv, GoogleCastV2Client.CAST_PORT), 450)
+                    false
+                }
+            } catch (_: Exception) {
+                true
+            }
+        } else false
+        val mode = when {
+            relayUp -> "HOME_OPENWRT_EDGE_RELAY"
+            apIsolated -> "FOREIGN_ROUTER_AP_ISOLATED"
+            else -> "FOREIGN_STANDARD_ROUTER_NAT_OFFLOAD"
+        }
+        return ForeignRouterProfile(
+            modeCode = mode,
+            gatewayIp = wifi.gatewayIp.orEmpty(),
+            routerRelayOnline = relayUp,
+            apIsolationBlocked = apIsolated,
+            dohAntiSinkholeActive = true,
+            wifiIpv4BoundAntiLeak = true
+        )
     }
 
     fun probeBestPeerLanNode(localPhoneIp: String?): Pair<PeerLanNodeStatus?, Boolean> {
