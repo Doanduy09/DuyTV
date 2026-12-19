@@ -174,14 +174,43 @@ object DuyBoxTvPresentationEngine {
     private val _embeddedTvStreamFlow = MutableStateFlow<EmbeddedTvStream?>(null)
     val embeddedTvStreamFlow: StateFlow<EmbeddedTvStream?> = _embeddedTvStreamFlow.asStateFlow()
 
+    private const val PREFS_HEADLESS_SCREEN = "duybox_headless_screen_prefs"
+    private const val KEY_AUTO_PHONE_SCREEN_OFF = "auto_phone_screen_off_enabled"
+    private const val KEY_AUTO_PHONE_SCREEN_OFF_SEC = "auto_phone_screen_off_sec"
+
     private val _oledBlackoutRemoteModeFlow = MutableStateFlow(false)
     val oledBlackoutRemoteModeFlow: StateFlow<Boolean> = _oledBlackoutRemoteModeFlow.asStateFlow()
+
+    fun isAutoPhoneScreenOffEnabled(context: Context): Boolean =
+        context.applicationContext.getSharedPreferences(PREFS_HEADLESS_SCREEN, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_PHONE_SCREEN_OFF, true)
+
+    fun setAutoPhoneScreenOffEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREFS_HEADLESS_SCREEN, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_PHONE_SCREEN_OFF, enabled).apply()
+    }
+
+    fun getAutoPhoneScreenOffDelaySec(context: Context): Int =
+        context.applicationContext.getSharedPreferences(PREFS_HEADLESS_SCREEN, Context.MODE_PRIVATE)
+            .getInt(KEY_AUTO_PHONE_SCREEN_OFF_SEC, 20)
+            .coerceIn(10, 180)
+
+    fun setAutoPhoneScreenOffDelaySec(context: Context, sec: Int) {
+        context.applicationContext.getSharedPreferences(PREFS_HEADLESS_SCREEN, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_AUTO_PHONE_SCREEN_OFF_SEC, sec.coerceIn(10, 180)).apply()
+    }
 
     fun setOledBlackoutRemoteMode(activity: ComponentActivity, enabled: Boolean) {
         _oledBlackoutRemoteModeFlow.value = enabled
         try {
+            if (enabled) {
+                // Giữ kênh nhận phím Bluetooth HID Remote 0ms trong khi điểm ảnh AMOLED tắt hẳn 0.000-nit (#000000 + 0.001f)!
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
             val lp = activity.window.attributes
-            lp.screenBrightness = if (enabled) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            lp.screenBrightness = if (enabled) 0.001f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             activity.window.attributes = lp
         } catch (_: Exception) {}
     }
@@ -822,9 +851,41 @@ object DuyBoxTvPresentationEngine {
                 GoogleCastV2Client.adjustOrSetVolumeViaCastV2(roomTvIp, mute = true)
                 "🔇 Đã bật/tắt tiếng $roomTvName"
             }
+            is BluetoothRemoteEngine.RemoteKeyIntent.QuickJumpTab -> {
+                when (intent.tabIndex) {
+                    1 -> navigateHeadlessToLiveTvAndProject(appCtx, explicitTargetIp = roomTvIp).second
+                    2 -> navigateHeadlessToMoviesAndProject(
+                        appCtx, DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW, explicitTargetIp = roomTvIp
+                    ).second
+                    else -> navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = roomTvIp).second
+                }
+            }
+            is BluetoothRemoteEngine.RemoteKeyIntent.OpenDefaultYouTube -> {
+                WirelessTvCastEngine.openAppOnActiveTv(
+                    appCtx, "youtube", "YouTube TV", explicitTargetIp = roomTvIp, explicitTargetName = roomTvName
+                ).second
+            }
+            is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction -> {
+                val shouldTurnOn = intent.forceTurnOn ?: run {
+                    val st = kotlinx.coroutines.withTimeoutOrNull(1400L) {
+                        GoogleCastV2Client.queryLiveStatusViaCastV2(roomTvIp)
+                    }
+                    st?.isStandBy != false
+                }
+                CecAndTvControlBridge.powerTv(
+                    context = appCtx,
+                    turnOn = shouldTurnOn,
+                    explicitTargetIp = roomTvIp,
+                    explicitTargetName = roomTvName
+                )
+            }
+            is BluetoothRemoteEngine.RemoteKeyIntent.VoiceTrigger -> {
+                VoiceAntiNoiseBridge.triggerRemoteVoiceButton(appCtx)
+                "🎙️ [$roomTvName] Đang lắng nghe lệnh giọng nói..."
+            }
             is BluetoothRemoteEngine.RemoteKeyIntent.Back,
             is BluetoothRemoteEngine.RemoteKeyIntent.ToggleTvProjectionMenu -> {
-                navigateHeadlessToHomeAndProject(appCtx, explicitTargetIp = roomTvIp).second
+                navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = roomTvIp).second
             }
             else -> ""
         }

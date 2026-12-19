@@ -148,44 +148,63 @@ object CecAndTvControlBridge {
      * - Khi TẮT (turnOn = false): Ưu tiên tắt đúng Tivi / SHIELD TV Box đang kết nối Wi-Fi (qua :8888 SLEEP + DLNA Stop + Sharp POWR0 + ESP32-CEC Standby).
      * - Khi BẬT (turnOn = true): Đánh thức đúng Tivi / SHIELD TV Box đang chọn (qua :8888 open_app + Sharp POWR1 + ESP32-CEC + Wake-on-LAN).
      */
-    suspend fun powerTv(context: Context, turnOn: Boolean): String {
-        val activeIp = WirelessTvCastEngine.getActiveTargetIp(context)
-        val activeName = WirelessTvCastEngine.getActiveTargetName(context)
+    suspend fun powerTv(
+        context: Context,
+        turnOn: Boolean,
+        explicitTargetIp: String? = null,
+        explicitTargetName: String? = null
+    ): String {
+        val activeIp = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
+        val activeName = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (activeIp == WirelessTvCastEngine.getActiveTargetIp(context)) WirelessTvCastEngine.getActiveTargetName(context)
+            else WirelessTvCastEngine.friendlyTvName(activeIp, activeIp)
 
         if (!turnOn) {
             if (activeIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
                 val (ok, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(context, activeIp, activeName)
                 if (ok) return msg
             }
-            val cecOk = sendEsp32CecAction(context, "/api/cec/standby")
-            if (cecOk) return "✅ Đã gửi lệnh HDMI-CEC TẮT Tivi!"
-            val sharpIp = getSharpTvIp(context)
-            if (sharpIp.isNotBlank() && sendSharpIpCommand(sharpIp, "POWR", "0")) {
-                return "✅ Đã TẮT Tivi Sharp qua IP Control!"
+            if (explicitTargetIp.isNullOrBlank()) {
+                val cecOk = sendEsp32CecAction(context, "/api/cec/standby")
+                if (cecOk) return "✅ Đã gửi lệnh HDMI-CEC TẮT Tivi!"
+                val sharpIp = getSharpTvIp(context)
+                if (sharpIp.isNotBlank() && sendSharpIpCommand(sharpIp, "POWR", "0")) {
+                    return "✅ Đã TẮT Tivi Sharp qua IP Control!"
+                }
             }
             return "⚠️ Không phản hồi nguồn từ $activeName — Tivi/Box có thể đã tắt sẵn."
         }
 
-        // turnOn == true
+        // turnOn == true: Đánh thức đúng Tivi đích & truyền ngay Hệ Điều Hành Google TV 1080p độc lập lên Tivi đó!
         var wokeAny = false
         val mac = getWolMac(context)
         if (mac.isNotBlank() && sendWakeOnLan(mac)) {
             wokeAny = true
         }
-        if (sendEsp32CecAction(context, "/api/cec/power_on")) {
+        if (explicitTargetIp.isNullOrBlank() && sendEsp32CecAction(context, "/api/cec/power_on")) {
             wokeAny = true
         }
         if (activeIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            BluetoothRemoteEngine.lockOrAddTvRoom(context, activeIp, activeName)
+            val sharpIp = getSharpTvIp(context)
+            if ((activeIp == "192.168.1.169" || activeIp == sharpIp) && sendSharpIpCommand(activeIp, "POWR", "1")) {
+                wokeAny = true
+            }
             if (AdbLanPowerClient.sendKeyEvent(context, activeIp, android.view.KeyEvent.KEYCODE_WAKEUP)) {
                 wokeAny = true
             }
-            val (opened, openMsg) = WirelessTvCastEngine.openAppOnActiveTv(context, "duytv", "DuyTV 4K")
+            val (projOk, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                context = context.applicationContext,
+                silentIfBusy = false,
+                explicitTargetIp = activeIp
+            )
+            BluetoothRemoteEngine.noteTvConfirmedAwake(activeIp)
+            if (projOk) return "⚡ Đã đánh thức & truyền Hệ Điều Hành TV Box lên $activeName ($activeIp)! $projMsg"
+            val (opened, openMsg) = WirelessTvCastEngine.openAppOnActiveTv(
+                context, "duytv", "DuyTV 4K", explicitTargetIp = activeIp, explicitTargetName = activeName
+            )
             if (opened) return openMsg
-            val sharpIp = getSharpTvIp(context)
-            if ((activeIp == "192.168.1.169" || activeIp == sharpIp) && sendSharpIpCommand(activeIp, "POWR", "1")) {
-                return "✅ Đã đánh thức $activeName qua IP Control!"
-            }
-            if (wokeAny) return "✅ Đã đánh thức màn hình $activeName!"
+            if (wokeAny) return "✅ Đã đánh thức màn hình $activeName ($activeIp)!"
         } else {
             val sharpIp = getSharpTvIp(context)
             if (sharpIp.isNotBlank() && sendSharpIpCommand(sharpIp, "POWR", "1")) {

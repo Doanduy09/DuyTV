@@ -278,6 +278,35 @@ class DuyBoxCastSessionService : Service() {
         if (mediaSession != null) return
         val session = MediaSession(this, "DuyBoxTvCastSession")
         session.setCallback(object : MediaSession.Callback() {
+            override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                val ke = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                }
+                if (ke != null && ke.device != null && com.duytv.duybox.engine.BluetoothRemoteEngine.isExternalRemoteOrController(ke.device)) {
+                    val primaryIp = WirelessTvCastEngine.getActiveTargetIp(applicationContext)
+                    val (_, targetIp) = com.duytv.duybox.engine.BluetoothRemoteEngine.interceptLearnOrResolveTargetTv(
+                        applicationContext, ke, primaryIp
+                    )
+                    val translated = com.duytv.duybox.engine.BluetoothRemoteEngine.translateKeyEvent(ke, interceptVolumeKeys = true)
+                    if (translated != null && targetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val targetName = WirelessTvCastEngine.friendlyTvName(targetIp, targetIp)
+                        VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(applicationContext)
+                        scope.launch {
+                            com.duytv.duybox.engine.BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
+                                applicationContext, targetIp, targetName
+                            )
+                            DuyBoxTvPresentationEngine.handleSecondaryRoomRemoteIntent(
+                                applicationContext, targetIp, targetName, translated
+                            )
+                        }
+                        return true
+                    }
+                }
+                return super.onMediaButtonEvent(mediaButtonIntent)
+            }
             override fun onPlay() = dispatchRemoteTvKeyOrCommand("PLAY_PAUSE", "tiếp tục")
             override fun onPause() = dispatchRemoteTvKeyOrCommand("PLAY_PAUSE", "tạm dừng")
             override fun onSkipToNext() = dispatchRemoteTvKeyOrCommand("UP", "kênh tiếp")
