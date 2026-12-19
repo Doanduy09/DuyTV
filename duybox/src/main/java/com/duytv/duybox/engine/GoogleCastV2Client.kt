@@ -222,7 +222,7 @@ object GoogleCastV2Client {
                     }
                 }
             }
-            if (mTitle.isBlank() && statusText.startsWith("Casting:", ignoreCase = true)) {
+            if (mTitle.isBlank() && statusText.contains("Casting:", ignoreCase = true)) {
                 mTitle = statusText.substringAfter(":").trim()
             }
             CastV2LiveSnapshot(
@@ -775,8 +775,8 @@ object GoogleCastV2Client {
                     if (activeTid != null) {
                         writeCast(out, activeTid, NS_CONNECTION, """{"type":"CONNECT"}""")
                         writeCast(out, activeTid, NS_MEDIA, """{"type":"GET_STATUS","requestId":502}""")
-                        sock.soTimeout = 900
-                        for (step in 0 until 3) {
+                        sock.soTimeout = 1600
+                        for (step in 0 until 5) {
                             val env = readNextEnvelope(dis, out) ?: break
                             if (env.namespace == NS_MEDIA && env.payloadUtf8.contains("MEDIA_STATUS")) {
                                 mediaJson = env.payloadUtf8

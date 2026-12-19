@@ -246,14 +246,16 @@ object DuyBoxTvPresentationEngine {
         playerState: String,
         activeAppId: String,
         activeContentId: String,
-        elapsedSinceLastMediaCastMs: Long
+        elapsedSinceLastMediaCastMs: Long,
+        activeMediaTitle: String = ""
     ): Boolean {
         if (elapsedSinceLastMediaCastMs in 0L..12_000L) return false
         if (activeContentId.contains("/tvbox-screen.jpg", ignoreCase = true)) return false
         val st = playerState.trim().uppercase(Locale.ROOT)
-        if (st in setOf("PLAYING", "BUFFERING", "LOADING")) return false
-        if (st == "PAUSED") return false
+        if (st in setOf("PLAYING", "BUFFERING", "LOADING", "PAUSED")) return false
         if (activeAppId.equals(GoogleCastV2Client.APP_YOUTUBE, ignoreCase = true)) return false
+        if (activeMediaTitle.isNotBlank() && !activeMediaTitle.contains("DUYTV Cinema Glass", ignoreCase = true)) return false
+        if (activeAppId.equals(GoogleCastV2Client.APP_DEFAULT_MEDIA_RECEIVER, ignoreCase = true) && st.isEmpty()) return false
         return true
     }
 
@@ -368,7 +370,8 @@ object DuyBoxTvPresentationEngine {
             playerState = live.playerState,
             activeAppId = live.activeAppId,
             activeContentId = live.contentId,
-            elapsedSinceLastMediaCastMs = (now - lastMediaCastMs.get()).coerceAtLeast(0L)
+            elapsedSinceLastMediaCastMs = (now - lastMediaCastMs.get()).coerceAtLeast(0L),
+            activeMediaTitle = live.mediaTitle
         )
         if (!canAutoShow) return@withContext
         lastAutoBootIpMap[ip] = now
