@@ -573,7 +573,10 @@ fun HomeScreen(
     }
 
     var seasonalMode by remember { mutableStateOf(SeasonalThemeHelper.getSavedMode(context)) }
-    val seasonalTheme = remember(seasonalMode) { SeasonalThemeHelper.getTheme(seasonalMode) }
+    val phaseBucket = currentHeartbeatMillis / (15 * 60_000L)
+    val seasonalTheme = remember(seasonalMode, phaseBucket) {
+        SeasonalThemeHelper.getTheme(seasonalMode, Calendar.getInstance().apply { timeInMillis = currentHeartbeatMillis })
+    }
     DisposableEffect(context) {
         val receiver = object : android.content.BroadcastReceiver() {
             override fun onReceive(ctx: android.content.Context?, intent: android.content.Intent?) {
@@ -1384,6 +1387,24 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Medium
                             )
                         }
+                    }
+                }
+
+                // 1C. KHUNG LUXURY CINEMA GLASS THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM (Đồng hồ mảnh · Âm lịch Can Chi · Đếm ngược Lễ/Tết · Thời tiết · Danh ngôn)
+                if (selectedCategory.id == "all" && !isSeniorModeActive) {
+                    item(key = "luxury_seasonal_cinema_hero") {
+                        LuxurySeasonalCinemaHeroPanel(
+                            seasonalMode = seasonalMode,
+                            accentColor = Color(seasonalTheme.accentHex),
+                            isCompactMobile = isMobileBottomShell || screenWidthDp < 720,
+                            onCycleSeason = {
+                                val modes = SeasonalThemeHelper.SeasonMode.values()
+                                val next = modes[(seasonalMode.ordinal + 1) % modes.size]
+                                seasonalMode = next
+                                SeasonalThemeHelper.saveMode(context, next)
+                                Toast.makeText(context, "Giao diện mùa & giờ ngày: ${next.label}", Toast.LENGTH_SHORT).show()
+                            }
+                        )
                     }
                 }
 
@@ -4481,3 +4502,308 @@ private fun TvCompanionRemoteDialog(
         }
     }
 }
+
+// [VERIFIED-GOLDEN: luxury-seasonal-daynight-cinema-glass-hero | 2026-12-19 | ISOLATED LEAF COMPOSABLE 0 ROOT RECOMPOSE]
+@Composable
+private fun LuxurySeasonalCinemaHeroPanel(
+    seasonalMode: SeasonalThemeHelper.SeasonMode,
+    accentColor: Color,
+    isCompactMobile: Boolean,
+    onCycleSeason: () -> Unit
+) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        delay(3500L) // Cập nhật lại 1 nhịp sau khi Open-Meteo nền trả nhiệt độ thật
+        nowMs = System.currentTimeMillis()
+        while (true) {
+            delay(60_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val snap = remember(seasonalMode, nowMs / 30_000L) {
+        SeasonalThemeHelper.buildAtmosphereSnapshot(seasonalMode, nowMs)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xD8131B2E),
+                        Color(0xBA1A1325),
+                        Color(0xDC0D1322)
+                    )
+                )
+            )
+            .border(1.dp, accentColor.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
+            .padding(horizontal = if (isCompactMobile) 14.dp else 22.dp, vertical = if (isCompactMobile) 14.dp else 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (isCompactMobile) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LuxuryClockAndLunarBlock(snap = snap, accentColor = accentColor, isCompact = true)
+                LuxuryHolidayCountdownGlassCard(snap = snap, isCompact = true)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1.15f).padding(end = 18.dp)) {
+                    LuxuryClockAndLunarBlock(snap = snap, accentColor = accentColor, isCompact = false)
+                }
+                Box(modifier = Modifier.weight(0.95f)) {
+                    LuxuryHolidayCountdownGlassCard(snap = snap, isCompact = false)
+                }
+            }
+        }
+
+        // Hàng 3 Thẻ Kính Mờ Ambient (Thời tiết thực tế °C · Lịch Âm Dương Can Chi · Cảnh đẹp theo mùa & giờ ngày)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AmbientInfoGlassPill(
+                iconText = "🌤️",
+                headline = "${snap.weatherTempC} · ${snap.weatherCityVi}",
+                subline = snap.weatherDetailVi,
+                accentColor = Color(0xFF7DD3FC)
+            )
+            AmbientInfoGlassPill(
+                iconText = snap.solarDayNumber,
+                isDayBadge = true,
+                headline = "${snap.dayOfWeekVi} · Tháng ${snap.solarMonthNumber}",
+                subline = snap.lunarShortVi,
+                accentColor = Color(0xFFFBBF24)
+            )
+            val scenicInter = remember { MutableInteractionSource() }
+            val scenicFoc by scenicInter.collectIsFocusedAsState()
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (scenicFoc) AccentRed else Color(0x88151E30))
+                    .border(
+                        width = if (scenicFoc) 2.dp else 1.dp,
+                        color = if (scenicFoc) Color.White else accentColor.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable(interactionSource = scenicInter, indication = null, onClick = onCycleSeason)
+                    .padding(horizontal = 14.dp, vertical = 9.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("🖼️", fontSize = 18.sp)
+                    Column {
+                        Text(
+                            text = snap.scenicLabelVi,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Tự đổi theo mùa & giờ · Bấm OK đổi mùa",
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 10.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LuxuryClockAndLunarBlock(
+    snap: SeasonalThemeHelper.AtmosphereSnapshot,
+    accentColor: Color,
+    isCompact: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = snap.kickerText,
+            color = accentColor,
+            fontSize = if (isCompact) 10.5.sp else 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.4.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = snap.clockHm,
+            color = Color.White,
+            fontSize = if (isCompact) 44.sp else 58.sp,
+            fontWeight = FontWeight.Light,
+            letterSpacing = 1.sp,
+            maxLines = 1
+        )
+        Text(
+            text = snap.solarDateVi,
+            color = Color(0xFFF8FAFC),
+            fontSize = if (isCompact) 14.sp else 17.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+        Text(
+            text = snap.lunarCanChiVi,
+            color = Color(0xFFFDE68A),
+            fontSize = if (isCompact) 12.5.sp else 14.sp,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "${snap.greetingVi}  ${snap.dailyQuoteVi}",
+            color = Color(0xFFCBD5E1),
+            fontSize = if (isCompact) 11.sp else 12.sp,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun LuxuryHolidayCountdownGlassCard(
+    snap: SeasonalThemeHelper.AtmosphereSnapshot,
+    isCompact: Boolean
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    colors = listOf(Color(0xAD3B121E), Color(0xB8211224), Color(0xCC151221))
+                )
+            )
+            .border(1.dp, Color(0x77F59E0B), RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = snap.countdownTitle,
+            color = Color(0xFFFDE68A),
+            fontSize = if (isCompact) 12.5.sp else 13.5.sp,
+            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CountdownDigitGlassTile(snap.countdownDays, "NGÀY", isGold = true, modifier = Modifier.weight(1f))
+            CountdownDigitGlassTile(snap.countdownHours, "GIỜ", isGold = false, modifier = Modifier.weight(1f))
+            CountdownDigitGlassTile(snap.countdownMinutes, "PHÚT", isGold = false, modifier = Modifier.weight(1f))
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0x33FFFFFF))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(snap.countdownProgress)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(Color(0xFFF97316), Color(0xFFFACC15))
+                        )
+                    )
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(snap.countdownLeftSub, color = Color(0xFFE2E8F0), fontSize = 10.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Text(snap.countdownRightSub, color = Color(0xFFFDE68A), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun CountdownDigitGlassTile(
+    valueText: String,
+    unitLabel: String,
+    isGold: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0x770D111C))
+            .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(12.dp))
+            .padding(vertical = 7.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = valueText,
+            color = if (isGold) Color(0xFFFBBF24) else Color(0xFFF8FAFC),
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Light,
+            maxLines = 1
+        )
+        Text(
+            text = unitLabel,
+            color = Color(0xFF94A3B8),
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun AmbientInfoGlassPill(
+    iconText: String,
+    headline: String,
+    subline: String,
+    accentColor: Color,
+    isDayBadge: Boolean = false
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x88151E30))
+            .border(1.dp, Color(0x2AFFFFFF), RoundedCornerShape(14.dp))
+            .padding(horizontal = 13.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (isDayBadge) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        androidx.compose.ui.graphics.Brush.verticalGradient(
+                            listOf(Color(0xFFF59E0B), Color(0xFFD97706))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(iconText, color = Color(0xFF0F172A), fontSize = 15.sp, fontWeight = FontWeight.Black)
+            }
+        } else {
+            Text(iconText, fontSize = 20.sp)
+        }
+        Column {
+            Text(headline, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(subline, color = accentColor.copy(alpha = 0.9f), fontSize = 10.5.sp, maxLines = 1)
+        }
+    }
+}
+// [/VERIFIED-GOLDEN]

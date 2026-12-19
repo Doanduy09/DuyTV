@@ -31,6 +31,7 @@ data class AppVersionInfo(
 
 object AppUpdateManager {
     private const val CLOUD_VERSION_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/version.json"
+    private const val CLOUD_VERSION_CDN_MIRROR = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/version.json"
     private const val LATEST_RELEASE_APK_URL = "https://github.com/Doanduy09/DuyTV/releases/latest/download/DuyTV-Full-Latest.apk"
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
 
@@ -152,32 +153,36 @@ object AppUpdateManager {
     }
 
     suspend fun checkForUpdate(): AppVersionInfo? = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder()
-                .url("$CLOUD_VERSION_URL?t=${System.currentTimeMillis()}")
-                .header("Cache-Control", "no-cache")
-                .build()
-            cloudClient.newCall(req).execute().use { res ->
-                if (res.isSuccessful) {
-                    val body = res.body?.string()
-                    if (!body.isNullOrBlank()) {
-                        val parsed = gson.fromJson(body, AppVersionInfo::class.java)
-                        if (parsed != null && parsed.versionCode > 0) {
-                            return@withContext parsed
+        for (baseUrl in listOf(CLOUD_VERSION_URL, CLOUD_VERSION_CDN_MIRROR)) {
+            try {
+                val req = Request.Builder()
+                    .url("$baseUrl?t=${System.currentTimeMillis()}")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                cloudClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val body = res.body?.string()
+                        if (!body.isNullOrBlank() && !HlsAdBlockEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), body)) {
+                            val parsed = gson.fromJson(body, AppVersionInfo::class.java)
+                            if (parsed != null && parsed.versionCode > 0) {
+                                return@withContext parsed
+                            }
                         }
                     }
                 }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
             }
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
         }
         null
     }
 
     @Suppress("USELESS_ELVIS")
     private fun buildCandidateApkUrls(versionInfo: AppVersionInfo, ts: Long): List<String> {
+        val lanUrl = (versionInfo.apkUrlLan as String?).orEmpty().trim()
         val cloudUrl = (versionInfo.apkUrlCloud as String?).orEmpty().trim()
         val rawUrls = listOfNotNull(
+            lanUrl.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) },
             cloudUrl.takeIf { it.startsWith("https://", ignoreCase = true) },
             LATEST_RELEASE_APK_URL
         ).distinct()

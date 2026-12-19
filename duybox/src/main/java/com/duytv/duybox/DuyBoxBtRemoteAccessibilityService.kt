@@ -46,6 +46,21 @@ class DuyBoxBtRemoteAccessibilityService : AccessibilityService() {
 
         val interceptVol = !VoiceAntiNoiseBridge.isTtsCurrentlyActive()
         val translated = BluetoothRemoteEngine.translateKeyEvent(event, interceptVolumeKeys = interceptVol) ?: return false
+        if (translated is BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand && translated.command.isBlank()) {
+            return true // Đã tiêu thụ nhịp DOWN/repeat trung gian, KHÔNG bật màn hình điện thoại hay spam lệnh rỗng!
+        }
+
+        val desc = dev.descriptor?.trim().orEmpty()
+        val vpKey = "%04x:%04x".format(dev.vendorId, dev.productId)
+        val devName = dev.name?.trim().orEmpty().ifBlank { "BT Remote" }
+        val isSatellite = com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.readConfig(appCtx).role ==
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.MeshRole.SATELLITE_NODE
+        if (!isSatellite) {
+            com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.noteLocalMasterKeyDispatched(
+                descriptor = desc.ifBlank { vpKey },
+                keyCode = event.keyCode
+            )
+        }
 
         val roomName = BluetoothRemoteEngine.lockedRoomsFlow.value
             .firstOrNull { it.tvIp == resolvedTvIp }?.tvName
@@ -54,8 +69,21 @@ class DuyBoxBtRemoteAccessibilityService : AccessibilityService() {
             event.keyCode == KeyEvent.KEYCODE_HOME ||
             event.keyCode == KeyEvent.KEYCODE_WAKEUP
 
-        VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(appCtx)
+        if (!isSatellite) {
+            VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(appCtx)
+        }
+        val keyCodeSnap = event.keyCode
         scope.launch {
+            if (isSatellite && com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.tryForwardBtKeyViaMesh(
+                    context = appCtx,
+                    keyCode = keyCodeSnap,
+                    descriptor = desc,
+                    vpKey = vpKey,
+                    remoteName = devName
+                )
+            ) {
+                return@launch
+            }
             if (translated !is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction) {
                 BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
                     context = appCtx,

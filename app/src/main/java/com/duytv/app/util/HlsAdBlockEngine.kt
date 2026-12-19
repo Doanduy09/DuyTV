@@ -60,12 +60,63 @@ object HlsAdBlockEngine {
         }
     }
 
-    internal fun isSinkholeOrInvalidExternalIp(hostname: String, addr: java.net.InetAddress): Boolean {
+    private val RAW_GITHUB_TO_JSDELIVR_RX =
+        Regex("""^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Chuyển mọi URL `raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>` sang mirror CDN toàn cầu `cdn.jsdelivr.net`
+     * khi Router lạ / Nhà mạng chặn SNI hoặc lọc gói TCP tới GitHub Raw.
+     */
+    fun toJsDelivrMirrorUrlOrNull(url: String): String? {
+        val m = RAW_GITHUB_TO_JSDELIVR_RX.matchEntire(url.trim()) ?: return null
+        val (owner, repo, branch, path) = m.destructured
+        return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+    }
+
+    /**
+     * Phát hiện trang HTML cảnh báo / chặn của Nhà mạng hoặc Captive Portal trả HTTP 200 OK cho file `.m3u8` / `.m3u` / `.json`.
+     */
+    fun isIspHtmlBlockPageResponse(contentType: String?, body: String?): Boolean {
+        val ct = contentType?.lowercase().orEmpty()
+        if (ct.contains("text/html") || ct.contains("application/xhtml")) return true
+        val head = body?.trimStart()?.take(64)?.lowercase().orEmpty()
+        return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head") || head.startsWith("<meta")
+    }
+
+    private fun isExplicitLanLiteralHost(hostname: String): Boolean {
         val h = hostname.trim().lowercase()
-        if (h == "localhost" || h == "127.0.0.1" || h.startsWith("192.168.") || h.startsWith("10.") || h.startsWith("172.")) {
-            return false
+        if (h == "localhost" || h.endsWith(".local") || h.endsWith(".lan") || !h.contains('.')) return true
+        if (h.startsWith("127.") || h.startsWith("192.168.") || h.startsWith("10.")) return true
+        if (h.startsWith("172.")) {
+            val second = h.split('.').getOrNull(1)?.toIntOrNull() ?: return false
+            return second in 16..31
         }
-        return addr.isLoopbackAddress || addr.isAnyLocalAddress
+        return false
+    }
+
+    internal fun isSinkholeOrInvalidExternalIp(hostname: String, addr: java.net.InetAddress): Boolean {
+        if (isExplicitLanLiteralHost(hostname)) return false
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val raw = addr.address
+        if (raw.size == 4) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // CGNAT 100.64.0.0/10, Benchmark/Fake-IP 198.18.0.0/15, Reserved 0.0.0.0/8 & 240.0.0.0/4
+            if (b0 == 0 || b0 >= 240) return true
+            if (b0 == 100 && b1 in 64..127) return true
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return true
+        } else if (raw.size == 16) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // IPv6 Unique Local fc00::/7 & Documentation 2001:db8::/32
+            if ((b0 and 0xFE) == 0xFC) return true
+            if (b0 == 0x20 && b1 == 0x01 && (raw[2].toInt() and 0xFF) == 0x0D && (raw[3].toInt() and 0xFF) == 0xB8) return true
+        }
+        return false
     }
 
     private const val MAX_DNS_CACHE_ENTRIES = 128
@@ -147,16 +198,21 @@ object HlsAdBlockEngine {
         dnsCache[hostname] = DnsCacheEntry(addresses, now + DNS_CACHE_TTL_MS)
     }
 
+    // Dispatcher độc lập tuyệt đối cho DoH (tránh tự khóa chết 48 slot sharedDispatcher khi ISP sinkhole đồng loạt lúc mở app!)
     private val dohFallbackClient: OkHttpClient by lazy {
-        SharedHttpClients.newClientBuilder()
+        OkHttpClient.Builder()
+            .connectionSpecs(SharedHttpClients.buildConnectionSpecs())
             .connectTimeout(1200, TimeUnit.MILLISECONDS)
             .readTimeout(1200, TimeUnit.MILLISECONDS)
             .callTimeout(1500, TimeUnit.MILLISECONDS)
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<java.net.InetAddress> {
-                    return if (hostname == "1.1.1.1") listOf(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
-                    else if (hostname == "8.8.8.8") listOf(java.net.InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8)))
-                    else Dns.SYSTEM.lookup(hostname)
+                    return when (hostname) {
+                        "1.1.1.1" -> listOf(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
+                        "8.8.8.8" -> listOf(java.net.InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8)))
+                        "9.9.9.9" -> listOf(java.net.InetAddress.getByAddress(byteArrayOf(9, 9, 9, 9)))
+                        else -> Dns.SYSTEM.lookup(hostname)
+                    }
                 }
             })
             .build()
@@ -172,10 +228,18 @@ object HlsAdBlockEngine {
             .url("https://8.8.8.8/resolve?name=$enc&type=A")
             .header("Accept", "application/json")
             .build()
-        // Đua song song 1.1.1.1 và 8.8.8.8 trong tối đa 1.5s thay vì chờ tuần tự 8s
-        val latch = java.util.concurrent.CountDownLatch(2)
+        val quad9Req = okhttp3.Request.Builder()
+            .url("https://9.9.9.9:5053/dns-query?name=$enc&type=A")
+            .header("Accept", "application/dns-json")
+            .build()
+        // Đua song song 3 nhà cung cấp DoH độc lập (1.1.1.1 + 8.8.8.8 + 9.9.9.9) trong tối đa 1.5s
+        val calls = listOf(
+            dohFallbackClient.newCall(cfReq),
+            dohFallbackClient.newCall(googleReq),
+            dohFallbackClient.newCall(quad9Req)
+        )
+        val latch = java.util.concurrent.CountDownLatch(calls.size)
         val winner = java.util.concurrent.atomic.AtomicReference<List<java.net.InetAddress>?>(null)
-        val calls = listOf(dohFallbackClient.newCall(cfReq), dohFallbackClient.newCall(googleReq))
         for (call in calls) {
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
@@ -187,10 +251,10 @@ object HlsAdBlockEngine {
                             if (res.isSuccessful) {
                                 val body = res.body?.string() ?: ""
                                 val addresses = parseDnsJsonIps(body)
+                                    .filterNot { isSinkholeOrInvalidExternalIp(hostname, it) }
                                 if (addresses.isNotEmpty() && winner.compareAndSet(null, addresses)) {
-                                    calls.forEach { if (it !== call) it.cancel() }
-                                    latch.countDown()
-                                    latch.countDown()
+                                    calls.forEach { if (it !== call && !it.isCanceled()) it.cancel() }
+                                    repeat(calls.size) { latch.countDown() }
                                     return
                                 }
                             }
@@ -203,9 +267,9 @@ object HlsAdBlockEngine {
             })
         }
         try {
-            latch.await(1600, TimeUnit.MILLISECONDS)
+            latch.await(1500, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {}
-        calls.forEach { if (!it.isExecuted()) it.cancel() }
+        calls.forEach { if (!it.isCanceled()) it.cancel() }
         return winner.get() ?: emptyList()
     }
 

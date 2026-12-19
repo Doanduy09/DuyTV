@@ -2,6 +2,7 @@ package com.duytv.duybox.engine
 
 import android.content.Context
 import android.view.KeyEvent
+import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -200,6 +201,26 @@ object DuyBoxPhoneMeshEngine {
         in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> (keyCode - KeyEvent.KEYCODE_0).toString()
         in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> (keyCode - KeyEvent.KEYCODE_NUMPAD_0).toString()
         else -> null
+    }
+
+    private val meshIoScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
+    /**
+     * Gửi bất đồng bộ 0ms trên luồng nền (an toàn gọi trực tiếp từ `onKeyEvent` / `dispatchKeyEvent` Main Thread mà 0 bao giờ dính `NetworkOnMainThreadException`!).
+     */
+    fun dispatchBtKeyViaMeshAsync(
+        context: Context,
+        keyCode: Int,
+        descriptor: String,
+        vpKey: String,
+        remoteName: String
+    ) {
+        val appCtx = context.applicationContext
+        meshIoScope.launch {
+            tryForwardBtKeyViaMesh(appCtx, keyCode, descriptor, vpKey, remoteName)
+        }
     }
 
     /**

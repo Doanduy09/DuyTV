@@ -414,65 +414,78 @@ object AtvRemoteV2Client {
         return session.sendFrame(encodeFieldBytes(90, req))
     }
 
+    private val connectLocks = ConcurrentHashMap<String, Any>()
+
     private fun getOrConnectRemoteSession(context: Context, hostIp: String, port: Int): ActiveRemoteSession? {
         activeRemotes[hostIp]?.takeIf { !it.closed && it.socket.isConnected && !it.socket.isClosed }?.let {
             return it
         }
-        return try {
-            val (sock, _, _) = openMutualTlsSocket(context, hostIp, port, timeoutMs = 2200)
-            sock.soTimeout = 18_000
-            val active = ActiveRemoteSession(hostIp, sock)
-            activeRemotes[hostIp] = active
+        val hostLock = connectLocks.getOrPut(hostIp) { Any() }
+        return synchronized(hostLock) {
+            activeRemotes[hostIp]?.takeIf { !it.closed && it.socket.isConnected && !it.socket.isClosed }?.let {
+                return@synchronized it
+            }
+            try {
+                val (sock, _, _) = openMutualTlsSocket(context, hostIp, port, timeoutMs = 2200)
+                sock.soTimeout = 0
+                runCatching { sock.keepAlive = true }
+                val active = ActiveRemoteSession(hostIp, sock)
+                activeRemotes[hostIp] = active
 
-            Thread({
-                val ins = try { sock.inputStream } catch (_: Exception) { active.close(); return@Thread }
-                while (!active.closed) {
-                    val frame = readFramedMessage(ins) ?: break
-                    val fields = parseProtoFields(frame)
-                    for (f in fields) {
-                        when (f.number) {
-                            1 -> { // remote_configure
-                                val inner = parseProtoFields(f.bytesValue)
-                                val serverBits = inner.firstOrNull { it.number == 1 }?.varintValue?.toInt() ?: REQUESTED_FEATURES
-                                active.negotiatedFeatures = REQUESTED_FEATURES and serverBits
-                                val devInfo = concatBytes(
-                                    encodeFieldString(1, "DuyBox Ultra"),
-                                    encodeFieldString(2, "DuyTV"),
-                                    encodeFieldVarint(3, 1L),
-                                    encodeFieldString(4, "1"),
-                                    encodeFieldString(5, "atvremote"),
-                                    encodeFieldString(6, "1.0.0")
-                                )
-                                val cfgReply = concatBytes(
-                                    encodeFieldVarint(1, active.negotiatedFeatures.toLong()),
-                                    encodeFieldBytes(2, devInfo)
-                                )
-                                active.sendFrame(encodeFieldBytes(1, cfgReply))
-                            }
-                            2 -> { // remote_set_active
-                                val setAct = encodeFieldVarint(1, active.negotiatedFeatures.toLong())
-                                active.sendFrame(encodeFieldBytes(2, setAct))
-                                active.readyLatch.countDown()
-                            }
-                            8 -> { // remote_ping_request -> reply field 9 remote_ping_response
-                                val inner = parseProtoFields(f.bytesValue)
-                                val val1 = inner.firstOrNull { it.number == 1 }?.varintValue ?: 0L
-                                active.sendFrame(encodeFieldBytes(9, encodeFieldVarint(1, val1)))
-                            }
-                            40 -> { // remote_start
-                                active.readyLatch.countDown()
+                Thread({
+                    try {
+                        val ins = sock.inputStream
+                        while (!active.closed) {
+                            val frame = readFramedMessage(ins) ?: break
+                            val fields = parseProtoFields(frame)
+                            for (f in fields) {
+                                when (f.number) {
+                                    1 -> { // remote_configure
+                                        val inner = parseProtoFields(f.bytesValue)
+                                        val serverBits = inner.firstOrNull { it.number == 1 }?.varintValue?.toInt() ?: REQUESTED_FEATURES
+                                        active.negotiatedFeatures = REQUESTED_FEATURES and serverBits
+                                        val devInfo = concatBytes(
+                                            encodeFieldString(1, "DuyBox Ultra"),
+                                            encodeFieldString(2, "DuyTV"),
+                                            encodeFieldVarint(3, 1L),
+                                            encodeFieldString(4, "1"),
+                                            encodeFieldString(5, "atvremote"),
+                                            encodeFieldString(6, "1.0.0")
+                                        )
+                                        val cfgReply = concatBytes(
+                                            encodeFieldVarint(1, active.negotiatedFeatures.toLong()),
+                                            encodeFieldBytes(2, devInfo)
+                                        )
+                                        active.sendFrame(encodeFieldBytes(1, cfgReply))
+                                    }
+                                    2 -> { // remote_set_active
+                                        val setAct = encodeFieldVarint(1, active.negotiatedFeatures.toLong())
+                                        active.sendFrame(encodeFieldBytes(2, setAct))
+                                        active.readyLatch.countDown()
+                                    }
+                                    8 -> { // remote_ping_request -> reply field 9 remote_ping_response
+                                        val inner = parseProtoFields(f.bytesValue)
+                                        val val1 = inner.firstOrNull { it.number == 1 }?.varintValue ?: 0L
+                                        active.sendFrame(encodeFieldBytes(9, encodeFieldVarint(1, val1)))
+                                    }
+                                    40 -> { // remote_start
+                                        active.readyLatch.countDown()
+                                    }
+                                }
                             }
                         }
+                    } catch (_: Exception) {
+                    } finally {
+                        active.close()
+                        activeRemotes.remove(hostIp, active)
                     }
-                }
-                active.close()
-                activeRemotes.remove(hostIp, active)
-            }, "AtvRemoteV2-$hostIp").apply { isDaemon = true }.start()
+                }, "AtvRemoteV2-$hostIp").apply { isDaemon = true }.start()
 
-            active.readyLatch.await(1800, TimeUnit.MILLISECONDS)
-            if (active.closed) null else active
-        } catch (_: Exception) {
-            null
+                active.readyLatch.await(1800, TimeUnit.MILLISECONDS)
+                if (active.closed) null else active
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -574,12 +587,16 @@ object AtvRemoteV2Client {
         if (len <= 0 || len > 131_072) return if (len == 0) ByteArray(0) else null
         val buf = ByteArray(len)
         var readTotal = 0
-        while (readTotal < len) {
-            val n = ins.read(buf, readTotal, len - readTotal)
-            if (n < 0) return null
-            readTotal += n
+        return try {
+            while (readTotal < len) {
+                val n = ins.read(buf, readTotal, len - readTotal)
+                if (n < 0) return null
+                readTotal += n
+            }
+            buf
+        } catch (_: Exception) {
+            null
         }
-        return buf
     }
 
     private fun concatBytes(vararg chunks: ByteArray): ByteArray {

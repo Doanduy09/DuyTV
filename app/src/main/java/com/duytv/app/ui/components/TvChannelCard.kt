@@ -71,13 +71,27 @@ fun TvChannelCard(
         programInfo?.progressFraction(epgMinuteBucket * 60_000L) ?: 0f
     }
 
-    val bgBrush = if (isHighlighted) {
-        Brush.verticalGradient(
-            colors = listOf(Color(0xFF566074), Color(0xFF2B313E))
+    // Contrast-Smart Satin-Pearl Plate (chuẩn Editorial TV Launcher):
+    // Các logo chính chủ nhiều màu (VTV1..VTV9, HTV, THVL, ANTV, QPVN...) nổi bật rực rỡ trên nền Ngọc Trai Mờ Satin-Pearl;
+    // riêng các logo chữ trắng thuần (SCTV*) hoặc thẻ chữ fallback tự động giữ nền Kính Đen Sapphire để tương phản 100%!
+    val isWhiteGlyphLogo = remember(channel.name, effectiveLogo) {
+        channel.name.startsWith("SCTV", ignoreCase = true) ||
+            effectiveLogo?.contains("/sctv", ignoreCase = true) == true
+    }
+    val useSatinPearlPlate = !effectiveLogo.isNullOrBlank() && !logoFailed && !isWhiteGlyphLogo
+
+    val bgBrush = when {
+        useSatinPearlPlate && isHighlighted -> Brush.verticalGradient(
+            colors = listOf(Color(0xFFFFFFFF), Color(0xFFECF1F7))
         )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(Color(0xFF161A24), Color(0xFF10131B))
+        useSatinPearlPlate -> Brush.verticalGradient(
+            colors = listOf(Color(0xFFF4F7FB), Color(0xFFE3E9F2))
+        )
+        isHighlighted -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF283754), Color(0xFF162033))
+        )
+        else -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF161D2C), Color(0xFF0E131F))
         )
     }
 
@@ -91,12 +105,16 @@ fun TvChannelCard(
                 scaleX = sc
                 scaleY = sc
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(brush = bgBrush)
             .border(
-                width = if (isHighlighted) 2.5.dp else 1.dp,
-                color = if (isHighlighted) Color.White else Color(0x22FFFFFF),
-                shape = RoundedCornerShape(16.dp)
+                width = if (isHighlighted) 2.8.dp else 1.dp,
+                color = when {
+                    isHighlighted -> Color(0xFF38BDF8)
+                    useSatinPearlPlate -> Color(0xAAFFFFFF)
+                    else -> Color(0x2EFFFFFF)
+                },
+                shape = RoundedCornerShape(18.dp)
             )
             .combinedClickable(
                 interactionSource = inter,
@@ -176,6 +194,19 @@ fun TvChannelCard(
             }
 
             // Channel Name, Live Dot & Current EPG Program
+            val titleTextColor = if (useSatinPearlPlate) Color(0xFF0F172A) else Color.White
+            val subTextColor = when {
+                useSatinPearlPlate && isHighlighted -> Color(0xFF0369A1)
+                useSatinPearlPlate -> Color(0xFF475569)
+                isHighlighted -> Color(0xFF00E676)
+                else -> Color(0xFF9E9E9E)
+            }
+            val liveBadgeColor = when {
+                useSatinPearlPlate && isHighlighted -> Color(0xFF059669)
+                useSatinPearlPlate -> Color(0xFFDC2626)
+                isHighlighted -> Color(0xFF00E676)
+                else -> Color(0xFFFF5252)
+            }
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -184,7 +215,7 @@ fun TvChannelCard(
                 ) {
                     Text(
                         text = channel.name,
-                        color = Color.White,
+                        color = titleTextColor,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -194,7 +225,7 @@ fun TvChannelCard(
 
                     Text(
                         text = "● LIVE",
-                        color = if (isHighlighted) Color(0xFF00E676) else Color(0xFFFF5252),
+                        color = liveBadgeColor,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -202,7 +233,7 @@ fun TvChannelCard(
 
                 Text(
                     text = currentShow,
-                    color = if (isHighlighted) Color(0xFF00E676) else Color(0xFF9E9E9E),
+                    color = subTextColor,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -216,13 +247,13 @@ fun TvChannelCard(
                             .fillMaxWidth()
                             .height(2.5.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Color(0x33FFFFFF))
+                            .background(if (useSatinPearlPlate) Color(0x220F172A) else Color(0x33FFFFFF))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(liveProgress)
-                                .background(if (isHighlighted) Color(0xFF00E676) else Color(0xFFE50914))
+                                .background(if (isHighlighted) Color(0xFF0284C7) else Color(0xFFE50914))
                         )
                     }
                 }

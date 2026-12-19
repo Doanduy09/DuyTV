@@ -2050,5 +2050,31 @@ class DuyBoxUltraTest {
         val hitApp = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMousePure(hitFb, 150f, 960f, channelCount = 20, matchCount = 10)
         assertEquals(2, hitApp.homeRow)
         assertEquals(0, hitApp.homeCol)
+
+        // 33. v6.2.0: Chống chặn mọi Router/ISP (CGNAT 100.64/10, Fake-IP 198.18/15, HTML block-page, jsDelivr mirror)
+        // + Khe hở Hit-Test Chuột (bấm vào khe hở giữa ô 1 & ô 2 không nhảy nhầm ô!)
+        // + Lịch Âm Dương Can Chi & Đếm Ngược Tết Đinh Mùi 2027 trên Màn Hình Luxury Seasonal Cinema Glass!
+        assertTrue(ZeroAppTvCasterEngine.isPrivateOrLoopbackHost("100.64.12.5"))
+        assertTrue(ZeroAppTvCasterEngine.isPrivateOrLoopbackHost("198.18.0.22"))
+        assertFalse(ZeroAppTvCasterEngine.isPrivateOrLoopbackHost("172.67.74.152"))
+        assertEquals(
+            "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/sources.json",
+            ZeroAppTvCasterEngine.toJsDelivrMirrorUrlOrNull("https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/sources.json")
+        )
+        assertTrue(ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse("text/html", "<html>ISP Warning</html>"))
+        assertFalse(ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse("application/json", """{"status":"ok"}"""))
+
+        // Khe hở giữa ô #1 (68..309.14) và ô #2 (325.14..566.28) ở X = 320f -> giữ nguyên ô đang chọn!
+        val gapClick = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMousePure(hitCh, 320f, 620f, channelCount = 20, matchCount = 10)
+        assertEquals(hitCh.homeCol, gapClick.homeCol)
+
+        val calDec19 = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("GMT+7")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 19, 17, 51, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val luxAtm = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.buildProjectedLuxuryAtmosphere(calDec19.timeInMillis)
+        assertTrue(luxAtm.lunarCanChiFormatted.contains("ngày 11 tháng Mười Một năm Bính Ngọ"))
+        assertTrue(luxAtm.countdownTitle.contains("Tết Đinh Mùi"))
+        assertTrue(luxAtm.countdownRightSub.contains("06/02/2027") || luxAtm.countdownRightSub.contains("02/2027"))
     }
 }

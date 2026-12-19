@@ -53,10 +53,76 @@ object DuyBoxSuperIntelligenceEngine {
 
     private val aiBgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fastWeatherClient = OkHttpClient.Builder()
+        .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(1400, TimeUnit.MILLISECONDS)
         .readTimeout(1800, TimeUnit.MILLISECONDS)
         .callTimeout(2400, TimeUnit.MILLISECONDS)
         .build()
+
+    data class AmbientWeatherBadge(
+        val tempC: String,
+        val feelsC: String,
+        val conditionVi: String,
+        val cityVi: String,
+        val weatherCode: Int,
+        val fetchedAtMs: Long,
+        val isLive: Boolean
+    )
+
+    @Volatile private var cachedAmbientWeather: AmbientWeatherBadge? = null
+    private val ambientWeatherInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun peekOrRefreshAmbientWeather(): AmbientWeatherBadge {
+        val now = System.currentTimeMillis()
+        val cur = cachedAmbientWeather
+        if (cur == null || now - cur.fetchedAtMs >= 30 * 60_000L) {
+            if (ambientWeatherInFlight.compareAndSet(false, true)) {
+                aiBgScope.launch {
+                    try {
+                        val city = VnCityCoord("TP. Hồ Chí Minh", 10.8231, 106.6297)
+                        val url = "https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}" +
+                            "&current=temperature_2m,apparent_temperature,weather_code&timezone=Asia%2FHo_Chi_Minh&forecast_days=1"
+                        val req = Request.Builder().url(url).get().build()
+                        fastWeatherClient.newCall(req).execute().use { res ->
+                            if (res.isSuccessful) {
+                                val raw = res.body?.string().orEmpty()
+                                if (!ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), raw)) {
+                                    val cObj = JSONObject(raw).optJSONObject("current")
+                                    if (cObj != null) {
+                                        val t = String.format(Locale.US, "%.0f", cObj.optDouble("temperature_2m", 27.0))
+                                        val f = String.format(Locale.US, "%.0f", cObj.optDouble("apparent_temperature", 29.0))
+                                        val wCode = cObj.optInt("weather_code", 1)
+                                        cachedAmbientWeather = AmbientWeatherBadge(
+                                            tempC = "${t}°C",
+                                            feelsC = "${f}°C",
+                                            conditionVi = describeWmoWeatherVi(wCode).replaceFirstChar { it.uppercase() },
+                                            cityVi = "TP.HCM",
+                                            weatherCode = wCode,
+                                            fetchedAtMs = System.currentTimeMillis(),
+                                            isLive = true
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        ambientWeatherInFlight.set(false)
+                    }
+                }
+            }
+        }
+        return cur ?: run {
+            val month = Calendar.getInstance(TimeZone.getTimeZone("GMT+7")).get(Calendar.MONTH) + 1
+            val (tDef, cDef) = when (month) {
+                12, 1, 2 -> "24°C" to "Trời se mát dễ chịu"
+                3, 4, 5 -> "29°C" to "Nắng nhẹ quang đãng"
+                6, 7, 8 -> "28°C" to "Mây nhẹ mát mẻ"
+                else -> "26°C" to "Tiết thu dịu mát"
+            }
+            AmbientWeatherBadge(tDef, tDef, cDef, "Việt Nam", 1, 0L, isLive = false)
+        }
+    }
 
     @Volatile private var lastExternalAiCmd: String = ""
     @Volatile private var lastExternalAiMs: Long = 0L

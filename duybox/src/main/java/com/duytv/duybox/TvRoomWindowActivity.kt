@@ -57,9 +57,7 @@ class TvRoomWindowActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (pinnedIp.isNotBlank()) {
-            WirelessTvCastEngine.setActiveTarget(this, pinnedIp, pinnedName, lockCurrentSession = true)
-        }
+        // Giữ nguyên pinnedIp độc lập cho từng cửa sổ App đa nhiệm — TUYỆT ĐỐI KHÔNG ghi đè activeTarget toàn cục của các cửa sổ Tivi khác!
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -86,7 +84,6 @@ class TvRoomWindowActivity : ComponentActivity() {
         pinnedIp = ip
         pinnedName = savedWs?.displayName ?: WirelessTvCastEngine.friendlyTvName(ip, rawName.ifBlank { ip })
         if (pinnedIp.isNotBlank()) {
-            WirelessTvCastEngine.setActiveTarget(this, pinnedIp, pinnedName, lockCurrentSession = true)
             val accent = savedWs?.accentArgb ?: 0xFF10B981L
             PerTvWorkspaceEngine.applyWindowTaskLabel(this, pinnedName, pinnedIp, accent)
             VoiceAntiNoiseBridge.warmUpTts(this)

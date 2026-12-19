@@ -95,6 +95,7 @@ object PhoneGeminiBridgeEngine {
     )
 
     private val aiHttpClient = OkHttpClient.Builder()
+        .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(6500, TimeUnit.MILLISECONDS)
         .callTimeout(7500, TimeUnit.MILLISECONDS)

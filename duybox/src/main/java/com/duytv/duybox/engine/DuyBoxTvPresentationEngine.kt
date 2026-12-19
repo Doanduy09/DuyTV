@@ -149,6 +149,10 @@ object DuyBoxTvPresentationEngine {
     private val renderLock = Any()
     private var reusableArgbBitmap: Bitmap? = null
     @Volatile private var appContextRef: Context? = null
+    internal fun peekAppContext(): Context? = appContextRef
+
+    private data class CachedRoomJpeg(val keyHash: Int, val bytes: ByteArray)
+    private val encodedJpegCacheByIp = java.util.concurrent.ConcurrentHashMap<String, CachedRoomJpeg>()
     @Volatile private var cachedScenicBackdrop: Bitmap? = null
     @Volatile private var activeWallpaperTitle: String = "Bing Hôm Nay · Rừng Thông & Núi Tuyết"
     @Volatile private var activeWallpaperIdx: Int = 0
@@ -862,8 +866,11 @@ object DuyBoxTvPresentationEngine {
                 ).second
             }
             is BluetoothRemoteEngine.RemoteKeyIntent.ToggleMute -> {
-                GoogleCastV2Client.adjustOrSetVolumeViaCastV2(roomTvIp, mute = true)
-                "🔇 Đã bật/tắt tiếng $roomTvName"
+                val curMuted = kotlinx.coroutines.withTimeoutOrNull(1200L) {
+                    GoogleCastV2Client.queryLiveStatusViaCastV2(roomTvIp)?.isMuted
+                } ?: false
+                GoogleCastV2Client.adjustOrSetVolumeViaCastV2(roomTvIp, mute = !curMuted)
+                if (!curMuted) "🔇 Đã tắt tiếng $roomTvName" else "🔊 Đã bật lại tiếng $roomTvName"
             }
             is BluetoothRemoteEngine.RemoteKeyIntent.QuickJumpTab -> {
                 when (intent.tabIndex) {
@@ -1237,32 +1244,52 @@ object DuyBoxTvPresentationEngine {
             if (!bingWallpaperFetched) {
                 bingWallpaperFetched = true
                 runCatching {
-                    val conn = (java.net.URL("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5&mkt=en-US")
-                        .openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 2800
-                        readTimeout = 3200
-                    }
-                    if (conn.responseCode == 200) {
-                        val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        val arr = JSONObject(raw).optJSONArray("images")
-                        val list = mutableListOf<Pair<String, String>>()
-                        if (arr != null) {
-                            for (i in 0 until arr.length()) {
-                                val o = arr.optJSONObject(i) ?: continue
-                                val ub = o.optString("urlbase", "").trim()
-                                val full = if (ub.startsWith("/")) "https://www.bing.com${ub}_1920x1080.jpg" else ""
-                                val title = o.optString("title", "").trim().ifBlank { "Ảnh Đẹp Hôm Nay" }
-                                if (full.isNotEmpty()) list.add("Bing Hôm Nay · $title" to full)
+                    val req = okhttp3.Request.Builder()
+                        .url("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5&mkt=en-US")
+                        .header("User-Agent", "Mozilla/5.0")
+                        .get()
+                        .build()
+                    ZeroAppTvCasterEngine.publicHttpClient.newCall(req).execute().use { res ->
+                        if (res.isSuccessful) {
+                            val raw = res.body?.string().orEmpty()
+                            if (!ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), raw)) {
+                                val arr = JSONObject(raw).optJSONArray("images")
+                                val list = mutableListOf<Pair<String, String>>()
+                                if (arr != null) {
+                                    for (i in 0 until arr.length()) {
+                                        val o = arr.optJSONObject(i) ?: continue
+                                        val ub = o.optString("urlbase", "").trim()
+                                        val full = if (ub.startsWith("/")) "https://www.bing.com${ub}_1920x1080.jpg" else ""
+                                        val title = o.optString("title", "").trim().ifBlank { "Ảnh Đẹp Hôm Nay" }
+                                        if (full.isNotEmpty()) list.add("Bing Hôm Nay · $title" to full)
+                                    }
+                                }
+                                if (list.isNotEmpty()) {
+                                    cachedBingUrls = list
+                                    downloadAndApplyScenicWallpaper(context.applicationContext, list[0].first, list[0].second)
+                                }
                             }
-                        }
-                        if (list.isNotEmpty()) {
-                            cachedBingUrls = list
-                            downloadAndApplyScenicWallpaper(context.applicationContext, list[0].first, list[0].second)
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun decodeSampledWallpaper(bytes: ByteArray, reqW: Int = 1920, reqH: Int = 1080): Bitmap? {
+        if (bytes.isEmpty() || bytes.size > 12 * 1024 * 1024) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while ((bounds.outWidth / (sample * 2)) >= reqW && (bounds.outHeight / (sample * 2)) >= reqH) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
     private fun downloadAndApplyScenicWallpaper(context: Context, title: String, url: String): Boolean {
@@ -1271,23 +1298,30 @@ object DuyBoxTvPresentationEngine {
             if (def != null) {
                 cachedScenicBackdrop = def
                 activeWallpaperTitle = title
+                encodedJpegCacheByIp.clear()
                 return true
             }
             return false
         }
         return try {
-            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 4000
-                setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            if (conn.responseCode != 200) return false
-            val bytes = conn.inputStream.use { it.readBytes() }
-            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0")
+                .get()
+                .build()
+            val bytes = ZeroAppTvCasterEngine.publicHttpClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) null
+                else {
+                    val ct = res.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+                    if (ct.contains("text/html")) null else res.body?.bytes()
+                }
+            } ?: return false
+            val raw = decodeSampledWallpaper(bytes) ?: return false
             val composited = buildCompositedScenicBackdrop(raw)
             if (raw != composited) raw.recycle()
             cachedScenicBackdrop = composited
             activeWallpaperTitle = title
+            encodedJpegCacheByIp.clear()
             true
         } catch (_: Exception) {
             false
@@ -1411,6 +1445,12 @@ object DuyBoxTvPresentationEngine {
         }
     }
 
+    internal fun loadChannelLogoForCompose(context: Context?, idOrTitle: String): Pair<Bitmap?, Boolean> {
+        val slug = resolveChannelLogoSlug(idOrTitle)
+        val bmp = loadChannelLogoBitmap(context, idOrTitle)
+        return bmp to slug.startsWith("sctv", ignoreCase = true)
+    }
+
     private fun loadChannelLogoBitmap(context: Context?, idOrTitle: String): Bitmap? {
         val slug = resolveChannelLogoSlug(idOrTitle)
         if (slug.isEmpty()) return null
@@ -1478,48 +1518,258 @@ object DuyBoxTvPresentationEngine {
         return nm
     }
 
-    private fun todaySolarAndLunarVi(): Triple<String, String, Pair<String, String>> {
-        val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("GMT+7"))
+    private fun getLeapMonthOffset(a11: Int, tz: Double = 7.0): Int {
+        val k = kotlin.math.floor((a11 - 2415021.076998695) / 29.530588853 + 0.5).toInt()
+        var last: Int
+        var i = 1
+        var arc = getSunLongitude(getNewMoonDay(k + i, tz), tz)
+        do {
+            last = arc
+            i++
+            arc = getSunLongitude(getNewMoonDay(k + i, tz), tz)
+        } while (arc != last && i < 14)
+        return i - 1
+    }
+
+    internal fun convertSolarToLunarExact(dd: Int, mm: Int, yy: Int, tz: Double = 7.0): Pair<Int, Int> {
+        val dayNumber = jdFromDate(dd, mm, yy)
+        val k = kotlin.math.floor((dayNumber - 2415021.076998695) / 29.530588853).toInt()
+        var monthStart = getNewMoonDay(k + 1, tz)
+        if (monthStart > dayNumber) monthStart = getNewMoonDay(k, tz)
+        var a11 = getLunarMonth11(yy, tz)
+        var b11 = a11
+        if (a11 >= monthStart) {
+            a11 = getLunarMonth11(yy - 1, tz)
+        } else {
+            b11 = getLunarMonth11(yy + 1, tz)
+        }
+        val lDay = dayNumber - monthStart + 1
+        val diff = kotlin.math.floor((monthStart - a11) / 29.0).toInt()
+        var lMonth = diff + 11
+        if (b11 - a11 > 365) {
+            val leapOffset = getLeapMonthOffset(a11, tz)
+            if (diff >= leapOffset) lMonth = diff + 10
+        }
+        if (lMonth > 12) lMonth -= 12
+        return lDay to lMonth
+    }
+
+    private val CAN_VI = arrayOf("Giáp", "Ất", "Bính", "Đinh", "Mậu", "Kỷ", "Canh", "Tân", "Nhâm", "Quý")
+    private val CHI_VI = arrayOf("Tý", "Sửu", "Dần", "Mão", "Thìn", "Tỵ", "Ngọ", "Mùi", "Thân", "Dậu", "Tuất", "Hợi")
+    private val ZODIAC_VI = arrayOf(
+        "Năm Chuột", "Năm Trâu", "Năm Hổ", "Năm Mèo", "Năm Rồng", "Năm Rắn",
+        "Năm Ngựa", "Năm Dê", "Năm Khỉ", "Năm Gà", "Năm Chó", "Năm Heo"
+    )
+    private val LUNAR_MONTH_VI = arrayOf(
+        "", "Giêng", "Hai", "Ba", "Tư", "Năm", "Sáu", "Bảy", "Tám", "Chín", "Mười", "Mười Một", "Chạp"
+    )
+    private val DAILY_QUOTES_VI = listOf(
+        "Yêu thương cho đi là yêu thương còn mãi.",
+        "Gia đình là nơi cuộc sống bắt đầu và yêu thương không bao giờ kết thúc.",
+        "Bình yên không ở đâu xa, bình yên ở ngay mái nhà thân thương.",
+        "Mỗi ngày mới là một món quà quý giá để trân trọng và sẻ chia.",
+        "Hạnh phúc giản dị nhất là bữa cơm ấm áp bên những người thương yêu.",
+        "Nhà là bến đỗ bình yên nhất sau mọi hành trình dài rộng.",
+        "Nụ cười của người thân là ánh nắng đẹp nhất trong ngôi nhà.",
+        "Sống chậm lại một nhịp để cảm nhận trọn vẹn hương vị của bốn mùa.",
+        "Mùa nào cũng đẹp khi lòng người ngập tràn hy vọng và bình an."
+    )
+
+    data class ProjectedLuxuryAtmosphere(
+        val seasonBadgeShort: String,
+        val kickerUpper: String,
+        val solarFormatted: String,
+        val lunarCanChiFormatted: String,
+        val lunarShortBadge: String,
+        val solarDayNum: String,
+        val dowFormatted: String,
+        val solarMonthNum: Int,
+        val greetingFormatted: String,
+        val quoteFormatted: String,
+        val countdownTitle: String,
+        val countdownDays: String,
+        val countdownHours: String,
+        val countdownMinutes: String,
+        val countdownProgress: Float,
+        val countdownLeftSub: String,
+        val countdownRightSub: String,
+        val phaseAccentArgb: Int,
+        val phaseTintArgb: Int
+    )
+
+    private fun canChiYearVi(lunarYear: Int): String {
+        val can = CAN_VI[((lunarYear + 6) % 10 + 10) % 10]
+        val chi = CHI_VI[((lunarYear + 8) % 12 + 12) % 12]
+        return "$can $chi"
+    }
+
+    private fun zodiacYearVi(lunarYear: Int): String =
+        ZODIAC_VI[((lunarYear + 8) % 12 + 12) % 12]
+
+    private fun findSolarOfLunarDate(targetDay: Int, targetMonth: Int, approxSolarYear: Int): java.util.Calendar? {
+        val tz = TimeZone.getTimeZone("GMT+7")
+        val c = java.util.Calendar.getInstance(tz).apply {
+            set(approxSolarYear, java.util.Calendar.JANUARY, 1, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        for (step in 0 until 430) {
+            val d = c.get(java.util.Calendar.DAY_OF_MONTH)
+            val m = c.get(java.util.Calendar.MONTH) + 1
+            val y = c.get(java.util.Calendar.YEAR)
+            val (ld, lm) = convertSolarToLunarExact(d, m, y)
+            if (ld == targetDay && lm == targetMonth) return c.clone() as java.util.Calendar
+            c.add(java.util.Calendar.DAY_OF_MONTH, 1)
+        }
+        return null
+    }
+
+    fun buildProjectedLuxuryAtmosphere(nowMs: Long = System.currentTimeMillis()): ProjectedLuxuryAtmosphere {
+        val tz = TimeZone.getTimeZone("GMT+7")
+        val cal = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
         val dd = cal.get(java.util.Calendar.DAY_OF_MONTH)
         val mm = cal.get(java.util.Calendar.MONTH) + 1
         val yy = cal.get(java.util.Calendar.YEAR)
         val hr = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val min = cal.get(java.util.Calendar.MINUTE)
+        val totalMin = hr * 60 + min
+
         val dow = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
-            java.util.Calendar.MONDAY -> "THỨ HAI"
-            java.util.Calendar.TUESDAY -> "THỨ BA"
-            java.util.Calendar.WEDNESDAY -> "THỨ TƯ"
-            java.util.Calendar.THURSDAY -> "THỨ NĂM"
-            java.util.Calendar.FRIDAY -> "THỨ SÁU"
-            java.util.Calendar.SATURDAY -> "THỨ BẢY"
-            else -> "CHỦ NHẬT"
+            java.util.Calendar.MONDAY -> "Thứ Hai"
+            java.util.Calendar.TUESDAY -> "Thứ Ba"
+            java.util.Calendar.WEDNESDAY -> "Thứ Tư"
+            java.util.Calendar.THURSDAY -> "Thứ Năm"
+            java.util.Calendar.FRIDAY -> "Thứ Sáu"
+            java.util.Calendar.SATURDAY -> "Thứ Bảy"
+            else -> "Chủ Nhật"
         }
-        val solar = "$dow, NGÀY $dd THÁNG $mm"
+        val solarFormatted = "$dow, $dd tháng $mm, $yy"
+        val (lDay, lMonth) = convertSolarToLunarExact(dd, mm, yy)
+        val lunarYear = if (lMonth >= 11 && mm <= 3) yy - 1 else yy
+        val curCanChi = canChiYearVi(lunarYear)
+        val lMonthName = LUNAR_MONTH_VI.getOrElse(lMonth.coerceIn(1, 12)) { lMonth.toString() }
+        val lunarCanChiFormatted = "Âm lịch: ngày $lDay tháng $lMonthName năm $curCanChi"
+        val lunarShortBadge = "Âm lịch %02d/%02d · %s".format(Locale.US, lDay, lMonth, curCanChi)
 
-        val dayNumber = jdFromDate(dd, mm, yy)
-        val k = kotlin.math.floor((dayNumber - 2415021.0769986) / 29.530588853).toInt()
-        var monthStart = getNewMoonDay(k + 1)
-        if (monthStart > dayNumber) monthStart = getNewMoonDay(k)
-        var a11 = getLunarMonth11(yy)
-        if (a11 >= monthStart) a11 = getLunarMonth11(yy - 1)
-        val lDay = dayNumber - monthStart + 1
-        var lMonth = kotlin.math.floor((monthStart - a11) / 29.0).toInt() + 11
-        if (lMonth > 12) lMonth -= 12
-        val lunar = "Âm lịch · Ngày $lDay Tháng $lMonth"
+        val (phaseLabel, greeting, phaseTint) = when {
+            totalMin in 300 until 420 -> Triple("BÌNH MINH", "Chào bình minh mới tốt lành.", 0x26FB7185)
+            totalMin in 420 until 690 -> Triple("BUỔI SÁNG", "Chào buổi sáng tràn đầy năng lượng.", 0x2238BDF8)
+            totalMin in 690 until 1020 -> Triple("BUỔI CHIỀU", "Chào buổi chiều thư thái.", 0x22F59E0B)
+            totalMin in 1020 until 1125 -> Triple("HOÀNG HÔN", "Chào hoàng hôn ấm áp bên gia đình.", 0x28F97316)
+            else -> Triple("ĐÊM BÌNH YÊN", "Chúc buổi tối bình yên & thư giãn.", 0x2638BDF8)
+        }
 
-        val greetPrefix = when (hr) {
-            in 4..11 -> "Chào buổi sáng"
-            in 12..17 -> "Chào buổi chiều"
-            in 18..23 -> "Chào buổi tối"
-            else -> "Chào đêm muộn"
+        val isTet = (lMonth == 12 && lDay >= 23) || (lMonth == 1 && lDay <= 10)
+        val isNoel = (mm == 12 && dd in 15..26)
+        val isMidAutumn = (lMonth == 8 && lDay in 12..16)
+
+        val (seasonShort, accentArgb) = when {
+            isTet -> "TẾT $curCanChi · $phaseLabel" to 0xFFFACC15.toInt()
+            isNoel -> "GIÁNG SINH · $phaseLabel" to 0xFFFB7185.toInt()
+            isMidAutumn -> "TRUNG THU · $phaseLabel" to 0xFFFBBF24.toInt()
+            mm in 2..4 -> "MÙA XUÂN · $phaseLabel" to 0xFFFACC15.toInt()
+            mm in 5..7 -> "MÙA HẠ · $phaseLabel" to 0xFF38BDF8.toInt()
+            mm in 8..10 -> "MÙA THU · $phaseLabel" to 0xFFF59E0B.toInt()
+            else -> "MÙA ĐÔNG · $phaseLabel" to 0xFF7DD3FC.toInt()
         }
-        val (badge, wish) = when (mm) {
-            1, 2 -> "XUÂN TẾT" to "$greetPrefix · An Khang Thịnh Vượng"
-            3, 4, 5 -> "MÙA XUÂN" to "$greetPrefix · Ngày Mới Tốt Lành"
-            6, 7, 8 -> "MÙA HẠ" to "$greetPrefix · Thư Giãn Bên Gia Đình"
-            9, 10 -> "MÙA THU" to "$greetPrefix · Đoàn Viên Ấm Áp"
-            else -> "GIÁNG SINH" to "$greetPrefix · Giáng Sinh An Lành"
+
+        val upcomingTetLunarYear = if (lMonth >= 10 || mm >= 11 || (mm <= 2 && lMonth >= 11)) lunarYear + 1 else yy + 1
+        val tetSearchYear = if (mm >= 11) yy + 1 else if (mm <= 2 && lMonth >= 11) yy else yy + 1
+        val tetCal = findSolarOfLunarDate(1, 1, tetSearchYear) ?: findSolarOfLunarDate(1, 1, yy + 1)
+
+        data class FestMilestone(val title: String, val targetMs: Long, val spanDays: Int, val leftSub: String, val rightSub: String, val kicker: String)
+        val fests = mutableListOf<FestMilestone>()
+        if (tetCal != null && tetCal.timeInMillis > nowMs - 2 * 86_400_000L) {
+            val tetCc = canChiYearVi(upcomingTetLunarYear)
+            val tetZod = zodiacYearVi(upcomingTetLunarYear)
+            val eve = (tetCal.clone() as java.util.Calendar).apply { add(java.util.Calendar.DAY_OF_MONTH, -1) }
+            val eveStr = "%02d/%02d".format(Locale.US, eve.get(java.util.Calendar.DAY_OF_MONTH), eve.get(java.util.Calendar.MONTH) + 1)
+            val m1Dow = when (tetCal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                java.util.Calendar.MONDAY -> "Thứ Hai"
+                java.util.Calendar.TUESDAY -> "Thứ Ba"
+                java.util.Calendar.WEDNESDAY -> "Thứ Tư"
+                java.util.Calendar.THURSDAY -> "Thứ Năm"
+                java.util.Calendar.FRIDAY -> "Thứ Sáu"
+                java.util.Calendar.SATURDAY -> "Thứ Bảy"
+                else -> "Chủ Nhật"
+            }
+            val m1Str = "%s, %02d/%02d/%d".format(Locale.US, m1Dow, tetCal.get(java.util.Calendar.DAY_OF_MONTH), tetCal.get(java.util.Calendar.MONTH) + 1, tetCal.get(java.util.Calendar.YEAR))
+            val leftLabel = if (mm == 12 && dd <= 25) {
+                val noelLeft = (25 - dd).coerceAtLeast(0)
+                if (noelLeft == 0) "🎄 Giáng Sinh Hôm Nay" else "🎄 Noel 25/12 (${noelLeft}N) · Giao thừa: $eveStr"
+            } else "Giao thừa: $eveStr"
+            fests.add(
+                FestMilestone(
+                    title = "Đếm ngược đến Tết $tetCc",
+                    targetMs = tetCal.timeInMillis,
+                    spanDays = 75,
+                    leftSub = leftLabel,
+                    rightSub = "Mùng 1: $m1Str",
+                    kicker = "XUÂN ${tetCc.uppercase(Locale.ROOT)} ${tetCal.get(java.util.Calendar.YEAR)} · ${tetZod.uppercase(Locale.ROOT)}"
+                )
+            )
         }
-        return Triple(solar, lunar, badge to wish)
+        findSolarOfLunarDate(10, 3, yy)?.takeIf { it.timeInMillis > nowMs }?.let { gt ->
+            val dStr = "%02d/%02d/%d".format(Locale.US, gt.get(java.util.Calendar.DAY_OF_MONTH), gt.get(java.util.Calendar.MONTH) + 1, yy)
+            fests.add(FestMilestone("Đếm ngược Giỗ Tổ Hùng Vương", gt.timeInMillis, 45, "Mùng 10/3 Âm lịch", "Dương lịch: $dStr", "MÙA XUÂN $yy · HƯỚNG VỀ ĐẤT TỔ"))
+        }
+        java.util.Calendar.getInstance(tz).apply { set(yy, java.util.Calendar.APRIL, 30, 0, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }
+            .takeIf { it.timeInMillis > nowMs }?.let { d304 ->
+                fests.add(FestMilestone("Đếm ngược Đại Lễ 30/04", d304.timeInMillis, 40, "30/04 Thống Nhất", "01/05 Quốc Tế Lao Động", "MÙA HẠ $yy · NGÀY HỘI NON SÔNG"))
+            }
+        findSolarOfLunarDate(15, 8, yy)?.takeIf { it.timeInMillis > nowMs }?.let { tt ->
+            val dStr = "%02d/%02d/%d".format(Locale.US, tt.get(java.util.Calendar.DAY_OF_MONTH), tt.get(java.util.Calendar.MONTH) + 1, yy)
+            fests.add(FestMilestone("Đếm ngược Tết Trung Thu", tt.timeInMillis, 45, "Rằm tháng Tám (15/8 ÂL)", "Đêm hội: $dStr", "THU ĐOÀN VIÊN $yy · ĐÊM TRĂNG RẰM"))
+        }
+        java.util.Calendar.getInstance(tz).apply { set(yy, java.util.Calendar.SEPTEMBER, 2, 0, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }
+            .takeIf { it.timeInMillis > nowMs }?.let { qk ->
+                fests.add(FestMilestone("Đếm ngược Quốc Khánh 02/09", qk.timeInMillis, 35, "Tết Độc Lập", "02/09/$yy", "MÙA THU $yy · TẾT ĐỘC LẬP"))
+            }
+
+        val activeFest = if ((mm >= 11 || mm <= 2) && fests.isNotEmpty() && fests.first().title.contains("Tết ")) {
+            fests.first()
+        } else {
+            fests.minByOrNull { (it.targetMs - nowMs).coerceAtLeast(0L) }
+                ?: FestMilestone("Đếm ngược Năm Mới ${yy + 1}", nowMs + 15 * 86_400_000L, 30, "Chào Năm Mới", "01/01/${yy + 1}", seasonShort)
+        }
+
+        val remainMs = (activeFest.targetMs - nowMs).coerceAtLeast(0L)
+        val remMin = remainMs / 60_000L
+        val dLeft = remMin / (24L * 60L)
+        val hLeft = (remMin % (24L * 60L)) / 60L
+        val mLeft = remMin % 60L
+        val prog = (1.0 - (remainMs.toDouble() / (activeFest.spanDays.coerceAtLeast(7) * 86_400_000.0))).toFloat().coerceIn(0.08f, 1.0f)
+        val quote = DAILY_QUOTES_VI[cal.get(java.util.Calendar.DAY_OF_YEAR) % DAILY_QUOTES_VI.size]
+
+        return ProjectedLuxuryAtmosphere(
+            seasonBadgeShort = seasonShort,
+            kickerUpper = activeFest.kicker,
+            solarFormatted = solarFormatted,
+            lunarCanChiFormatted = lunarCanChiFormatted,
+            lunarShortBadge = lunarShortBadge,
+            solarDayNum = dd.toString(),
+            dowFormatted = dow,
+            solarMonthNum = mm,
+            greetingFormatted = greeting,
+            quoteFormatted = "“$quote”",
+            countdownTitle = activeFest.title,
+            countdownDays = String.format(Locale.US, "%02d", dLeft),
+            countdownHours = String.format(Locale.US, "%02d", hLeft),
+            countdownMinutes = String.format(Locale.US, "%02d", mLeft),
+            countdownProgress = prog,
+            countdownLeftSub = activeFest.leftSub,
+            countdownRightSub = activeFest.rightSub,
+            phaseAccentArgb = accentArgb,
+            phaseTintArgb = phaseTint
+        )
+    }
+
+    private fun todaySolarAndLunarVi(): Triple<String, String, Pair<String, String>> {
+        val atm = buildProjectedLuxuryAtmosphere()
+        return Triple(
+            atm.solarFormatted.uppercase(Locale.ROOT),
+            atm.lunarCanChiFormatted,
+            atm.seasonBadgeShort to "${atm.greetingFormatted} · ${atm.quoteFormatted}"
+        )
     }
 
     data class TvMouseCursor(
@@ -1541,6 +1791,16 @@ object DuyBoxTvPresentationEngine {
      * - Kệ 3 (Y = 894..1058): 7 ô Ứng Dụng Phòng Khách (YouTube, DUYTV, Phim Chiếu Rạp, Phim Bộ & Lẻ, Bảng 47 Kênh...)
      * - Sub-Grid (activeTabIdx != 0): Hàng lọc thể loại (Y = 220..292) & Lưới 4x2 Phim/Kênh (Y >= 298)
      */
+    // Hằng số hình học dùng chung 100% giữa bộ vẽ Canvas 1920x1080 và Hit-Test Chuột Máy Tính (0.0px lệch tọa độ!)
+    private const val LAYOUT_MARGIN_X = 68f
+    private const val LAYOUT_CONTENT_W = 1920f - LAYOUT_MARGIN_X * 2f // 1784f
+    private const val ROW1_TOP = 580f
+    private const val ROW1_BOTTOM = 698f
+    private const val ROW2_TOP = 742f
+    private const val ROW2_BOTTOM = 864f
+    private const val ROW3_TOP = 910f
+    private const val ROW3_BOTTOM = 1032f
+
     internal fun hitTestProjectedTvMousePure(
         snap: TvDashboardSnapshot,
         tvX: Float,
@@ -1551,24 +1811,34 @@ object DuyBoxTvPresentationEngine {
         val cx = tvX.coerceIn(0f, 1920f)
         val cy = tvY.coerceIn(0f, 1080f)
         if (snap.activeTabIdx == 0) {
+            if (cx !in LAYOUT_MARGIN_X..(LAYOUT_MARGIN_X + LAYOUT_CONTENT_W)) return snap
             return when {
-                cy in 558f..712f -> {
+                cy in (ROW1_TOP - 10f)..(ROW1_BOTTOM + 8f) -> {
                     val effCh = channelCount.coerceAtLeast(1)
                     val curCh = if (snap.homeRow == 0) snap.homeCol.coerceIn(0, effCh - 1) else 0
                     val pageStart = (curCh / 7) * 7
-                    val col = ((cx - 68f) / 257.14f).toInt().coerceIn(0, 6)
-                    snap.copy(homeRow = 0, homeCol = (pageStart + col).coerceIn(0, effCh - 1))
+                    val pitch = (LAYOUT_CONTENT_W - 16f * 6f) / 7f + 16f // 257.14285f
+                    val rel = cx - LAYOUT_MARGIN_X
+                    val col = (rel / pitch).toInt().coerceIn(0, 6)
+                    if (rel - col * pitch > pitch - 10f) snap // Bỏ qua khe hở giữa 2 ô
+                    else snap.copy(homeRow = 0, homeCol = (pageStart + col).coerceIn(0, effCh - 1))
                 }
-                cy in 726f..882f -> {
+                cy in (ROW2_TOP - 10f)..(ROW2_BOTTOM + 8f) -> {
                     val effM = matchCount.coerceAtLeast(1)
                     val curM = if (snap.homeRow == 1) snap.homeCol.coerceIn(0, effM - 1) else 0
                     val pageStart = (curM / 5) * 5
-                    val col = ((cx - 68f) / 360f).toInt().coerceIn(0, 4)
-                    snap.copy(homeRow = 1, homeCol = (pageStart + col).coerceIn(0, effM - 1))
+                    val pitch = (LAYOUT_CONTENT_W - 16f * 4f) / 5f + 16f // 360.0f
+                    val rel = cx - LAYOUT_MARGIN_X
+                    val col = (rel / pitch).toInt().coerceIn(0, 4)
+                    if (rel - col * pitch > pitch - 10f) snap
+                    else snap.copy(homeRow = 1, homeCol = (pageStart + col).coerceIn(0, effM - 1))
                 }
-                cy in 894f..1060f -> {
-                    val col = ((cx - 68f) / 257.14f).toInt().coerceIn(0, (LIVING_ROOM_APPS.size - 1).coerceAtLeast(0))
-                    snap.copy(homeRow = 2, homeCol = col)
+                cy in (ROW3_TOP - 10f)..(ROW3_BOTTOM + 12f) -> {
+                    val pitch = (LAYOUT_CONTENT_W - 16f * 6f) / 7f + 16f
+                    val rel = cx - LAYOUT_MARGIN_X
+                    val col = (rel / pitch).toInt().coerceIn(0, (LIVING_ROOM_APPS.size - 1).coerceAtLeast(0))
+                    if (rel - col * pitch > pitch - 10f) snap
+                    else snap.copy(homeRow = 2, homeCol = col)
                 }
                 else -> snap
             }
@@ -1721,7 +1991,23 @@ object DuyBoxTvPresentationEngine {
         val cleanIp = targetTvIp.trim()
         val snap = if (cleanIp.isNotEmpty()) (roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value) else _snapshotFlow.value
         val mc = if (cleanIp.isNotEmpty()) mouseCursorByIp[cleanIp] else null
-        return renderZeroAppDashboardJpeg(snap, context ?: appContextRef, mc)
+        val mcVisible = mc != null && mc.visible && (System.currentTimeMillis() - mc.updatedAtMs < 45_000L)
+        val minuteBucket = System.currentTimeMillis() / 60_000L
+        val matchCount = DuyTvLiveSyncEngine.peekCachedHub().liveMatches.size
+        val chCount = cachedTvChannels.size
+        val keyHash = listOf(
+            snap,
+            minuteBucket,
+            activeWallpaperTitle,
+            chCount,
+            matchCount,
+            if (mcVisible) (mc!!.x.toInt() shl 16) xor mc.y.toInt() else -1
+        ).hashCode()
+        val cacheKey = cleanIp.ifEmpty { "primary" }
+        encodedJpegCacheByIp[cacheKey]?.takeIf { it.keyHash == keyHash }?.let { return it.bytes }
+        val freshBytes = renderZeroAppDashboardJpeg(snap, context ?: appContextRef, mc)
+        encodedJpegCacheByIp[cacheKey] = CachedRoomJpeg(keyHash, freshBytes)
+        return freshBytes
     }
 
     /**
@@ -1764,8 +2050,13 @@ object DuyBoxTvPresentationEngine {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val boldPaint = Paint(textFlags).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
         val regPaint = Paint(textFlags).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
+        val lightPaint = Paint(textFlags).apply { typeface = Typeface.create("sans-serif-light", Typeface.NORMAL) }
+        val italicPaint = Paint(textFlags).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC) }
 
-        // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & BING DAILY + PHỦ KÍNH MỜ OLED CINEMA GLASS
+        val atm = buildProjectedLuxuryAtmosphere()
+        val weather = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
+
+        // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM + PHỦ KÍNH MỜ CINEMA GLASS THOÁNG ĐÃNG
         val scenic = cachedScenicBackdrop?.takeIf { !it.isRecycled }
             ?: decodeDefaultScenicBackdrop(context)?.also { cachedScenicBackdrop = it }
         if (scenic != null) {
@@ -1777,74 +2068,76 @@ object DuyBoxTvPresentationEngine {
             paint.shader = null
         }
 
-        // Hào quang Ambient Spotlight tinh tế hòa theo kệ đang chọn (chống blooming trên Mini-LED & OLED)
-        val ambientGlow = when (snapshot.homeRow.coerceIn(0, 2)) {
-            1 -> 0x24F59E0B
-            2 -> 0x2410B981
-            else -> 0x240284C7
-        }
-        paint.shader = LinearGradient(0f, 0f, width * 0.50f, height * 0.48f, ambientGlow, 0x00000000, Shader.TileMode.CLAMP)
+        // Hào quang thời gian trong ngày (Bình Minh hồng đào / Buổi Sáng lam ngọc / Chiều vàng ấm / Hoàng Hôn hổ phách / Đêm lam sẫm)
+        paint.shader = LinearGradient(0f, 0f, width * 0.62f, height * 0.56f, atm.phaseTintArgb, 0x00000000, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
         paint.shader = null
 
-        // 2. HEADER CHUẨN KHUNG ĐỐI XỨNG SMPTE (X = 68 .. 1852) PHÙ HỢP TỪ TV 32" OVERSCAN ĐẾN TƯỜNG 200" 18K OLED/MICROLED
-        val (solarStr, lunarStr, seasonPair) = todaySolarAndLunarVi()
-        val (seasonBadgeShort, seasonGreeting) = seasonPair
-
-        boldPaint.textSize = 42f
+        // 2. THANH ĐỈNH LUXURY EDITORIAL + KHỐI ĐỒNG HỒ MẢNH & LỊCH ÂM CAN CHI BÊN TRÁI + ĐẾM NGƯỢC LỄ/TẾT & THỜI TIẾT BÊN PHẢI
+        boldPaint.textSize = 36f
         boldPaint.color = 0xFFE50914.toInt()
-        canvas.drawText("DUY", 68f, 66f, boldPaint)
+        canvas.drawText("DUY", 68f, 62f, boldPaint)
         val duyW = boldPaint.measureText("DUY")
-        boldPaint.color = 0xFF38BDF8.toInt()
-        canvas.drawText("TV", 68f + duyW, 66f, boldPaint)
+        boldPaint.color = 0xFFF8FAFC.toInt()
+        canvas.drawText("TV", 68f + duyW, 62f, boldPaint)
         val tvW = boldPaint.measureText("TV")
 
         val sbX = 68f + duyW + tvW + 16f
-        val sbY = 30f
-        boldPaint.textSize = 16f
-        val sbTextW = boldPaint.measureText(seasonBadgeShort)
-        val sbRect = RectF(sbX, sbY, sbX + sbTextW + 50f, sbY + 38f)
-        paint.style = Paint.Style.FILL
-        paint.color = 0x6E7F1D1D
-        canvas.drawRoundRect(sbRect, 999f, 999f, paint)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.5f
-        paint.color = 0xDDF87171.toInt()
-        canvas.drawRoundRect(sbRect, 999f, 999f, paint)
-        paint.style = Paint.Style.FILL
-        val treePath = Path().apply {
-            moveTo(sbX + 20f, sbY + 10.5f)
-            lineTo(sbX + 12.5f, sbY + 26.5f)
-            lineTo(sbX + 27.5f, sbY + 26.5f)
-            close()
-        }
-        paint.color = 0xFF4ADE80.toInt()
-        canvas.drawPath(treePath, paint)
-        boldPaint.color = 0xFFFECACA.toInt()
-        canvas.drawText(seasonBadgeShort, sbX + 34f, sbY + 25f, boldPaint)
-
-        regPaint.textSize = 19f
-        regPaint.color = 0xFFE2E8F0.toInt()
-        canvas.drawText(seasonGreeting, 68f, 97f, regPaint)
-
-        val clockX = 442f
-        boldPaint.textSize = 70f
-        boldPaint.color = 0xFFFFFFFF.toInt()
-        val clk = snapshot.clockStr.ifBlank { nowClockStr() }
-        canvas.drawText(clk, clockX, 87f, boldPaint)
-        val clkW = boldPaint.measureText(clk)
-
-        boldPaint.textSize = 21f
-        boldPaint.color = 0xFFF8FAFC.toInt()
-        canvas.drawText(solarStr, clockX + clkW + 22f, 57f, boldPaint)
-
-        boldPaint.textSize = 19.5f
-        boldPaint.color = 0xFFFBBF24.toInt()
-        canvas.drawText(lunarStr, clockX + clkW + 22f, 88f, boldPaint)
+        drawPill(
+            canvas = canvas,
+            paint = paint,
+            textPaint = boldPaint,
+            x = sbX,
+            y = 26f,
+            label = "✦ ${atm.seasonBadgeShort}",
+            bgColor = 0x72111827,
+            borderColor = atm.phaseAccentArgb,
+            fontPx = 15f,
+            textColor = 0xFFFDE68A.toInt(),
+            borderWidth = 1.4f
+        )
 
         drawOriginalTopRightGlassBar(canvas, paint, boldPaint, width, snapshot)
 
         if (snapshot.activeTabIdx == 0) {
+            // --- KHỐI TRÁI (X = 68..830, Y = 104..448): KICKER MÙA · ĐỒNG HỒ MẢNH 108PX · DƯƠNG LỊCH · ÂM LỊCH CAN CHI · DANH NGÔN NGÀY ---
+            boldPaint.textSize = 15.5f
+            boldPaint.letterSpacing = 0.08f
+            boldPaint.color = 0xFFFDE68A.toInt()
+            canvas.drawText(ellipsizeText(atm.kickerUpper, boldPaint, 760f), 68f, 120f, boldPaint)
+            boldPaint.letterSpacing = 0f
+
+            val clk = snapshot.clockStr.ifBlank { nowClockStr() }
+            lightPaint.textSize = 108f
+            lightPaint.setShadowLayer(18f, 0f, 4f, 0x99000000.toInt())
+            lightPaint.color = 0xFFFFFFFF.toInt()
+            canvas.drawText(clk, 64f, 224f, lightPaint)
+            lightPaint.clearShadowLayer()
+
+            regPaint.textSize = 27f
+            regPaint.color = 0xFFF8FAFC.toInt()
+            canvas.drawText(atm.solarFormatted, 68f, 268f, regPaint)
+
+            italicPaint.textSize = 22.5f
+            italicPaint.color = 0xFFFCD34D.toInt()
+            canvas.drawText(atm.lunarCanChiFormatted, 68f, 302f, italicPaint)
+
+            italicPaint.textSize = 19f
+            italicPaint.color = 0xFFE2E8F0.toInt()
+            canvas.drawText(ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", italicPaint, 820f), 68f, 336f, italicPaint)
+
+            // --- KHỐI PHẢI (X = 1236..1852, Y = 126..442): THẺ KÍNH MỜ ĐẾM NGƯỢC TẾT/LỄ + THẺ THỜI TIẾT °C & LỊCH ÂM DƯƠNG ---
+            drawLuxuryHolidayCountdownAndWeatherSuite(
+                canvas = canvas,
+                paint = paint,
+                boldPaint = boldPaint,
+                regPaint = regPaint,
+                lightPaint = lightPaint,
+                italicPaint = italicPaint,
+                atm = atm,
+                weather = weather
+            )
+
             drawOriginalThreeRowTvHome(canvas, paint, boldPaint, regPaint, width, height, snapshot, context)
         } else {
             drawSubGridScreen(canvas, paint, boldPaint, width, height, snapshot)
@@ -1900,6 +2193,156 @@ object DuyBoxTvPresentationEngine {
         val baos = ByteArrayOutputStream(260 * 1024)
         bmp.compress(Bitmap.CompressFormat.JPEG, 92, baos)
         return baos.toByteArray()
+    }
+
+    private fun drawLuxuryHolidayCountdownAndWeatherSuite(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        regPaint: Paint,
+        lightPaint: Paint,
+        italicPaint: Paint,
+        atm: ProjectedLuxuryAtmosphere,
+        weather: DuyBoxSuperIntelligenceEngine.AmbientWeatherBadge
+    ) {
+        val cardLeft = 1236f
+        val cardRight = 1852f
+        val cardTop = 132f
+        val cardBot = 338f
+        val cardW = cardRight - cardLeft // 616f
+        val cardRect = RectF(cardLeft, cardTop, cardRight, cardBot)
+
+        // Thẻ Kính Mờ Đếm Ngược Lễ / Tết (Crimson-Amber Frosted Glass chuẩn Hình Mẫu 1)
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(
+            cardLeft, cardTop, cardRight, cardBot,
+            intArrayOf(0xBA3B101C.toInt(), 0xBA241022.toInt(), 0xCC140E1E.toInt()),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(cardRect, 24f, 24f, paint)
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.5f
+        paint.color = 0x88F59E0B.toInt()
+        canvas.drawRoundRect(cardRect, 24f, 24f, paint)
+        paint.style = Paint.Style.FILL
+
+        italicPaint.textSize = 21f
+        italicPaint.color = 0xFFFDE68A.toInt()
+        canvas.drawText(ellipsizeText(atm.countdownTitle, italicPaint, cardW - 44f), cardLeft + 22f, cardTop + 34f, italicPaint)
+
+        val tileGap = 14f
+        val tileW = (cardW - 44f - tileGap * 2f) / 3f
+        val tileTop = cardTop + 48f
+        val tileH = 92f
+        val units = arrayOf(
+            Triple(atm.countdownDays, "NGÀY", true),
+            Triple(atm.countdownHours, "GIỜ", false),
+            Triple(atm.countdownMinutes, "PHÚT", false)
+        )
+        for (i in units.indices) {
+            val (valStr, unitStr, isGold) = units[i]
+            val tx = cardLeft + 22f + i * (tileW + tileGap)
+            val tRect = RectF(tx, tileTop, tx + tileW, tileTop + tileH)
+            paint.style = Paint.Style.FILL
+            paint.color = 0x7A090D18
+            canvas.drawRoundRect(tRect, 16f, 16f, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.2f
+            paint.color = 0x33FFFFFF
+            canvas.drawRoundRect(tRect, 16f, 16f, paint)
+            paint.style = Paint.Style.FILL
+
+            lightPaint.textSize = 48f
+            lightPaint.color = if (isGold) 0xFFFBBF24.toInt() else 0xFFF8FAFC.toInt()
+            val nw = lightPaint.measureText(valStr)
+            canvas.drawText(valStr, tx + (tileW - nw) / 2f, tileTop + 54f, lightPaint)
+
+            boldPaint.textSize = 12.5f
+            boldPaint.color = 0xFF94A3B8.toInt()
+            val uw = boldPaint.measureText(unitStr)
+            canvas.drawText(unitStr, tx + (tileW - uw) / 2f, tileTop + 80f, boldPaint)
+        }
+
+        // Thanh tiến trình ánh vàng cam
+        val barLeft = cardLeft + 22f
+        val barRight = cardRight - 22f
+        val barTop = cardTop + 154f
+        val barRect = RectF(barLeft, barTop, barRight, barTop + 7f)
+        paint.color = 0x38FFFFFF
+        canvas.drawRoundRect(barRect, 99f, 99f, paint)
+        val fillW = ((barRight - barLeft) * atm.countdownProgress).coerceAtLeast(18f)
+        paint.shader = LinearGradient(barLeft, barTop, barLeft + fillW, barTop, 0xFFF97316.toInt(), 0xFFFACC15.toInt(), Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + fillW, barTop + 7f), 99f, 99f, paint)
+        paint.shader = null
+
+        regPaint.textSize = 15f
+        regPaint.color = 0xFFE2E8F0.toInt()
+        canvas.drawText(ellipsizeText(atm.countdownLeftSub, regPaint, 290f), barLeft, cardTop + 188f, regPaint)
+        boldPaint.textSize = 15f
+        boldPaint.color = 0xFFFDE68A.toInt()
+        val rSubW = boldPaint.measureText(atm.countdownRightSub)
+        canvas.drawText(atm.countdownRightSub, barRight - rSubW, cardTop + 188f, boldPaint)
+
+        // 2 Thẻ Kính Mờ Ambient Phía Dưới: [Thời Tiết Thực Tế °C] & [Lịch Âm Dương + Cảnh Mùa]
+        val wTop = 352f
+        val wH = 84f
+        val halfGap = 12f
+        val halfW = (cardW - halfGap) / 2f
+
+        val wRect = RectF(cardLeft, wTop, cardLeft + halfW, wTop + wH)
+        paint.color = 0x9E0B1220.toInt()
+        canvas.drawRoundRect(wRect, 18f, 18f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.2f
+        paint.color = 0x38FFFFFF
+        canvas.drawRoundRect(wRect, 18f, 18f, paint)
+        paint.style = Paint.Style.FILL
+
+        // Icon mặt trời & mây vector tinh tế
+        paint.color = 0xFFFBBF24.toInt()
+        canvas.drawCircle(cardLeft + 34f, wTop + 36f, 10f, paint)
+        paint.color = 0xFFE2E8F0.toInt()
+        canvas.drawRoundRect(RectF(cardLeft + 24f, wTop + 36f, cardLeft + 54f, wTop + 52f), 8f, 8f, paint)
+
+        boldPaint.textSize = 24f
+        boldPaint.color = 0xFFFFFFFF.toInt()
+        canvas.drawText(weather.tempC, cardLeft + 68f, wTop + 39f, boldPaint)
+        regPaint.textSize = 14f
+        regPaint.color = 0xFF93C5FD.toInt()
+        val cityW = regPaint.measureText(weather.cityVi)
+        canvas.drawText(weather.cityVi, cardLeft + halfW - 16f - cityW, wTop + 34f, regPaint)
+        regPaint.textSize = 14.5f
+        regPaint.color = 0xFFCBD5E1.toInt()
+        canvas.drawText(ellipsizeText("${weather.conditionVi} · Cảm giác ${weather.feelsC}", regPaint, halfW - 84f), cardLeft + 68f, wTop + 64f, regPaint)
+
+        // Thẻ Lịch Âm Dương & Cảnh Mùa
+        val cLeft = cardLeft + halfW + halfGap
+        val cRect = RectF(cLeft, wTop, cLeft + halfW, wTop + wH)
+        paint.color = 0x9E0B1220.toInt()
+        canvas.drawRoundRect(cRect, 18f, 18f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.2f
+        paint.color = 0x38FFFFFF
+        canvas.drawRoundRect(cRect, 18f, 18f, paint)
+        paint.style = Paint.Style.FILL
+
+        val badgeRect = RectF(cLeft + 16f, wTop + 17f, cLeft + 66f, wTop + 67f)
+        paint.shader = LinearGradient(badgeRect.left, badgeRect.top, badgeRect.left, badgeRect.bottom, 0xFFF59E0B.toInt(), 0xFFD97706.toInt(), Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(badgeRect, 13f, 13f, paint)
+        paint.shader = null
+        boldPaint.textSize = 23f
+        boldPaint.color = 0xFF0F172A.toInt()
+        val dw = boldPaint.measureText(atm.solarDayNum)
+        canvas.drawText(atm.solarDayNum, badgeRect.centerX() - dw / 2f, badgeRect.centerY() + 8f, boldPaint)
+
+        boldPaint.textSize = 19f
+        boldPaint.color = 0xFFFFFFFF.toInt()
+        canvas.drawText(ellipsizeText("${atm.dowFormatted} · T${atm.solarMonthNum}", boldPaint, halfW - 92f), cLeft + 80f, wTop + 40f, boldPaint)
+        regPaint.textSize = 14.5f
+        regPaint.color = 0xFFFDE68A.toInt()
+        canvas.drawText(ellipsizeText(atm.lunarShortBadge, regPaint, halfW - 92f), cLeft + 80f, wTop + 64f, regPaint)
     }
 
     private fun drawOriginalTopRightGlassBar(
@@ -2063,43 +2506,23 @@ object DuyBoxTvPresentationEngine {
             }
         }
 
-        // HERO GỌN GÀNG Ở GÓC TRÁI TRÊN (Y = 140 .. 278) — GIẢI PHÓNG CỬA SỔ PHONG CẢNH RỘNG MỞ (Y = 280 .. 554)!
-        val marginX = 68f
-        val contentW = width - marginX * 2f // 1784.0f đối xứng tuyệt đối trái/phải!
+        // Tóm tắt gọn tinh tế mục đang chọn ngay phía trên Dock (Y = 486 .. 534) — giữ thoáng 100% cửa sổ phong cảnh trung tâm!
+        val marginX = LAYOUT_MARGIN_X
+        val contentW = LAYOUT_CONTENT_W // 1784.0f đối xứng tuyệt đối trái/phải!
 
-        val ebW = drawPill(
+        val focusPillW = drawPill(
             canvas, paint, boldPaint,
-            x = marginX, y = 140f,
-            label = eyebrow,
-            bgColor = (accentArgb and 0x00FFFFFF) or 0x38000000,
+            x = marginX, y = 492f,
+            label = "$ctaText · $headline",
+            bgColor = 0x990B1220.toInt(),
             borderColor = accentArgb,
-            fontPx = 15.5f,
-            textColor = accentArgb,
-            borderWidth = 1.4f
+            fontPx = 17.5f,
+            textColor = 0xFFFFFFFF.toInt(),
+            borderWidth = 1.6f
         )
         regPaint.textSize = 16.5f
-        regPaint.color = 0xB8FFFFFF.toInt()
-        canvas.drawText("· Cinema Glass 18K · OLED", marginX + ebW + 12f, 166f, regPaint)
-
-        boldPaint.textSize = 48f
-        boldPaint.setShadowLayer(14f, 0f, 4f, 0xB0000000.toInt())
-        boldPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(ellipsizeText(headline, boldPaint, 1180f), marginX, 224f, boldPaint)
-        boldPaint.clearShadowLayer()
-
-        val ctaW = drawPill(
-            canvas, paint, boldPaint,
-            x = marginX, y = 242f,
-            label = ctaText,
-            bgColor = 0x32FFFFFF,
-            borderColor = 0xCCFFFFFF.toInt(),
-            fontPx = 16.5f,
-            textColor = 0xFFFFFFFF.toInt(),
-            borderWidth = 1.5f
-        )
-        regPaint.textSize = 18.5f
-        regPaint.color = 0xE2FFFFFF.toInt()
-        canvas.drawText(ellipsizeText(subInfo, regPaint, 1220f), marginX + ctaW + 18f, 269f, regPaint)
+        regPaint.color = 0xDDDBEAFE.toInt()
+        canvas.drawText(ellipsizeText(subInfo, regPaint, (contentW - focusPillW - 24f).coerceAtLeast(320f)), marginX + focusPillW + 16f, 519f, regPaint)
 
         // =========================================================================================
         // DOCK 3 KỆ NEO SÁT ĐÁY MÀN HÌNH (Y = 568 .. 1032, LỀ ĐÁY 48px = 4.44% AN TOÀN TV 32"–200"+)
@@ -2137,39 +2560,54 @@ object DuyBoxTvPresentationEngine {
             val left = marginX + idx * (chW + chGap)
             val rect = RectF(left, chTop, left + chW, chTop + chH)
 
+            val logoSlug = resolveChannelLogoSlug(ch.id.ifBlank { ch.title }).ifEmpty { resolveChannelLogoSlug(ch.title) }
+            val logoBmp = loadChannelLogoBitmap(context, ch.id.ifBlank { ch.title })
+                ?: loadChannelLogoBitmap(context, ch.title)
+            val isWhiteGlyphLogo = logoSlug.startsWith("sctv", ignoreCase = true)
+            val useSatinPearl = logoBmp != null && !logoBmp.isRecycled && !isWhiteGlyphLogo
+
             paint.style = Paint.Style.FILL
-            paint.shader = LinearGradient(
-                left, chTop, left, chTop + chH,
-                if (isFocused) 0xF2172B4D.toInt() else 0xDF0B111E.toInt(),
-                if (isFocused) 0xEE0B162C.toInt() else 0xEE060912.toInt(),
-                Shader.TileMode.CLAMP
-            )
+            if (useSatinPearl) {
+                // Thẻ Satin-Pearl Ngọc Trai Mờ cao cấp chuẩn Hình Mẫu 2: tôn rực rỡ logo VTV1..VTV9, HTV7, THVL1, ANTV, QPVN!
+                paint.shader = LinearGradient(
+                    left, chTop, left, chTop + chH,
+                    if (isFocused) 0xFFFFFFFF.toInt() else 0xFFF4F7FB.toInt(),
+                    if (isFocused) 0xFFECF2F9.toInt() else 0xFFE2E8F0.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+            } else {
+                // Logo chữ trắng thuần (SCTV*) hoặc thẻ chữ fallback giữ Kính Đen Sapphire để chữ trắng sắc nét 100%!
+                paint.shader = LinearGradient(
+                    left, chTop, left, chTop + chH,
+                    if (isFocused) 0xF21B3258.toInt() else 0xE60F172A.toInt(),
+                    if (isFocused) 0xEE0F1D38.toInt() else 0xF2080D1A.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+            }
             canvas.drawRoundRect(rect, 22f, 22f, paint)
             paint.shader = null
 
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = if (isFocused) 3.4f else if (globalIdx == 0) 1.9f else 1.3f
+            paint.strokeWidth = if (isFocused) 3.8f else if (globalIdx == 0) 1.9f else 1.3f
             if (isFocused) {
-                paint.shader = LinearGradient(left, chTop, left, chTop + chH, 0xFFFFFFFF.toInt(), 0xFF38BDF8.toInt(), Shader.TileMode.CLAMP)
+                paint.shader = LinearGradient(left, chTop, left, chTop + chH, 0xFF00E5FF.toInt(), 0xFFFFFFFF.toInt(), Shader.TileMode.CLAMP)
             } else if (globalIdx == 0) {
-                paint.color = 0xBBFDE047.toInt()
+                paint.color = if (useSatinPearl) 0xFFD97706.toInt() else 0xBBFDE047.toInt()
             } else {
-                paint.shader = LinearGradient(left, chTop, left, chTop + chH, 0x58FFFFFF, 0x18FFFFFF, Shader.TileMode.CLAMP)
+                paint.color = if (useSatinPearl) 0xCCFFFFFF.toInt() else 0x44FFFFFF
             }
             canvas.drawRoundRect(rect, 22f, 22f, paint)
             paint.shader = null
             paint.style = Paint.Style.FILL
 
-            val logoBmp = loadChannelLogoBitmap(context, ch.id.ifBlank { ch.title })
-                ?: loadChannelLogoBitmap(context, ch.title)
             if (logoBmp != null && !logoBmp.isRecycled) {
-                val maxLW = chW * 0.58f
-                val maxLH = 50f
+                val maxLW = chW * 0.62f
+                val maxLH = 54f
                 val sc = kotlin.math.min(maxLW / logoBmp.width.toFloat(), maxLH / logoBmp.height.toFloat())
                 val lw = logoBmp.width * sc
                 val lh = logoBmp.height * sc
                 val lx = left + (chW - lw) / 2f
-                val ly = chTop + 17f + (maxLH - lh) / 2f
+                val ly = chTop + 15f + (maxLH - lh) / 2f
                 canvas.drawBitmap(logoBmp, null, RectF(lx, ly, lx + lw, ly + lh), paint)
             } else {
                 val callSign = ch.title.replace(" HD", "", true).take(8)
@@ -2189,11 +2627,16 @@ object DuyBoxTvPresentationEngine {
             }
 
             val labelText = if (globalIdx == 0) "★ ${ch.title}" else "${globalIdx + 1}. ${ch.title}"
-            boldPaint.textSize = 15.5f
-            boldPaint.color = if (globalIdx == 0) 0xFFFDE047.toInt() else 0xF0F8FAFC.toInt()
+            boldPaint.textSize = 15f
+            boldPaint.color = when {
+                useSatinPearl && globalIdx == 0 -> 0xFFB45309.toInt()
+                useSatinPearl -> 0xFF0F172A.toInt()
+                globalIdx == 0 -> 0xFFFDE047.toInt()
+                else -> 0xF0F8FAFC.toInt()
+            }
             canvas.drawText(ellipsizeText(labelText, boldPaint, chW - 40f), left + 15f, chTop + chH - 16f, boldPaint)
 
-            paint.color = if (isFocused) 0xFF00E676.toInt() else 0xFFEF4444.toInt()
+            paint.color = if (isFocused) 0xFF10B981.toInt() else 0xFFDC2626.toInt()
             canvas.drawCircle(left + chW - 17f, chTop + chH - 21f, 4.8f, paint)
         }
 
@@ -2463,6 +2906,13 @@ object DuyBoxTvPresentationEngine {
             paint.shader = null
             paint.style = Paint.Style.FILL
         }
+
+        // Thanh hướng dẫn phím tắt & chuột máy tính tinh tế ở góc phải đáy (chuẩn Hình Mẫu 1)
+        regPaint.textSize = 13.5f
+        regPaint.color = 0xB8E2E8F0.toInt()
+        val hintLegend = "←↑↓→ / Chuột: Di chuyển   ·   [OK / Chuột Trái] Chọn mở   ·   [BACK / Chuột Phải] Quay lại   ·   \"Lâm ơi\" 24/7"
+        val hw = regPaint.measureText(hintLegend)
+        canvas.drawText(hintLegend, marginX + contentW - hw, 1061f, regPaint)
     }
 
     private fun drawSubGridScreen(

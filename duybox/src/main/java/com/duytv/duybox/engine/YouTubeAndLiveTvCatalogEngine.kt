@@ -25,8 +25,11 @@ object YouTubeAndLiveTvCatalogEngine {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     private const val CLEAN_M3U_URL =
         "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u"
+    private const val CLEAN_M3U_CDN_MIRROR =
+        "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/tv_channels_clean.m3u"
 
     private val client = OkHttpClient.Builder()
+        .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(3200, TimeUnit.MILLISECONDS)
         .readTimeout(4200, TimeUnit.MILLISECONDS)
         .callTimeout(5000, TimeUnit.MILLISECONDS)
@@ -298,32 +301,37 @@ object YouTubeAndLiveTvCatalogEngine {
         if (cachedChannels.isNotEmpty() && now - lastChannelsFetchMs < 30 * 60_000L) {
             return@withContext cachedChannels
         }
-        try {
-            val req = Request.Builder().url(CLEAN_M3U_URL).get().build()
-            client.newCall(req).execute().use { res ->
-                if (res.isSuccessful) {
-                    val parsed = parseFullM3uCatalog(res.body?.string().orEmpty())
-                    if (parsed.size >= 10) {
-                        // Hợp nhất thông minh: ưu tiên luồng HTV7/HTV9/THVL1..4 1080p đã xác thực sống & bù đủ các kênh còn thiếu trên GitHub cache
-                        val byTitleKey = LinkedHashMap<String, LiveTvChannelItem>()
-                        for (b in builtInChannels) {
-                            byTitleKey[b.title.lowercase(Locale.ROOT)] = b
-                        }
-                        for (p in parsed) {
-                            val key = p.title.lowercase(Locale.ROOT)
-                            val preferBuiltIn = key.startsWith("htv")
-                            if (!preferBuiltIn || !byTitleKey.containsKey(key)) {
-                                byTitleKey[key] = p
+        for (m3uUrl in listOf(CLEAN_M3U_URL, CLEAN_M3U_CDN_MIRROR)) {
+            try {
+                val req = Request.Builder().url(m3uUrl).get().build()
+                client.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val body = res.body?.string().orEmpty()
+                        if (!ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), body)) {
+                            val parsed = parseFullM3uCatalog(body)
+                            if (parsed.size >= 10) {
+                                // Hợp nhất thông minh: ưu tiên luồng HTV7/HTV9/THVL1..4 1080p đã xác thực sống & bù đủ các kênh còn thiếu trên GitHub cache
+                                val byTitleKey = LinkedHashMap<String, LiveTvChannelItem>()
+                                for (b in builtInChannels) {
+                                    byTitleKey[b.title.lowercase(Locale.ROOT)] = b
+                                }
+                                for (p in parsed) {
+                                    val key = p.title.lowercase(Locale.ROOT)
+                                    val preferBuiltIn = key.startsWith("htv")
+                                    if (!preferBuiltIn || !byTitleKey.containsKey(key)) {
+                                        byTitleKey[key] = p
+                                    }
+                                }
+                                val merged = byTitleKey.values.toList()
+                                cachedChannels = merged
+                                lastChannelsFetchMs = now
+                                return@withContext merged
                             }
                         }
-                        val merged = byTitleKey.values.toList()
-                        cachedChannels = merged
-                        lastChannelsFetchMs = now
-                        return@withContext merged
                     }
                 }
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
+        }
         builtInChannels
     }
 }
