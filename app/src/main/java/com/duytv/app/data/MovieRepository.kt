@@ -254,6 +254,7 @@ class MovieRepository {
             ".coin",
             "dropboxusercontent.coin",
             "vnns.net",
+            "freem3u.xyz/live/",
             "dethich.pw",
             "error.mp4",
             "vmttv.dpdns.org",
@@ -577,22 +578,21 @@ class MovieRepository {
                 id = "thvl2_hd",
                 name = "THVL2 HD",
                 logoUrl = "file:///android_asset/logos/thvl2.png",
-                streamUrl = "https://dethich.pw/thvl2/index.m3u8",
-                groupTitle = "THVL Vĩnh Long",
-                backupUrls = listOf("https://dethich.pw/thvl2/index.m3u8")
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=26",
+                groupTitle = "THVL Vĩnh Long"
             ),
             TvChannel(
                 id = "thvl3_hd",
                 name = "THVL3 HD",
                 logoUrl = "file:///android_asset/logos/thvl3.png",
-                streamUrl = "https://dethich.pw/thvl3/index.m3u8",
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=219",
                 groupTitle = "THVL Vĩnh Long"
             ),
             TvChannel(
                 id = "thvl4_hd",
                 name = "THVL4 HD",
                 logoUrl = "file:///android_asset/logos/thvl4.png",
-                streamUrl = "https://dethich.pw/thvl4/index.m3u8",
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=220",
                 groupTitle = "THVL Vĩnh Long"
             ),
 

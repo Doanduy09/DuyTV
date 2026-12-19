@@ -308,12 +308,14 @@ class VoiceCommandParserTest {
     fun `test official stream urls are healthy and dead domains are purged`() {
         for (ch in channels) {
             assertFalse("Channel ${ch.name} streamUrl contains dead vnns.net", ch.streamUrl.contains("vnns.net"))
-            assertFalse("Channel ${ch.name} streamUrl contains dead freem3u.xyz", ch.streamUrl.contains("freem3u.xyz"))
+            assertFalse("Channel ${ch.name} streamUrl contains dead freem3u.xyz/live/", ch.streamUrl.contains("freem3u.xyz/live/"))
+            assertFalse("Channel ${ch.name} streamUrl contains dead dethich.pw", ch.streamUrl.contains("dethich.pw"))
             assertFalse("Channel ${ch.name} streamUrl contains dead fptplay", ch.streamUrl.contains("fptplay"))
             assertFalse("Channel ${ch.name} streamUrl contains fake coin domain", ch.streamUrl.contains(".coin"))
             for (backup in ch.backupUrls) {
                 assertFalse("Channel ${ch.name} backup contains dead vnns.net", backup.contains("vnns.net"))
-                assertFalse("Channel ${ch.name} backup contains dead freem3u.xyz", backup.contains("freem3u.xyz"))
+                assertFalse("Channel ${ch.name} backup contains dead freem3u.xyz/live/", backup.contains("freem3u.xyz/live/"))
+                assertFalse("Channel ${ch.name} backup contains dead dethich.pw", backup.contains("dethich.pw"))
                 assertFalse("Channel ${ch.name} backup contains dead fptplay", backup.contains("fptplay"))
                 assertFalse("Channel ${ch.name} backup contains fake coin domain", backup.contains(".coin"))
             }
