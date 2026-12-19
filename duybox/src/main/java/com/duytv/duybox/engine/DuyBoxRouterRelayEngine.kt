@@ -103,9 +103,9 @@ object DuyBoxRouterRelayEngine {
 
     private val corsUnwrapBaseClient = OkHttpClient.Builder()
         .dns(ZeroAppTvCasterEngine.smartPublicDns)
-        .connectTimeout(1400, TimeUnit.MILLISECONDS)
-        .readTimeout(1600, TimeUnit.MILLISECONDS)
-        .callTimeout(2600, TimeUnit.MILLISECONDS)
+        .connectTimeout(2200, TimeUnit.MILLISECONDS)
+        .readTimeout(2400, TimeUnit.MILLISECONDS)
+        .callTimeout(4800, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -341,12 +341,33 @@ object DuyBoxRouterRelayEngine {
         val startUrl = rawUrl.trim()
         if (!ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(startUrl)) return null
         val wifiNet = findActiveWifiNetwork(context)
-        val client = if (wifiNet != null) {
-            corsUnwrapBaseClient.newBuilder().socketFactory(wifiNet.socketFactory).build()
-        } else {
-            corsUnwrapBaseClient
+        val wifiIpv4FirstDns = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                val clean = hostname.trim()
+                if (ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(clean)) {
+                    throw java.net.UnknownHostException("Blocked private host: $clean")
+                }
+                val wifiV4 = runCatching {
+                    wifiNet?.getAllByName(clean)?.filter { addr ->
+                        addr is Inet4Address && !addr.isLoopbackAddress && !addr.isAnyLocalAddress &&
+                            !addr.isSiteLocalAddress && !addr.isLinkLocalAddress &&
+                            !ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(addr.hostAddress)
+                    }.orEmpty()
+                }.getOrDefault(emptyList())
+                return if (wifiV4.isNotEmpty()) {
+                    wifiV4
+                } else {
+                    val all = ZeroAppTvCasterEngine.smartPublicDns.lookup(clean)
+                    all.filterIsInstance<Inet4Address>().ifEmpty { all }
+                }
+            }
         }
-        return try {
+        val primaryClient = corsUnwrapBaseClient.newBuilder()
+            .dns(wifiIpv4FirstDns)
+            .apply { if (wifiNet != null) socketFactory(wifiNet.socketFactory) }
+            .build()
+
+        fun runProbeWith(client: OkHttpClient): CorsUnwrapProbeResult? {
             var current = startUrl
             var hops = 0
             while (hops < 5) {
@@ -355,10 +376,11 @@ object DuyBoxRouterRelayEngine {
                     .url(current)
                     .header("Origin", CHROMECAST_ORIGIN)
                     .header("User-Agent", "Mozilla/5.0 (CrKey armv7l 1.5.16041) AppleWebKit/537.36")
-                    .header("Range", "bytes=0-1023")
+                    .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
                     .get()
                     .build()
-                val stepOutcome = client.newCall(req).execute().use { res ->
+                val call = client.newCall(req)
+                val stepOutcome = call.execute().use { res ->
                     if (res.code in listOf(301, 302, 303, 307, 308)) {
                         val loc = res.header("Location")?.trim().orEmpty()
                         if (loc.isEmpty()) return null
@@ -366,6 +388,7 @@ object DuyBoxRouterRelayEngine {
                         nextUrl to null
                     } else if (res.isSuccessful || res.code == 206) {
                         val acao = res.header("Access-Control-Allow-Origin")
+                        runCatching { call.cancel() }
                         null to CorsUnwrapProbeResult(
                             finalUrl = current,
                             isHttps = current.startsWith("https://", ignoreCase = true),
@@ -383,9 +406,19 @@ object DuyBoxRouterRelayEngine {
                     return stepOutcome.second
                 }
             }
-            null
-        } catch (_: Exception) {
-            null
+            return null
+        }
+
+        return try {
+            runProbeWith(primaryClient)
+        } catch (e: Exception) {
+            android.util.Log.w("DuyBoxRouterRelay", "Wi-Fi bound CORS probe fallback ($startUrl): ${e.message}")
+            try {
+                runProbeWith(corsUnwrapBaseClient.newBuilder().dns(wifiIpv4FirstDns).build())
+            } catch (e2: Exception) {
+                android.util.Log.w("DuyBoxRouterRelay", "CORS probe failed ($startUrl): ${e2.message}")
+                null
+            }
         }
     }
 
