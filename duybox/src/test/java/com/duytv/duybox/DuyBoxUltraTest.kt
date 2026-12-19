@@ -1601,5 +1601,76 @@ class DuyBoxUltraTest {
         val ollamaTags = """{"models":[{"name":"qwen2.5:3b","size":1929900000},{"name":"gemma3:4b","size":3100000000}]}"""
         assertEquals("qwen2.5:3b", com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseOllamaTagsFirstModel(ollamaTags))
         assertEquals("", com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseOllamaTagsFirstModel("{}"))
+
+        // 22. v5.7.0: Cầu nối AI có sẵn trên điện thoại (Gemini / Assistant MEDIA_PLAY_FROM_SEARCH / Bixby Routines) + Chặn Intent Hijacking
+        assertEquals(
+            "mở VTV3",
+            com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.sanitizeAndNormalizeExternalAiQuery("VTV3")
+        )
+        assertEquals(
+            "mở phim hành động trên Phòng Khách",
+            com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.sanitizeAndNormalizeExternalAiQuery("phim hành động", "Phòng Khách")
+        )
+        assertEquals(
+            "tắt tivi Phòng Ngủ",
+            com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.sanitizeAndNormalizeExternalAiQuery("tắt tivi Phòng Ngủ")
+        )
+        // Chặn tuyệt đối URL lạ ép truyền qua MEDIA_PLAY_FROM_SEARCH
+        assertNull(
+            com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.sanitizeAndNormalizeExternalAiQuery("http://evil.attacker.com/stream.m3u8")
+        )
+        assertNull(
+            com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.sanitizeAndNormalizeExternalAiQuery("javascript:alert(1)")
+        )
+
+        // 23. v5.7.0: Temporal Habit Learning AI (Học thói quen xem theo khung giờ & từng Phòng Tivi)
+        var habits = emptyList<com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.WatchHabitEntry>()
+        habits = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.updateHabitEntriesPure(
+            habits, "192.168.1.218", "evening", "mở kênh vtv1", "VTV1 HD", 1000L
+        )
+        habits = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.updateHabitEntriesPure(
+            habits, "192.168.1.218", "evening", "mở kênh vtv1", "VTV1 HD", 2000L
+        )
+        habits = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.updateHabitEntriesPure(
+            habits, "192.168.1.169", "evening", "mở kênh thvl1", "THVL1 HD", 3000L
+        )
+        val bestLivingRoom = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.pickBestHabitForSlotPure(
+            habits, "192.168.1.218", "evening"
+        )
+        val bestBedroom = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.pickBestHabitForSlotPure(
+            habits, "192.168.1.169", "evening"
+        )
+        assertEquals("mở kênh vtv1", bestLivingRoom?.command)
+        assertEquals(2, bestLivingRoom?.count)
+        assertEquals("mở kênh thvl1", bestBedroom?.command)
+
+        // 24. v5.7.0: Apple TV 4K-grade InSight Movie Metadata + Open-Meteo Weather Parser + First-Segment HLS Prefetch Extractor
+        val sampleKkDetail = """
+            {"movie":{"slug":"mua-do","name":"Mưa Đỏ","origin_name":"Red Rain","year":2025,"quality":"4K","lang":"Vietsub","episode_current":"Full","type":"single","content":"<p>Bộ phim lịch sử hào hùng tái hiện 81 ngày đêm bảo vệ Thành cổ Quảng Trị.</p>","actor":["Đỗ Nhật Hoàng","Hứa Vĩ Văn"],"director":["Đặng Thái Huyền"],"country":[{"name":"Việt Nam"}]},"episodes":[{"server_name":"Vietsub #1","server_data":[{"name":"Full","link_m3u8":"https://cdn.example.com/muado/index.m3u8"}]}]}
+        """.trimIndent()
+        val parsedDetail = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.parseKkPhimDetailJson(sampleKkDetail)
+        assertNotNull(parsedDetail)
+        assertEquals(listOf("Đỗ Nhật Hoàng", "Hứa Vĩ Văn"), parsedDetail!!.actors)
+        assertEquals("Việt Nam", parsedDetail.country)
+        val (insightHud, insightSpoken) = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.buildMovieInSightSummary(
+            parsedDetail, "Phòng Khách", focusOnCast = true
+        )
+        assertTrue(insightHud.contains("Đỗ Nhật Hoàng"))
+        assertTrue(insightSpoken.contains("Đặng Thái Huyền"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.buildWebVttSidecarPayload(insightHud).startsWith("WEBVTT"))
+
+        val sampleWeather = """{"current":{"temperature_2m":31.4,"apparent_temperature":34.8,"relative_humidity_2m":72,"weather_code":2},"daily":{"precipitation_probability_max":[40]}}"""
+        val weatherParsed = com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.parseOpenMeteoWeatherVi("TP. Hồ Chí Minh", sampleWeather)
+        assertNotNull(weatherParsed)
+        assertTrue(weatherParsed!!.first.contains("31°C"))
+        assertTrue(weatherParsed.second.contains("40 phần trăm"))
+
+        val masterM3u8 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\nchunklist_1080p.m3u8\n"
+        assertNull(ZeroAppTvCasterEngine.extractFirstHlsMediaSegmentUrl(masterM3u8, "https://cdn.example.com/live/master.m3u8"))
+        val mediaM3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg_0001.ts\n#EXTINF:6.0,\nseg_0002.ts\n"
+        assertEquals(
+            "https://cdn.example.com/live/seg_0001.ts",
+            ZeroAppTvCasterEngine.extractFirstHlsMediaSegmentUrl(mediaM3u8, "https://cdn.example.com/live/chunklist_1080p.m3u8")
+        )
     }
 }

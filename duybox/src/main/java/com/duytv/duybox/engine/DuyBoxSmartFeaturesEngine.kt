@@ -493,6 +493,13 @@ object DuyBoxSmartFeaturesEngine {
         } catch (_: Exception) {}
     }
 
+    fun refreshPrivatePlayerAudioDsp(context: Context) {
+        val mp = privatePlayer ?: return
+        runCatching {
+            DuyBoxSuperIntelligenceEngine.applyHardwareDialogueEnhancerToSession(context.applicationContext, mp.audioSessionId)
+        }
+    }
+
     suspend fun togglePrivateListening(context: Context): Pair<Boolean, String> {
         return if (_privateListeningActiveFlow.value) {
             stopPrivateListening(context, unmuteTv = true)
@@ -539,7 +546,10 @@ object DuyBoxSmartFeaturesEngine {
             )
             mp.setDataSource(candidateUrl)
             mp.setOnPreparedListener { player ->
-                try { player.start() } catch (_: Exception) {}
+                try {
+                    DuyBoxSuperIntelligenceEngine.applyHardwareDialogueEnhancerToSession(appCtx, player.audioSessionId)
+                    player.start()
+                } catch (_: Exception) {}
             }
             mp.prepareAsync()
             privatePlayer = mp

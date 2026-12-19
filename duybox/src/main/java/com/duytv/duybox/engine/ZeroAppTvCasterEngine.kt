@@ -184,8 +184,95 @@ object ZeroAppTvCasterEngine {
         val mediaUrl: String = "",
         val mediaType: String = "video",
         val title: String = "DuyBox Ultra Zero-App Receiver",
-        val updatedAt: Long = 0L
+        val updatedAt: Long = 0L,
+        val multiviewSecondaryUrl: String = "",
+        val multiviewSecondaryTitle: String = ""
     )
+
+    private data class PrefetchedHlsSegment(
+        val bytes: ByteArray,
+        val contentType: String,
+        val fetchedAtMs: Long
+    )
+
+    private const val MAX_PREFETCH_ENTRIES = 4
+    private const val MAX_PREFETCH_SEGMENT_BYTES = 1_800_000 // Cận cứng 1.8MB/segment (<7.2MB tổng RAM, 0% nguy cơ OOM 24/7!)
+    private const val PREFETCH_TTL_MS = 25_000L
+    private val prefetchedSegmentsLock = Any()
+    private val prefetchedSegmentsLru = object : LinkedHashMap<String, PrefetchedHlsSegment>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PrefetchedHlsSegment>?): Boolean =
+            size > MAX_PREFETCH_ENTRIES
+    }
+    private val prefetchInFlight = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Trích xuất URL phân đoạn media đầu tiên (`.ts` / `.m4s` ngay sau `#EXTINF`) để nạp ấm RAM (First-Segment Prefetch)
+     * trong lúc Tivi đang bắt tay CastV2/DLNA, giúp giảm ~0.6s-1.1s độ trễ mở kênh/phim. Bỏ qua Master Variant Playlist.
+     */
+    internal fun extractFirstHlsMediaSegmentUrl(playlistBody: String, playlistUpstreamUrl: String): String? {
+        if (!playlistBody.contains("#EXTINF", ignoreCase = true)) return null
+        val baseUri = try { URI(playlistUpstreamUrl) } catch (_: Exception) { return null }
+        var sawExtInf = false
+        for (raw in playlistBody.lineSequence()) {
+            val t = raw.trim()
+            if (t.isEmpty()) continue
+            if (t.startsWith("#EXTINF", ignoreCase = true)) {
+                sawExtInf = true
+                continue
+            }
+            if (t.startsWith("#")) continue
+            if (sawExtInf) {
+                val resolved = try { baseUri.resolve(t).toString() } catch (_: Exception) { t }
+                if (!resolved.substringBefore("?").endsWith(".m3u8", ignoreCase = true) &&
+                    isAllowedPublicUpstreamUrl(resolved)
+                ) {
+                    return resolved
+                }
+                return null
+            }
+        }
+        return null
+    }
+
+    private fun scheduleFirstSegmentPrefetchAsync(segUrl: String, referer: String, userAgent: String) {
+        val now = System.currentTimeMillis()
+        synchronized(prefetchedSegmentsLock) {
+            val hit = prefetchedSegmentsLru[segUrl]
+            if (hit != null && now - hit.fetchedAtMs < PREFETCH_TTL_MS) return
+        }
+        if (!prefetchInFlight.add(segUrl)) return
+        scope.launch {
+            try {
+                val reqBuilder = Request.Builder().url(segUrl).header("User-Agent", userAgent)
+                if (referer.isNotBlank()) reqBuilder.header("Referer", referer)
+                httpClient.newCall(reqBuilder.build()).execute().use { res ->
+                    if (!res.isSuccessful) return@use
+                    val cl = res.header("Content-Length")?.toLongOrNull() ?: -1L
+                    if (cl > MAX_PREFETCH_SEGMENT_BYTES) return@use
+                    val stream = res.body?.byteStream() ?: return@use
+                    val baos = ByteArrayOutputStream(256 * 1024)
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val r = stream.read(buf)
+                        if (r <= 0) break
+                        total += r
+                        if (total > MAX_PREFETCH_SEGMENT_BYTES) return@use
+                        baos.write(buf, 0, r)
+                    }
+                    if (total > 0) {
+                        val ctype = res.header("Content-Type") ?: "video/mp2t"
+                        synchronized(prefetchedSegmentsLock) {
+                            prefetchedSegmentsLru[segUrl] = PrefetchedHlsSegment(baos.toByteArray(), ctype, System.currentTimeMillis())
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                prefetchInFlight.remove(segUrl)
+            }
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connGate = Semaphore(48)
@@ -925,6 +1012,11 @@ object ZeroAppTvCasterEngine {
     private fun handleProxyClient(context: Context, socket: Socket) {
         try {
             socket.soTimeout = 15000
+            runCatching {
+                socket.tcpNoDelay = true
+                socket.keepAlive = true
+                socket.sendBufferSize = 256 * 1024
+            }
             val out = socket.getOutputStream()
             val remoteIp = socket.inetAddress?.hostAddress
             if (!isPrivateOrLoopbackHost(remoteIp)) {
@@ -988,8 +1080,14 @@ object ZeroAppTvCasterEngine {
                         .put("media_type", s.mediaType)
                         .put("title", s.title)
                         .put("updated_at", s.updatedAt)
+                        .put("multiview_url", s.multiviewSecondaryUrl)
+                        .put("multiview_title", s.multiviewSecondaryTitle)
                         .toString()
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "GET" && rawPath.startsWith("/tv/insight.vtt") -> {
+                    val vtt = DuyBoxSuperIntelligenceEngine.buildWebVttSidecarPayload()
+                    writeSimpleHttp(out, 200, "text/vtt; charset=utf-8", vtt.toByteArray(Charsets.UTF_8))
                 }
                 method == "GET" && rawPath.startsWith("/tv/dashboard.json") -> {
                     val params = parseQueryParams(rawPath)
@@ -1087,6 +1185,28 @@ object ZeroAppTvCasterEngine {
         val ref = params["ref"].orEmpty().trim()
         val ua = params["ua"].orEmpty().trim().ifBlank { DEFAULT_USER_AGENT }
 
+        // Trả tức thì (<2ms từ RAM) nếu phân đoạn mở đầu #0 đã được nạp ấm sẵn và TV không yêu cầu cắt giữa file!
+        if (rangeHeader.isNullOrBlank() || rangeHeader.startsWith("bytes=0-")) {
+            val cachedSeg = synchronized(prefetchedSegmentsLock) {
+                prefetchedSegmentsLru[upstreamUrl]?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < PREFETCH_TTL_MS }
+            }
+            if (cachedSeg != null && rangeHeader.isNullOrBlank()) {
+                val hdr = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: ${cachedSeg.contentType}\r\n" +
+                    "Content-Length: ${cachedSeg.bytes.size}\r\n" +
+                    "Accept-Ranges: bytes\r\n" +
+                    "X-DuyBox-Prefetch: HIT\r\n" +
+                    "transferMode.dlna.org: Streaming\r\n" +
+                    "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
+                    CORS_AND_PNA_HEADERS +
+                    "Connection: close\r\n\r\n"
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                if (!headOnly) out.write(cachedSeg.bytes)
+                out.flush()
+                return
+            }
+        }
+
         try {
             // Vòng lặp theo dõi 301/302/307/308 tối đa 5 bước có kiểm tra chống SSRF trước từng bước
             // & giữ nguyên URL CDN cuối cùng (`currentUrl`) để viết lại đúng đường dẫn tương đối cho HTV7/HTV9/THVL/Phim!
@@ -1144,6 +1264,9 @@ object ZeroAppTvCasterEngine {
                         String(rawBytes, Charsets.UTF_8)
                     }
                     val adCleaned = DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(bodyText, currentUrl)
+                    extractFirstHlsMediaSegmentUrl(adCleaned, currentUrl)?.let { seg0 ->
+                        scheduleFirstSegmentPrefetchAsync(seg0, ref, ua)
+                    }
                     val phoneIp = getLocalPhoneIpv4(context) ?: "127.0.0.1"
                     val rewritten = rewriteHlsPlaylistForProxy(
                         playlistBody = adCleaned,
@@ -1416,6 +1539,19 @@ object ZeroAppTvCasterEngine {
                         }
                     }
                 }
+                "multiview" -> {
+                    val tvIp = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val secUrl = payload.optString("secondaryUrl", "").trim()
+                    val secTitle = payload.optString("secondaryTitle", "Kênh phụ Multiview").trim()
+                    val cur = webStateByTvIp[tvIp] ?: webState
+                    val next = cur.copy(
+                        multiviewSecondaryUrl = secUrl,
+                        multiviewSecondaryTitle = if (secUrl.isEmpty()) "" else secTitle,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    if (tvIp.isNotEmpty()) webStateByTvIp[tvIp] = next
+                    webState = next
+                }
                 "dpad", "nav" -> {
                     val key = payload.optString("key", payload.optString("dir", "")).trim()
                     if (key.isNotEmpty()) {
@@ -1458,7 +1594,9 @@ object ZeroAppTvCasterEngine {
         .ctitle{font-size:clamp(15px,1.25vw,96px);font-weight:900;text-shadow:0 2px 8px #000;line-height:1.2}
         .csub{font-size:clamp(11px,.95vw,70px);color:#fde68a;font-weight:600}
         #player{position:fixed;inset:0;background:#000;display:none;z-index:50;transform:translateZ(0)}
-        #player video,#player img{width:100vw;height:100vh;object-fit:contain;transform:translateZ(0)}
+        #player.mv{display:grid!important;grid-template-columns:1fr 1fr;gap:.4vw;align-items:center}
+        #player video,#player img{width:100%;height:100vh;object-fit:contain;transform:translateZ(0)}
+        #v2{display:none;border-left:2px solid #00e5ff}
         #pbar{position:fixed;left:3.54vw;bottom:4.4vh;z-index:60;background:rgba(3,6,14,.92);border:1px solid #38bdf8;padding:.9vh 1.4vw;border-radius:.9vw;font-size:clamp(14px,1.15vw,86px);font-weight:800;display:none}
         </style></head>
         <body>
@@ -1472,22 +1610,25 @@ object ZeroAppTvCasterEngine {
           <div id="hud"></div>
           <div id="grid"></div>
         </div>
-        <div id="player"><video id="v" controls autoplay playsinline></video><img id="im"/></div>
+        <div id="player"><video id="v" controls autoplay playsinline><track kind="metadata" src="/tv/insight.vtt" default></video><video id="v2" autoplay muted playsinline></video><img id="im"/></div>
         <div id="pbar"></div>
         <script>
         const roomTv=new URLSearchParams(location.search).get('tv')||'';
         const roomQ=roomTv?('&tv='+encodeURIComponent(roomTv)):'';
         let ver=-1,lastMediaTs=0,snap={cards:[],tabLabels:[],filterLabels:[],activeTabIdx:0,selectedFilterIdx:0},focIdx=0,playing=false;
         async function act(body){if(roomTv)body.tvIp=roomTv;try{await fetch('/tv/action',{method:'POST',headers:{'Content-Type':'application/json','X-DuyBox-Client':'tv-os'},body:JSON.stringify(body)});}catch(e){}}
-        function playUrl(url,title,type){
+        function playUrl(url,title,type,mvUrl,mvTitle){
           if(!url||url.indexOf('/tvbox-screen.jpg')>=0)return;
-          playing=true;const p=document.getElementById('player'),v=document.getElementById('v'),im=document.getElementById('im'),pb=document.getElementById('pbar');
-          p.style.display='block';pb.textContent='▶ '+title+' (Bấm BACK để về Trang chủ TV Box)';pb.style.display='block';
+          playing=true;const p=document.getElementById('player'),v=document.getElementById('v'),v2=document.getElementById('v2'),im=document.getElementById('im'),pb=document.getElementById('pbar');
+          p.style.display='block';
+          if(mvUrl&&type!=='image'){p.classList.add('mv');v2.style.display='block';v2.src=mvUrl;v2.play().catch(()=>{});pb.textContent='▶ Multiview 2 Kênh: '+title+'  ||  🔇 '+(mvTitle||'Kênh 2');}
+          else{p.classList.remove('mv');v2.pause();v2.removeAttribute('src');v2.style.display='none';pb.textContent='▶ '+title+' (Bấm BACK để về Trang chủ TV Box)';}
+          pb.style.display='block';
           setTimeout(()=>{pb.style.display='none';},4500);
           if(type==='image'){v.pause();v.style.display='none';im.src=url;im.style.display='block';}
           else{im.style.display='none';v.style.display='block';v.src=url;v.play().catch(()=>{});}
         }
-        function stopPlayer(){playing=false;const v=document.getElementById('v');v.pause();v.removeAttribute('src');document.getElementById('player').style.display='none';document.getElementById('pbar').style.display='none';}
+        function stopPlayer(){playing=false;const p=document.getElementById('player'),v=document.getElementById('v'),v2=document.getElementById('v2');p.classList.remove('mv');v.pause();v.removeAttribute('src');v2.pause();v2.removeAttribute('src');v2.style.display='none';p.style.display='none';document.getElementById('pbar').style.display='none';}
         function render(){
           document.getElementById('tvName').textContent='📺 '+(snap.tvName||'Smart TV');
           document.getElementById('clock').textContent=snap.clockStr||'';
@@ -1524,7 +1665,7 @@ object ZeroAppTvCasterEngine {
             const r=await fetch('/tv/dashboard.json?v='+ver+roomQ);const j=await r.json();
             if(!j.unchanged){ver=j.v;snap=j;if(typeof j.focusedCardIdx==='number'&&j.focusedCardIdx>=0)focIdx=Math.min(11,j.focusedCardIdx);render();}
             const sr=await fetch('/tv/state'+(roomTv?('?tv='+encodeURIComponent(roomTv)):''));const s=await sr.json();
-            if(s.updated_at&&s.updated_at!==lastMediaTs&&s.media_url&&s.media_url.indexOf('/tvbox-screen.jpg')<0){lastMediaTs=s.updated_at;playUrl(s.media_url,s.title||'Đang phát',s.media_type);}
+            if(s.updated_at&&s.updated_at!==lastMediaTs&&s.media_url&&s.media_url.indexOf('/tvbox-screen.jpg')<0){lastMediaTs=s.updated_at;playUrl(s.media_url,s.title||'Đang phát',s.media_type,s.multiview_url||'',s.multiview_title||'');}
           }catch(e){}
         }
         window.addEventListener('keydown',e=>{

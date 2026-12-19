@@ -57,6 +57,37 @@
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
+        <!-- Cầu nối Headless 0ms với Google Gemini / Google Assistant / Samsung Bixby / Modes & Routines cài sẵn trên điện thoại -->
+        <activity
+            android:name=".DuyBoxNativeAiVoiceDispatchActivity"
+            android:exported="true"
+            android:label="DuyBox AI TV Control"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.actions.SEARCH_ACTION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="duybox"
+                    android:host="ai"
+                    android:pathPrefix="/command" />
+            </intent-filter>
         </activity>
 
         <!-- Màn hình TV ngoài 16:9 Fullscreen (tách taskAffinity chống khóa xoay dọc Xiaomi/Pixel & ép DPI chuẩn TV) -->

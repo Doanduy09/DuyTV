@@ -812,12 +812,14 @@ fun PhoneGeminiCoPilotOverlay(
 
     val quickPrompts = remember {
         listOf(
+            "🎬 InSight: Phim này nói về gì?" to "phim này nói về gì",
+            "🗣️ Bật Rõ lời thoại AI" to "bật rõ lời thoại",
+            "🌤️ Thời tiết hôm nay" to "thời tiết hôm nay thế nào",
+            "🗓️ Hôm nay Âm lịch ngày mấy?" to "hôm nay âm lịch ngày mấy",
+            "⭐ Kênh quen xem giờ này" to "mở kênh quen thuộc",
             "⚽ Có trận nào đang đá?" to "hôm nay có trận bóng đá nào không",
             "🎬 Tối nay có phim gì hay?" to "tối nay có phim gì hay",
-            "🔋 Kiểm tra Pin & Nhiệt độ" to "kiểm tra pin tivi box",
-            "▶️ Mở tiếp phim xem dở" to "mở tiếp phim đang xem dở",
-            "🎵 Nhạc Bolero thư giãn" to "mở nhạc bolero",
-            "📰 Bật thời sự VTV1" to "bật thời sự"
+            "🔋 Kiểm tra Pin & Nhiệt độ" to "kiểm tra pin tivi box"
         )
     }
 

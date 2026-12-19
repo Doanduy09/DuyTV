@@ -78,7 +78,10 @@ object DuyBoxMovieCatalogEngine {
     data class MovieDetail(
         val summary: MovieSummary,
         val description: String,
-        val servers: List<MovieServer>
+        val servers: List<MovieServer>,
+        val actors: List<String> = emptyList(),
+        val directors: List<String> = emptyList(),
+        val country: String = ""
     ) {
         fun totalEpisodeCount(): Int = servers.maxOfOrNull { it.episodes.size } ?: 0
         fun firstPlayableEpisode(): Pair<String, MovieEpisode>? {
@@ -104,6 +107,17 @@ object DuyBoxMovieCatalogEngine {
 
     private data class CachedMovies(val tsMs: Long, val items: List<MovieSummary>)
     private val categoryCache = ConcurrentHashMap<String, CachedMovies>()
+    private val activeMovieDetailByTvIp = ConcurrentHashMap<String, MovieDetail>()
+    @Volatile private var latestGlobalMovieDetail: MovieDetail? = null
+
+    fun rememberActiveMovieDetail(tvIp: String, detail: MovieDetail) {
+        latestGlobalMovieDetail = detail
+        val cleanIp = tvIp.trim()
+        if (cleanIp.isNotEmpty()) activeMovieDetailByTvIp[cleanIp] = detail
+    }
+
+    fun getActiveMovieDetail(tvIp: String): MovieDetail? =
+        activeMovieDetailByTvIp[tvIp.trim()] ?: latestGlobalMovieDetail
     // Giới hạn cứng 5MB RAM chuẩn RGB_565 (~140KB/poster) chống OOM trên máy Android RAM 3GB
     private val posterCache = object : LruCache<String, ImageBitmap>(5 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
@@ -270,7 +284,27 @@ object DuyBoxMovieCatalogEngine {
                 source = "KKPhim"
             )
             val cleanDesc = m.optString("content", "").replace(Regex("<[^>]*>"), "").trim()
-            MovieDetail(summary = summary, description = cleanDesc, servers = servers)
+            val actors = mutableListOf<String>()
+            m.optJSONArray("actor")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Đang cập nhật", true) }?.let { actors.add(it) }
+                }
+            }
+            val directors = mutableListOf<String>()
+            m.optJSONArray("director")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("Đang cập nhật", true) }?.let { directors.add(it) }
+                }
+            }
+            val countryName = m.optJSONArray("country")?.optJSONObject(0)?.optString("name", "").orEmpty().trim()
+            MovieDetail(
+                summary = summary,
+                description = cleanDesc,
+                servers = servers,
+                actors = actors,
+                directors = directors,
+                country = countryName
+            )
         } catch (_: Exception) {
             null
         }
@@ -317,7 +351,15 @@ object DuyBoxMovieCatalogEngine {
                 source = "NguonC"
             )
             val cleanDesc = m.optString("description", "").replace(Regex("<[^>]*>"), "").trim()
-            MovieDetail(summary = summary, description = cleanDesc, servers = servers)
+            val casts = m.optString("casts", "").split(",").map { it.trim() }.filter { it.isNotEmpty() && !it.equals("Đang cập nhật", true) }
+            val dirs = m.optString("director", "").split(",").map { it.trim() }.filter { it.isNotEmpty() && !it.equals("Đang cập nhật", true) }
+            MovieDetail(
+                summary = summary,
+                description = cleanDesc,
+                servers = servers,
+                actors = casts,
+                directors = dirs
+            )
         } catch (_: Exception) {
             null
         }
@@ -427,15 +469,19 @@ object DuyBoxMovieCatalogEngine {
             ?.let { parseNguonCListJson(it) }.orEmpty()
     }
 
-    suspend fun fetchMovieDetail(slug: String, preferredSource: String = "KKPhim"): MovieDetail? =
+    suspend fun fetchMovieDetail(slug: String, preferredSource: String = "KKPhim", targetTvIp: String = ""): MovieDetail? =
         withContext(Dispatchers.IO) {
             val clean = slug.trim()
             if (clean.isEmpty()) return@withContext null
-            if (preferredSource == "NguonC") {
-                fetchRaw("$NGUONC_BASE/api/film/$clean")?.let { parseNguonCDetailJson(it) }?.let { return@withContext it }
+            val resolved = if (preferredSource == "NguonC") {
+                fetchRaw("$NGUONC_BASE/api/film/$clean")?.let { parseNguonCDetailJson(it) }
+                    ?: fetchRaw("$KKPHIM_BASE/phim/$clean")?.let { parseKkPhimDetailJson(it) }
+            } else {
+                fetchRaw("$KKPHIM_BASE/phim/$clean")?.let { parseKkPhimDetailJson(it) }
+                    ?: fetchRaw("$NGUONC_BASE/api/film/$clean")?.let { parseNguonCDetailJson(it) }
             }
-            fetchRaw("$KKPHIM_BASE/phim/$clean")?.let { parseKkPhimDetailJson(it) }?.let { return@withContext it }
-            fetchRaw("$NGUONC_BASE/api/film/$clean")?.let { parseNguonCDetailJson(it) }
+            if (resolved != null) rememberActiveMovieDetail(targetTvIp, resolved)
+            resolved
         }
 
     fun peekCachedPosterAndroidBitmap(url: String): android.graphics.Bitmap? {

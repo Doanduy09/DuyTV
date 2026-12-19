@@ -1263,6 +1263,7 @@ object VoiceAntiNoiseBridge {
                 )
             }
             tryExecuteSemanticAiContentAdvisor(context, strippedForSmart, targetIp, targetName)?.let { return it }
+            DuyBoxSuperIntelligenceEngine.tryHandleSuperIntelligenceVoice(context, strippedForSmart, targetIp, targetName)?.let { return it }
             val foldedSmart = DuyAiBrainEngine.foldVietnamese(strippedForSmart)
             if (foldedSmart.contains("nghe rieng") || foldedSmart.contains("tai nghe dem") || foldedSmart.contains("che do nghe dem")) {
                 return if (foldedSmart.startsWith("tat ") || foldedSmart.contains("tat nghe")) {
@@ -1550,6 +1551,14 @@ object VoiceAntiNoiseBridge {
                     context, res.command,
                     explicitTargetIp = targetIp, explicitTargetName = targetName
                 )
+                if (ok && (res.command.startsWith("mở ", true) || res.command.startsWith("xem ", true))) {
+                    DuyBoxSuperIntelligenceEngine.recordWatchHabit(
+                        context = context,
+                        tvIp = targetIp,
+                        command = res.command,
+                        title = res.command.replaceFirst(Regex("""(?i)^(?:mở|xem)\s+(?:kênh\s+|đài\s+)?"""), "").uppercase(Locale.ROOT)
+                    )
+                }
                 val spoken = buildNaturalSpokenConfirmation(res.command, targetName, ok)
                 CommandExecutionOutcome(uiBanner = msg, spokenReply = spoken)
             }
@@ -1638,6 +1647,20 @@ object VoiceAntiNoiseBridge {
             }
             val banner = if (logs.isNotEmpty()) "✨ Gemini: $spoken (${logs.joinToString(" · ")})" else "✨ Gemini: $spoken"
             return CommandExecutionOutcome(uiBanner = banner, spokenReply = spoken)
+        }
+
+        // Khi màn hình điện thoại đang TẮT ĐEN 0-nit (chế độ Headless TV Box), KHÔNG tự mở giao diện trên điện thoại đang tối,
+        // mà chiếu thông báo & trả lời giọng nói lịch sự thẳng ra phòng khách!
+        val isScreenOn = try {
+            (context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+        } catch (_: Exception) { true }
+        if (!isScreenOn) {
+            val hud = "✨ DuyAI: Đang giữ màn hình ĐT tắt tiết kiệm pin. Anh hỏi Thời tiết, Âm lịch, Bóng đá, Tóm tắt phim, hoặc nhập LAN Ollama để hỏi tự do nhé!"
+            DuyBoxTvPresentationEngine.publishVoiceHudToTv(context, hud, autoClearMs = 6500L)
+            return CommandExecutionOutcome(
+                uiBanner = hud,
+                spokenReply = "Dạ, màn hình điện thoại đang tắt nên em giữ nguyên Tivi cho anh. Anh có thể hỏi thời tiết, âm lịch, lịch bóng đá, tóm tắt phim đang xem, hoặc kết nối AI nội bộ để trò chuyện tự do ạ."
+            )
         }
 
         // Không cần API Key: chuyển thẳng sang ứng dụng Google Gemini chính chủ cài sẵn trên điện thoại!

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DuyBox Ultra</string>
+    <string name="sc_news_short">Thời sự VTV1</string>
+    <string name="sc_news_long">Mở Thời sự VTV1 trực tiếp lên Tivi</string>
+    <string name="sc_football_short">Bóng đá Live</string>
+    <string name="sc_football_long">Chiếu trận bóng đá đang đá trực tiếp</string>
+    <string name="sc_movies_short">Phim Chiếu Rạp</string>
+    <string name="sc_movies_long">Mở Kho Phim Chiếu Rạp 4K trên Tivi</string>
+    <string name="sc_poweroff_short">Tắt Tivi</string>
+    <string name="sc_poweroff_long">Ngắt truyền và đưa Tivi về Standby</string>
+</resources>
