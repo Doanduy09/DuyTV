@@ -813,9 +813,10 @@ fun PhoneGeminiCoPilotOverlay(
     val quickPrompts = remember {
         listOf(
             "⚽ Có trận nào đang đá?" to "hôm nay có trận bóng đá nào không",
+            "🎬 Tối nay có phim gì hay?" to "tối nay có phim gì hay",
+            "🔋 Kiểm tra Pin & Nhiệt độ" to "kiểm tra pin tivi box",
             "▶️ Mở tiếp phim xem dở" to "mở tiếp phim đang xem dở",
-            "🎬 Gợi ý phim hành động" to "Hỏi Gemini gợi ý 3 bộ phim hành động hay nhất để xem tối nay",
-            "🌙 Con đang ngủ (15%)" to "con đang ngủ",
+            "🎵 Nhạc Bolero thư giãn" to "mở nhạc bolero",
             "📰 Bật thời sự VTV1" to "bật thời sự"
         )
     }
@@ -1021,7 +1022,7 @@ fun PhoneGeminiCoPilotOverlay(
                 OutlinedTextField(
                     value = lanUrlInput,
                     onValueChange = { lanUrlInput = it },
-                    label = { Text("LAN Gemini Pool URL (vd: http://192.168.1.239:8100 - tùy chọn)") },
+                    label = { Text("Ollama / LAN AI URL (vd: http://127.0.0.1:11434 hoặc http://192.168.1.239:8100)") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
@@ -1033,12 +1034,26 @@ fun PhoneGeminiCoPilotOverlay(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
-                ModularSmallBtn("💾 LƯU CẤU HÌNH GEMINI BRAIN") {
-                    PhoneGeminiBridgeEngine.saveAiBrainConfig(context, lanUrlInput, apiKeyInput)
-                    lanUrlInput = PhoneGeminiBridgeEngine.getLanAiUrl(context)
-                    capabilities = PhoneGeminiBridgeEngine.detectInstalledPhoneAi(context)
-                    liveReply = "✅ Đã lưu cấu hình Gemini 2.5 Brain!"
-                    onFeedback(liveReply)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ModularSmallBtn("💾 LƯU CẤU HÌNH GEMINI BRAIN") {
+                        PhoneGeminiBridgeEngine.saveAiBrainConfig(context, lanUrlInput, apiKeyInput)
+                        lanUrlInput = PhoneGeminiBridgeEngine.getLanAiUrl(context)
+                        capabilities = PhoneGeminiBridgeEngine.detectInstalledPhoneAi(context)
+                        liveReply = "✅ Đã lưu cấu hình Gemini 2.5 / Local AI Brain!"
+                        onFeedback(liveReply)
+                    }
+                    ModularSmallBtn("⚡ TỰ DÒ AI CỤC BỘ (:11434)") {
+                        scope.launch {
+                            val msg = PhoneGeminiBridgeEngine.autoProbeAndConfigureLocalOrLanAi(context)
+                            lanUrlInput = PhoneGeminiBridgeEngine.getLanAiUrl(context)
+                            capabilities = PhoneGeminiBridgeEngine.detectInstalledPhoneAi(context)
+                            liveReply = msg
+                            onFeedback(msg)
+                        }
+                    }
                 }
             }
         }

@@ -1375,12 +1375,6 @@ object ZeroAppTvCasterEngine {
                         val roomName = BluetoothRemoteEngine.lockedRoomsFlow.value
                             .firstOrNull { it.tvIp == resolvedIp }?.tvName
                             ?: WirelessTvCastEngine.friendlyTvName(resolvedIp, resolvedIp)
-                        val isWake = key in setOf("POWER", "WAKEUP", "TV_POWER", "HOME")
-                        if (key != "SLEEP") {
-                            BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
-                                appCtx, resolvedIp, roomName, isExplicitWakeKey = isWake
-                            )
-                        }
                         val intent = when {
                             key == "UP" -> BluetoothRemoteEngine.RemoteKeyIntent.Navigate(BluetoothRemoteEngine.DpadDir.UP)
                             key == "DOWN" -> BluetoothRemoteEngine.RemoteKeyIntent.Navigate(BluetoothRemoteEngine.DpadDir.DOWN)
@@ -1403,6 +1397,11 @@ object ZeroAppTvCasterEngine {
                             key == "POWER" || key == "TV_POWER" -> BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction(forceTurnOn = null)
                             key.length == 1 && key[0].isDigit() -> BluetoothRemoteEngine.RemoteKeyIntent.ChannelDigit(key[0].digitToInt())
                             else -> BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand(key)
+                        }
+                        if (intent !is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction) {
+                            BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
+                                appCtx, resolvedIp, roomName, isExplicitWakeKey = (key == "HOME")
+                            )
                         }
                         DuyBoxTvPresentationEngine.handleSecondaryRoomRemoteIntent(appCtx, resolvedIp, roomName, intent)
                     }

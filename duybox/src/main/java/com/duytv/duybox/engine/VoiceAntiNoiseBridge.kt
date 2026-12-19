@@ -703,9 +703,9 @@ object VoiceAntiNoiseBridge {
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1300)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3200)
         }
         try {
             recognizer.startListening(intent)
@@ -719,6 +719,77 @@ object VoiceAntiNoiseBridge {
             try { recognizer.cancel() } catch (_: Exception) {}
             cleanup()
         }
+    }
+
+    internal data class VoiceConnectAndWakeTvSpec(
+        val targetRoomToken: String,
+        val followUpCommand: String = "",
+        val requireExactRoomName: Boolean = false
+    )
+
+    /**
+     * Phân tích khẩu lệnh "Lâm ơi mở tivi + <Tên Tivi>" / "bật tivi <Tên>" / "kết nối (với) tivi <Tên>" / "chuyển sang tivi <Tên>"
+     * (hỗ trợ kèm luôn câu lệnh nối tiếp như "Lâm ơi mở tivi Phòng Khách xem VTV1" hoặc "mở tivi Phòng Ngủ rồi phát phim chiếu rạp"):
+     * Tự động ĐÁNH THỨC + KẾT NỐI & KHÓA PHIÊN (`setActiveTarget`) sang đúng Tivi anh ra lệnh!
+     */
+    internal fun parseVoiceConnectOrWakeTvSpec(rawCommandNoWake: String): VoiceConnectAndWakeTvSpec? {
+        val clean = rawCommandNoWake.trim()
+            .replace(Regex("""^(?:em\s+hãy\s+|hãy\s+|giúp\s+anh\s+|làm\s+ơn\s+)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:cho\s+anh|giúp\s+anh|nhé|nha|ạ)$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (clean.isEmpty()) return null
+
+        val chainSplitRx = Regex(
+            """^(.+?)(?:\s+(?:rồi|và|để)\s+|\s+)(?=(?:xem|mở|bật|phát|chiếu|vào|nghe|chuyển\s+kênh|tìm)\b)(.+)$""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun splitRoomAndFollowUp(tailRaw: String, requireExact: Boolean): VoiceConnectAndWakeTvSpec? {
+            val t = tailRaw.trim().trim('"', '\'')
+            if (t.isEmpty()) return null
+            val cm = chainSplitRx.find(t)
+            val roomTok = (cm?.groupValues?.getOrNull(1) ?: t).trim()
+            val follow = cm?.groupValues?.getOrNull(2)?.trim().orEmpty()
+                .replace(Regex("""\s+(?:cho\s+anh|giúp\s+anh|nhé|nha|ạ)$""", RegexOption.IGNORE_CASE), "")
+                .trim()
+            val foldedRoom = DuyAiBrainEngine.foldVietnamese(roomTok)
+            if (foldedRoom.isEmpty() || foldedRoom in setOf("nay", "dang chon", "youtube", "duytv", "kho phim")) return null
+            return VoiceConnectAndWakeTvSpec(
+                targetRoomToken = roomTok,
+                followUpCommand = follow,
+                requireExactRoomName = requireExact
+            )
+        }
+
+        // 1. "kết nối (với/tới/vào) (tivi) <Tên Tivi>" / "chuyển (kết nối) sang/qua (tivi) <Tên Tivi>"
+        val explicitConnectRx = Regex(
+            """^(?:kết\s+nối(?:\s+với|\s+tới|\s+vào)?|(?:chuyển|đổi)\s+(?:kết\s+nối\s+)?(?:sang|qua|tới|vào))\s+(?:tivi\s+|tv\s+|box\s+|màn\s+hình\s+)?(.+)$""",
+            RegexOption.IGNORE_CASE
+        )
+        explicitConnectRx.find(clean)?.let { m ->
+            return splitRoomAndFollowUp(m.groupValues[1], requireExact = false)
+        }
+
+        // 2. "mở tivi <Tên Tivi>" / "bật tivi <Tên Tivi>" / "đánh thức (tivi) <Tên Tivi>"
+        val wakeTvWithKeywordRx = Regex(
+            """^(?:mở|bật|đánh\s+thức)\s+(?:tivi|tv|box)\s+(.+)$""",
+            RegexOption.IGNORE_CASE
+        )
+        wakeTvWithKeywordRx.find(clean)?.let { m ->
+            val tail = m.groupValues[1].trim()
+            // Tránh nuốt nhầm "bật tivi đi ngủ" (cảnh thông minh hẹn giờ) hoặc "mở tivi lên" (không chỉ định tên Tivi)
+            val foldedTail = DuyAiBrainEngine.foldVietnamese(tail)
+            if (foldedTail in setOf("len", "ngay", "di ngu", "4k")) return null
+            return splitRoomAndFollowUp(tail, requireExact = false)
+        }
+
+        // 3. "bật <Tên Phòng Đã Đặt>" (vd: "bật Phòng Khách", "mở Phòng Ngủ")
+        val wakeNamedRoomRx = Regex("""^(?:mở|bật|đánh\s+thức)\s+(phòng\s+.+)$""", RegexOption.IGNORE_CASE)
+        wakeNamedRoomRx.find(clean)?.let { m ->
+            return splitRoomAndFollowUp(m.groupValues[1], requireExact = true)
+        }
+
+        return null
     }
 
     /**
@@ -902,6 +973,69 @@ object VoiceAntiNoiseBridge {
                 )
             }
         }
+        // Tư vấn gợi ý phim thông minh 0ms không cần API Key ("tối nay có phim gì hay", "gợi ý phim hay", "cuối tuần xem phim gì")
+        if ((f.contains("phim gi hay") || f.contains("co phim gi") || f.contains("goi y phim") || f.contains("nen xem phim gi")) &&
+            !f.contains("gemini")
+        ) {
+            val movies = DuyBoxMovieCatalogEngine.fetchMoviesByCategory(DuyBoxMovieCatalogEngine.MovieCategory.THEATER)
+                .ifEmpty { DuyBoxMovieCatalogEngine.fetchMoviesByCategory(DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW) }
+            if (movies.isNotEmpty()) {
+                if (targetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(
+                        context, DuyBoxMovieCatalogEngine.MovieCategory.THEATER, explicitTargetIp = targetIp
+                    )
+                }
+                val top3 = movies.take(3).joinToString(", ") { it.title }
+                val firstTitle = movies.first().title
+                return CommandExecutionOutcome(
+                    uiBanner = "🎬 AI gợi ý phim hot tối nay trên $targetName: $top3",
+                    spokenReply = "Dạ, tối nay có các phim rất hay là: $top3. Em đã chiếu poster lên $targetName, anh thích xem $firstTitle hay phim nào cứ đọc tên nhé.",
+                    openFollowUpWindow = true
+                )
+            }
+        }
+        // Mở nhạc thư giãn / Bolero / Trữ tình / Karaoke tức thì
+        val musicTopic = when {
+            f.contains("nhac thu gian") || f.contains("nhac khong loi") || f.contains("nhac ngu ngon") -> "nhạc không lời thư giãn nhẹ nhàng"
+            f.contains("nhac bolero") || f.contains("nhac tru tinh") || f.contains("nhac vang") -> "liên khúc nhạc vàng bolero trữ tình hay nhất"
+            f.contains("hat karaoke") || f.contains("mo karaoke") -> "karaoke nhạc trữ tình tông nam dễ hát"
+            else -> null
+        }
+        if (musicTopic != null && targetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            val topVid = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(musicTopic).firstOrNull()
+            if (topVid != null) {
+                val (_, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                    context = context,
+                    mediaUrl = topVid.watchUrl,
+                    title = topVid.title,
+                    usePhoneProxy = false,
+                    explicitTargetIp = targetIp,
+                    explicitTargetName = targetName
+                )
+                return CommandExecutionOutcome(
+                    uiBanner = "🎵 AI Âm nhạc: ${topVid.title} → $msg",
+                    spokenReply = "Dạ, em đang phát ${topVid.title} lên $targetName cho anh thưởng thức ạ."
+                )
+            }
+        }
+        // Chẩn đoán Pin / Nhiệt độ / Trạng thái TV Box bằng giọng nói 0ms
+        if (f.contains("kiem tra pin") || f.contains("luong pin") || f.contains("bao nhieu phan tram pin") ||
+            f.contains("tinh trang tivi box") || f.contains("nhiet do may")
+        ) {
+            val tel = DuyBoxHardwareCore.readTelemetry(context)
+            val bm = context.applicationContext.getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+            val batteryPct = (bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 80).coerceIn(0, 100)
+            val plugged = isDeviceChargingOrPlugged(context) || !tel.hasBattery
+            val rooms = BluetoothRemoteEngine.lockedRoomsFlow.value
+            val roomText = if (rooms.isEmpty()) targetName else rooms.joinToString(" và ") { it.tvName }
+            val powerMode = if (plugged) "đang cấp nguồn ngoài bảo vệ pin" else "đang chạy pin"
+            val spoken = "Dạ, Tivi Box điện thoại đang có $batteryPct phần trăm pin, $powerMode, nhiệt độ mát %.1f độ C, đang liên kết $roomText ạ."
+                .format(Locale.US, tel.tempC)
+            return CommandExecutionOutcome(
+                uiBanner = "🔋 Pin $batteryPct% (${tel.voltageMv}mV · ${"%.1f".format(Locale.US, tel.tempC)}°C) · $roomText",
+                spokenReply = spoken
+            )
+        }
         return null
     }
 
@@ -945,6 +1079,55 @@ object VoiceAntiNoiseBridge {
                     uiBanner = "🏷️ Đã lưu tên Tivi ($resolvedIp) ➔ \"$savedAlias\"!",
                     spokenReply = reply
                 )
+            }
+        }
+
+        // 0.25. Khẩu lệnh "Lâm ơi mở tivi + <Tên Tivi>" / "kết nối tivi <Tên>" (kể cả khi đang ngắt kết nối & tắt màn hình!):
+        // Tự động KẾT NỐI + KHÓA PHIÊN (`setActiveTarget`) sang Tivi đó, ĐÁNH THỨC Tivi và chạy luôn lệnh nối tiếp nếu có!
+        parseVoiceConnectOrWakeTvSpec(rawNoWakeForRename)?.let { spec ->
+            val matchedRoom = BluetoothRemoteEngine.findTvRoomBySpokenName(context, spec.targetRoomToken)
+            if (matchedRoom != null && matchedRoom.tvIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                val roomFold = DuyAiBrainEngine.foldVietnamese(matchedRoom.tvName).replace(Regex("""^(?:tivi|tv)\s+"""), "").trim()
+                val candFold = DuyAiBrainEngine.foldVietnamese(spec.targetRoomToken).replace(Regex("""^(?:tivi|tv)\s+"""), "").trim()
+                val validMatch = !spec.requireExactRoomName || roomFold == candFold || roomFold.contains(candFold)
+                if (validMatch) {
+                    WirelessTvCastEngine.setActiveTarget(
+                        context = context,
+                        ip = matchedRoom.tvIp,
+                        name = matchedRoom.tvName,
+                        lockCurrentSession = true
+                    )
+                    val wakeMsg = CecAndTvControlBridge.powerTv(
+                        context = context,
+                        turnOn = true,
+                        explicitTargetIp = matchedRoom.tvIp,
+                        explicitTargetName = matchedRoom.tvName
+                    )
+                    noteTvOnlineObservation(true)
+                    if (spec.followUpCommand.isNotBlank()) {
+                        delay(900L)
+                        val subOut = executeNaturalCommandDetailed(
+                            context = context,
+                            rawText = "$wakeName ơi ${spec.followUpCommand}",
+                            requireWakeWord = false
+                        )
+                        val cleanSubReply = subOut.spokenReply
+                            .replaceFirst(Regex("""^(?:Dạ,\s*)?(?:em\s+)?""", RegexOption.IGNORE_CASE), "")
+                            .trim()
+                        return CommandExecutionOutcome(
+                            uiBanner = "🟢 Đã kết nối ${matchedRoom.tvName} (${matchedRoom.tvIp}) → ${subOut.uiBanner}",
+                            spokenReply = if (cleanSubReply.isNotEmpty()) {
+                                "Dạ, em đã kết nối ${matchedRoom.tvName} và $cleanSubReply"
+                            } else {
+                                "Dạ, em đã mở và kết nối ${matchedRoom.tvName} cho anh rồi ạ."
+                            }
+                        )
+                    }
+                    return CommandExecutionOutcome(
+                        uiBanner = "🟢 Đã kết nối & mở ${matchedRoom.tvName} (${matchedRoom.tvIp})! $wakeMsg",
+                        spokenReply = "Dạ, em đã mở và kết nối ${matchedRoom.tvName} cho anh rồi ạ."
+                    )
+                }
             }
         }
 
@@ -1396,6 +1579,25 @@ object VoiceAntiNoiseBridge {
                 WirelessTvCastEngine.sendCommandToActiveTv(context, cmd).second
             }
             "playback_control" -> WirelessTvCastEngine.sendCommandToActiveTv(context, query.ifBlank { "tạm dừng" }).second
+            "play_football" -> executeNaturalCommandDetailed(context, "mở trận bóng đá đang đá", requireWakeWord = false).uiBanner
+            "connect_tv" -> {
+                val roomToken = target.ifBlank { query }
+                val room = BluetoothRemoteEngine.findTvRoomBySpokenName(context, roomToken)
+                if (room != null && room.tvIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    WirelessTvCastEngine.setActiveTarget(context, room.tvIp, room.tvName, lockCurrentSession = true)
+                    CecAndTvControlBridge.powerTv(context, turnOn = true, explicitTargetIp = room.tvIp, explicitTargetName = room.tvName)
+                } else ""
+            }
+            "power_tv" -> {
+                val turnOn = !target.equals("off", ignoreCase = true) && !target.contains("tắt", ignoreCase = true)
+                val room = query.takeIf { it.isNotBlank() }?.let { BluetoothRemoteEngine.findTvRoomBySpokenName(context, it) }
+                if (room != null) {
+                    if (turnOn) WirelessTvCastEngine.setActiveTarget(context, room.tvIp, room.tvName, lockCurrentSession = true)
+                    CecAndTvControlBridge.powerTv(context, turnOn = turnOn, explicitTargetIp = room.tvIp, explicitTargetName = room.tvName)
+                } else {
+                    CecAndTvControlBridge.powerTv(context, turnOn = turnOn)
+                }
+            }
             "system_action" -> when (target.lowercase(Locale.ROOT)) {
                 "power" -> CecAndTvControlBridge.powerTv(context, false)
                 "home" -> WirelessTvCastEngine.sendDpadToActiveTv(context, "HOME").second

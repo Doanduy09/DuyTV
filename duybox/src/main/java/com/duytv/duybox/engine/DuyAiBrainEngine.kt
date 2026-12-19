@@ -147,7 +147,7 @@ object DuyAiBrainEngine {
         """^(?:(?:tang|giam|to|nho|ha|chinh|dat|van|tat|bat|mo)\s+(?:am\s+luong|tieng|loa|volume)\b.*|cam\s+tieng|am\s+luong\s+\d+.*)$"""
     )
     private val REGEX_DIRECT_POWER_TV = Regex(
-        """^(?:tat|bat|mo|dong|thoat|ngat)\s+(?:tivi|tv|box|shield|sharp|man\s+hinh|ung\s+dung|app|duong\s+truyen|ket\s+noi|het|tat\s+ca)\b.*$"""
+        """^(?:(?:tat|bat|mo|dong|thoat|ngat|ket\s+noi)\s+(?:với\s+|voi\s+|tới\s+|toi\s+|vào\s+|vao\s+)?(?:tivi|tv|box|shield|sharp|man\s+hinh|ung\s+dung|app|duong\s+truyen|ket\s+noi|het|tat\s+ca)\b.*|(?:chuyen|doi)\s+(?:ket\s+noi\s+)?(?:sang|qua)\s+(?:tivi|tv|box|phong|shield|sharp)\b.*)$"""
     )
     private val REGEX_DIRECT_TRANSPORT_TV = Regex(
         """^(?:tam\s+dung|dung\s+lai|tiep\s+tuc|phat\s+tiep|kenh\s+tiep|kenh\s+sau|chuyen\s+kenh\s+tiep|kenh\s+truoc|kenh\s+lui|chuyen\s+kenh\s+truoc|kenh\s+vua\s+nay|kenh\s+vua\s+xem|quay\s+lai\s+kenh\s+truoc|ve\s+kenh\s+cu|kenh\s+cu|tap\s+tiep(?:\s+theo)?|tap\s+sau|tap\s+truoc|ve\s+trang\s+chu|ve\s+man\s+hinh\s+chinh|thoat\s+ra|doi\s+server|doi\s+may\s+chu|doi\s+nguon|doi\s+sang\s+thuyet\s+minh|chuyen\s+thuyet\s+minh|doi\s+sang\s+vietsub|chuyen\s+vietsub|bo\s+qua\s+mo\s+dau|bat\s+phu\s+de|tat\s+phu\s+de|(?:mo\s+tap|xem\s+tap|chuyen\s+tap|tap)\s+\d+|tua\s+ve\s+dau|phat\s+lai\s+tu\s+dau|(?:tua|lui)\s+.+\d+\s*(?:giay|s|phut|p|tieng|gio)?.*|(?:doi\s+ten\s+tro\s+ly\s+thanh|doi\s+ten\s+thanh|dat\s+ten\s+la|goi\s+ten\s+moi\s+la)\s+\S+.*)$"""

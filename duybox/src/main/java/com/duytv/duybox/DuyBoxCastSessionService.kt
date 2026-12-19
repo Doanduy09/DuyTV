@@ -57,7 +57,12 @@ class DuyBoxCastSessionService : Service() {
         const val ACTION_NEXT_CH = "com.duytv.duybox.cast.NEXT_CH"
         const val ACTION_PREV_CH = "com.duytv.duybox.cast.PREV_CH"
         const val ACTION_POWER_OFF = "com.duytv.duybox.cast.POWER_OFF"
+        const val ACTION_BT_REMOTE_SIM = "com.duytv.duybox.cast.BT_REMOTE_SIM"
         const val EXTRA_SUBTITLE = "extra_subtitle"
+        const val EXTRA_BT_DESCRIPTOR = "extra_bt_descriptor"
+        const val EXTRA_BT_VP_KEY = "extra_bt_vp_key"
+        const val EXTRA_BT_KEY_CODE = "extra_bt_key_code"
+        const val EXTRA_BT_REMOTE_NAME = "extra_bt_remote_name"
 
         fun syncWithActiveSession(context: Context, subtitle: String? = null) {
             val appCtx = context.applicationContext
@@ -107,6 +112,8 @@ class DuyBoxCastSessionService : Service() {
         ensureChannel()
         initMediaSession()
         acquireScreenOffVoiceLocks()
+        com.duytv.duybox.engine.BluetoothRemoteEngine.tryAutoEnableAccessibilityKeyFilter(applicationContext)
+        com.duytv.duybox.engine.BluetoothRemoteEngine.syncRootedScreenOffHidWatcher(applicationContext)
         // Tuần tra nền Headless TV Box mỗi 4s (tự dãn 12s khi TV tắt nguồn):
         // 1) Tự chiếu màn hình Home 16:9 lên Tivi ngay khi kết nối mà Tivi đang chờ rảnh.
         // 2) Tự lưu mốc phút phim đang xem (ResumeSec) & tự chuyển sang Tập N+1 khi hết Tập N kể cả lúc TẮT MÀN HÌNH điện thoại!
@@ -177,8 +184,26 @@ class DuyBoxCastSessionService : Service() {
         updateMediaMetadata(tvName, tvIp, currentSubtitle)
         promoteToForeground(tvName, tvIp, currentSubtitle)
         VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
+        com.duytv.duybox.engine.BluetoothRemoteEngine.syncRootedScreenOffHidWatcher(applicationContext)
 
         when (intent?.action) {
+            ACTION_BT_REMOTE_SIM -> {
+                val keyCode = intent.getIntExtra(EXTRA_BT_KEY_CODE, KeyEvent.KEYCODE_UNKNOWN)
+                val desc = intent.getStringExtra(EXTRA_BT_DESCRIPTOR).orEmpty().trim()
+                val vpKey = intent.getStringExtra(EXTRA_BT_VP_KEY).orEmpty().trim()
+                val remName = intent.getStringExtra(EXTRA_BT_REMOTE_NAME).orEmpty().trim().ifBlank { "Bluetooth HID Remote" }
+                if (keyCode != KeyEvent.KEYCODE_UNKNOWN) {
+                    scope.launch {
+                        com.duytv.duybox.engine.BluetoothRemoteEngine.dispatchScreenOffExternalKey(
+                            context = applicationContext,
+                            keyCode = keyCode,
+                            descriptor = desc,
+                            vpKey = vpKey,
+                            remoteName = remName
+                        )
+                    }
+                }
+            }
             ACTION_PLAY_PAUSE -> dispatchRemoteTvKeyOrCommand("PLAY_PAUSE", "tạm dừng")
             ACTION_VOL_DOWN -> dispatchRemoteTvKeyOrCommand("VOLUME_DOWN", "giảm âm lượng")
             ACTION_VOL_UP -> dispatchRemoteTvKeyOrCommand("VOLUME_UP", "tăng âm lượng")
@@ -241,17 +266,24 @@ class DuyBoxCastSessionService : Service() {
         try {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             if (wm != null) {
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                val needLowLatencyWifi = WirelessTvCastEngine.isWifiSessionActive(applicationContext)
+                if (needLowLatencyWifi) {
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    val wLock = castWifiLock ?: wm.createWifiLock(mode, "DuyBox:CastLowLatencyWifi").apply {
+                        setReferenceCounted(false)
+                        castWifiLock = this
+                    }
+                    if (!wLock.isHeld) wLock.acquire()
+                } else if (castWifiLock?.isHeld == true) {
+                    // Khi chưa nối Tivi (chỉ trực 24/24 chờ "Lâm ơi mở tivi +"), nhả WIFI_MODE_FULL_LOW_LATENCY
+                    // để chip Wi-Fi ngủ DTIM chuẩn IEEE 802.11 (tiết kiệm ~35-45 mA pin mà vẫn đánh thức tức thì <10ms!)
+                    castWifiLock?.release()
                 }
-                val wLock = castWifiLock ?: wm.createWifiLock(mode, "DuyBox:CastLowLatencyWifi").apply {
-                    setReferenceCounted(false)
-                    castWifiLock = this
-                }
-                if (!wLock.isHeld) wLock.acquire()
             }
         } catch (_: Exception) {}
     }
@@ -263,6 +295,7 @@ class DuyBoxCastSessionService : Service() {
         if (!keepStandby) {
             VoiceAntiNoiseBridge.stopGlobalContinuousVoiceLoop()
         }
+        com.duytv.duybox.engine.BluetoothRemoteEngine.stopRootedScreenOffHidWatcher()
         try {
             if (castWifiLock?.isHeld == true) castWifiLock?.release()
         } catch (_: Throwable) {}
@@ -295,9 +328,11 @@ class DuyBoxCastSessionService : Service() {
                         val targetName = WirelessTvCastEngine.friendlyTvName(targetIp, targetIp)
                         VoiceAntiNoiseBridge.wakePhoneScreenBrieflyOnVoiceWake(applicationContext)
                         scope.launch {
-                            com.duytv.duybox.engine.BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
-                                applicationContext, targetIp, targetName
-                            )
+                            if (translated !is com.duytv.duybox.engine.BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction) {
+                                com.duytv.duybox.engine.BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(
+                                    applicationContext, targetIp, targetName
+                                )
+                            }
                             DuyBoxTvPresentationEngine.handleSecondaryRoomRemoteIntent(
                                 applicationContext, targetIp, targetName, translated
                             )
