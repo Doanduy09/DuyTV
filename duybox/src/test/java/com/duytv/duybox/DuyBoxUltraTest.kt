@@ -1782,5 +1782,105 @@ class DuyBoxUltraTest {
                 elapsedSinceLastMediaCastMs = 60_000L
             )
         )
+
+        // 29. v5.9.0: Kiến trúc 4 Tầng cho 100% Router Thương Mại Bình Thường (Viettel/FPT/VNPT/TP-Link không OpenWrt)
+        // (a) Bóc 302 + CORS mở cho Live TV (vd: freem3u.xyz -> tv360.vn ACAO=gstatic) -> STD_ROUTER_CDN_ZEROHOP (0 Mbps qua ĐT)
+        val rStdLiveUnwrapped = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.decideStreamRoutePure(
+            upstreamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=193",
+            effectiveReferer = "",
+            needsProxyFeatures = true,
+            routerRelayOnline = false,
+            routerGatewayIp = "192.168.1.1",
+            phoneIp = "192.168.1.114",
+            rssiDbm = -42,
+            linkSpeedMbps = 866,
+            isLiveStreamHint = true,
+            corsProbe = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.CorsUnwrapProbeResult(
+                finalUrl = "https://ec02-pop5-hht.tv360.vn/bpk-token/abc/output/index.m3u8?auth=xyz",
+                isHttps = true,
+                chromecastCorsAllowed = true
+            )
+        )
+        assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.STD_ROUTER_CDN_ZEROHOP, rStdLiveUnwrapped.mode)
+        assertEquals("https://ec02-pop5-hht.tv360.vn/bpk-token/abc/output/index.m3u8?auth=xyz", rStdLiveUnwrapped.effectiveMediaUrl)
+
+        // (b) Kho Phim VOD trên Router thường -> STD_ROUTER_MANIFEST_SPLIT (cắt quảng cáo .m3u8, video .ts trỏ thẳng HTTPS CDN!)
+        val rStdVodSplit = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.decideStreamRoutePure(
+            upstreamUrl = "https://s1.phim1280.tv/20231230/XqnQtPKz/index.m3u8",
+            effectiveReferer = "",
+            needsProxyFeatures = true,
+            routerRelayOnline = false,
+            routerGatewayIp = "192.168.1.1",
+            phoneIp = "192.168.1.114",
+            rssiDbm = -72,
+            linkSpeedMbps = 72,
+            isLiveStreamHint = false,
+            corsProbe = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.CorsUnwrapProbeResult(
+                finalUrl = "https://s1.phim1280.tv/20231230/XqnQtPKz/index.m3u8",
+                isHttps = true,
+                chromecastCorsAllowed = true
+            )
+        )
+        assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.STD_ROUTER_MANIFEST_SPLIT, rStdVodSplit.mode)
+        assertTrue(rStdVodSplit.effectiveMediaUrl.contains("&split=1"))
+
+        val sampleMaster = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000\n3000kb/hls/index.m3u8"
+        val splitMaster = ZeroAppTvCasterEngine.rewriteHlsPlaylistForProxy(
+            playlistBody = sampleMaster,
+            playlistUpstreamUrl = "https://s1.phim1280.tv/20231230/XqnQtPKz/index.m3u8",
+            proxyBaseUrl = "http://192.168.1.114:8899",
+            manifestSplitDirectHttpsSegments = true
+        )
+        assertTrue(splitMaster.contains("http://192.168.1.114:8899/proxy?url=") && splitMaster.contains("&split=1"))
+
+        val sampleMedia = "#EXTM3U\n#EXTINF:4.0,\nIVGxffls.ts\n#EXTINF:4.0,\nseg02.jpg"
+        val splitMedia = ZeroAppTvCasterEngine.rewriteHlsPlaylistForProxy(
+            playlistBody = sampleMedia,
+            playlistUpstreamUrl = "https://s1.phim1280.tv/20231230/XqnQtPKz/3000kb/hls/index.m3u8",
+            proxyBaseUrl = "http://192.168.1.114:8899",
+            manifestSplitDirectHttpsSegments = true
+        )
+        assertTrue(splitMedia.contains("https://s1.phim1280.tv/20231230/XqnQtPKz/3000kb/hls/IVGxffls.ts"))
+        assertTrue(splitMedia.contains("https://s1.phim1280.tv/20231230/XqnQtPKz/3000kb/hls/seg02.jpg"))
+        assertFalse(splitMedia.contains("192.168.1.114:8899"))
+
+        // (c) Peer LAN Node Relay khi gặp kênh http:// thuần ở nơi sóng yếu và có máy phụ Z Flip3 đặt gần Router
+        val rPeerRelay = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.decideStreamRoutePure(
+            upstreamUrl = "http://125hvt.ddns.net:21585/vtv3/playlist.m3u8",
+            effectiveReferer = "",
+            needsProxyFeatures = true,
+            routerRelayOnline = false,
+            routerGatewayIp = "192.168.1.1",
+            phoneIp = "192.168.1.114",
+            rssiDbm = -76,
+            linkSpeedMbps = 54,
+            isLiveStreamHint = true,
+            corsProbe = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.CorsUnwrapProbeResult(
+                finalUrl = "http://125hvt.ddns.net:21585/vtv3/playlist.m3u8",
+                isHttps = false,
+                chromecastCorsAllowed = false
+            ),
+            peerNode = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.PeerLanNodeStatus("192.168.1.240", rssiDbm = -36, linkSpeedMbps = 626)
+        )
+        assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.PEER_LAN_NODE_RELAY, rPeerRelay.mode)
+        assertTrue(rPeerRelay.effectiveMediaUrl.startsWith("http://192.168.1.240:8899/proxy?url="))
+
+        // (d) RSSI-Adaptive Bitrate Auto-Cap khi buộc phải Full-Proxy trên 1 điện thoại duy nhất ở sóng yếu (-80 dBm -> <= 3.8 Mbps)
+        val multiBwMaster = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=24000000,RESOLUTION=3840x2160
+            4k.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080
+            1080p.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720
+            720p.m3u8
+        """.trimIndent()
+        val capped720 = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.capMasterHlsVariantsByWifiPure(
+            multiBwMaster,
+            com.duytv.duybox.engine.DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(-80, 48)
+        )
+        assertFalse(capped720.contains("4k.m3u8"))
+        assertFalse(capped720.contains("1080p.m3u8"))
+        assertTrue(capped720.contains("720p.m3u8"))
     }
 }

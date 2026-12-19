@@ -630,11 +630,15 @@ object ZeroAppTvCasterEngine {
         playlistUpstreamUrl: String,
         proxyBaseUrl: String,
         referer: String = "",
-        userAgent: String = ""
+        userAgent: String = "",
+        manifestSplitDirectHttpsSegments: Boolean = false
     ): String {
         val baseUri = try { URI(playlistUpstreamUrl) } catch (_: Exception) { return playlistBody }
         val refParam = if (referer.isNotBlank()) "&ref=${URLEncoder.encode(referer, "UTF-8")}" else ""
         val uaParam = if (userAgent.isNotBlank()) "&ua=${URLEncoder.encode(userAgent, "UTF-8")}" else ""
+        val isMasterPlaylist = playlistBody.contains("#EXT-X-STREAM-INF", ignoreCase = true)
+        val allowDirectSegments = manifestSplitDirectHttpsSegments && referer.isBlank() && !isMasterPlaylist
+        val splitParam = if (manifestSplitDirectHttpsSegments) "&split=1" else ""
         return playlistBody.lineSequence().joinToString("\n") { line ->
             val trimmed = line.trim()
             when {
@@ -644,7 +648,12 @@ object ZeroAppTvCasterEngine {
                         REGEX_HLS_TAG_URI.replace(line) { m ->
                             val rawTagUri = m.groupValues[1]
                             val abs = try { baseUri.resolve(rawTagUri).toString() } catch (_: Exception) { rawTagUri }
-                            "URI=\"$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam\""
+                            val isSubM3u8 = abs.substringBefore("?").endsWith(".m3u8", ignoreCase = true)
+                            if (allowDirectSegments && !isSubM3u8 && abs.startsWith("https://", ignoreCase = true)) {
+                                "URI=\"$abs\""
+                            } else {
+                                "URI=\"$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam$splitParam\""
+                            }
                         }
                     } else {
                         line
@@ -652,7 +661,11 @@ object ZeroAppTvCasterEngine {
                 }
                 else -> {
                     val abs = try { baseUri.resolve(trimmed).toString() } catch (_: Exception) { trimmed }
-                    "$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam"
+                    if (allowDirectSegments && abs.startsWith("https://", ignoreCase = true)) {
+                        abs
+                    } else {
+                        "$proxyBaseUrl/proxy?url=${URLEncoder.encode(abs, "UTF-8")}$refParam$uaParam$splitParam"
+                    }
                 }
             }
         }
@@ -1094,6 +1107,8 @@ object ZeroAppTvCasterEngine {
                         .put("wifi_rssi_dbm", wifiSnap.rssiDbm)
                         .put("wifi_link_mbps", wifiSnap.linkSpeedMbps)
                         .put("wifi_weak_zerohop", wifiSnap.isWeakOrDistant)
+                        .put("adaptive_bitrate_cap_bps", DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(wifiSnap.rssiDbm, wifiSnap.linkSpeedMbps))
+                        .put("peer_lan_nodes", org.json.JSONArray(DuyBoxRouterRelayEngine.getRegisteredPeerLanIps()))
                         .put("last_route_mode", DuyBoxRouterRelayEngine.latestRouteDecision()?.mode?.code.orEmpty())
                         .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
                         .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
@@ -1316,17 +1331,28 @@ object ZeroAppTvCasterEngine {
                     } else {
                         String(rawBytes, Charsets.UTF_8)
                     }
+                    val splitMode = params["split"] == "1"
                     val adCleaned = DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(bodyText, currentUrl)
-                    extractFirstHlsMediaSegmentUrl(adCleaned, currentUrl)?.let { seg0 ->
-                        scheduleFirstSegmentPrefetchAsync(seg0, ref, ua)
+                    val adaptiveReady = if (!splitMode) {
+                        val snap = DuyBoxRouterRelayEngine.readLiveWifiSignalAndGateway(context)
+                        val capBps = DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(snap.rssiDbm, snap.linkSpeedMbps)
+                        DuyBoxRouterRelayEngine.capMasterHlsVariantsByWifiPure(adCleaned, capBps)
+                    } else {
+                        adCleaned
+                    }
+                    if (!splitMode || ref.isNotBlank()) {
+                        extractFirstHlsMediaSegmentUrl(adaptiveReady, currentUrl)?.let { seg0 ->
+                            scheduleFirstSegmentPrefetchAsync(seg0, ref, ua)
+                        }
                     }
                     val phoneIp = getLocalPhoneIpv4(context) ?: "127.0.0.1"
                     val rewritten = rewriteHlsPlaylistForProxy(
-                        playlistBody = adCleaned,
+                        playlistBody = adaptiveReady,
                         playlistUpstreamUrl = currentUrl,
                         proxyBaseUrl = "http://$phoneIp:$PROXY_PORT",
                         referer = ref,
-                        userAgent = ua
+                        userAgent = ua,
+                        manifestSplitDirectHttpsSegments = splitMode
                     )
                     writeSimpleHttp(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", rewritten.toByteArray(Charsets.UTF_8))
                     return
@@ -1610,6 +1636,18 @@ object ZeroAppTvCasterEngine {
                     )
                     if (tvIp.isNotEmpty()) webStateByTvIp[tvIp] = next
                     webState = next
+                }
+                "set_peer_relay" -> {
+                    val peerIp = payload.optString("peerIp", "").trim()
+                    val preferred = payload.optBoolean("preferred", true)
+                    if (peerIp.isEmpty()) {
+                        DuyBoxRouterRelayEngine.clearPreferredPeerLanNode()
+                    } else {
+                        DuyBoxRouterRelayEngine.registerPeerLanNode(peerIp, makePreferred = preferred)
+                    }
+                }
+                "refresh_router_probe" -> {
+                    DuyBoxRouterRelayEngine.invalidateRouterProbeCache()
                 }
                 "dpad", "nav" -> {
                     val key = payload.optString("key", payload.optString("dir", "")).trim()
