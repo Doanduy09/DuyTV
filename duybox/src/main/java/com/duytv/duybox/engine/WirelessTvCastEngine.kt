@@ -1187,13 +1187,16 @@ object WirelessTvCastEngine {
             ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
         val norm = targetPkgOrName.trim().lowercase()
 
-        if (ip == LOCAL_HOST_IP) {
-            val ok = if (norm == "duytv" || norm == "com.duytv.app") {
-                CecAndTvControlBridge.launchDuyTvApp(context)
-            } else {
-                InstalledTvAppsCatalog.launchInstalledApp(context, targetPkgOrName)
+        if (ip == LOCAL_HOST_IP || (explicitTargetIp == null && DuyBoxHardwareCore.findExternalDisplayId(context) != null)) {
+            DuyBoxDexHybridEngine.tryLaunchAndroidAppOnExternalDexDisplay(context, targetPkgOrName)?.let { return@withContext it }
+            if (ip == LOCAL_HOST_IP) {
+                val ok = if (norm == "duytv" || norm == "com.duytv.app") {
+                    CecAndTvControlBridge.launchDuyTvApp(context)
+                } else {
+                    InstalledTvAppsCatalog.launchInstalledApp(context, targetPkgOrName)
+                }
+                return@withContext ok to if (ok) "📱 Đang mở $appLabel trên máy này..." else "⚠️ Không mở được $appLabel trên máy này"
             }
-            return@withContext ok to if (ok) "📱 Đang mở $appLabel trên máy này..." else "⚠️ Không mở được $appLabel trên máy này"
         }
 
         val isYouTubeApp = norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)
@@ -1848,11 +1851,17 @@ object WirelessTvCastEngine {
                 effectiveReferer.isNotBlank() ||
                 cleanUrl.startsWith("http://", ignoreCase = true)
             )
-        val effectiveUrl = if (!isYt && needsRelayProxy && phoneIp != null && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
-            ZeroAppTvCasterEngine.buildProxyUrl(phoneIp, cleanUrl, referer = effectiveReferer)
-        } else {
-            cleanUrl
-        }
+        val isInternalDashboardJpeg = cleanUrl.contains("/tvbox-screen.jpg")
+        val routeDecision = if (!isYt && !isInternalDashboardJpeg && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
+            DuyBoxRouterRelayEngine.resolveOptimalMediaRoute(
+                context = context,
+                upstreamUrl = cleanUrl,
+                effectiveReferer = effectiveReferer,
+                needsProxyFeatures = needsRelayProxy,
+                phoneIp = phoneIp
+            )
+        } else null
+        val effectiveUrl = routeDecision?.effectiveMediaUrl ?: cleanUrl
         if (!isYt) {
             ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title, targetTvIp = ip)
             if (!cleanUrl.contains("/tvbox-screen.jpg")) {
