@@ -185,6 +185,7 @@ class DuyBoxCastSessionService : Service() {
         promoteToForeground(tvName, tvIp, currentSubtitle)
         VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(applicationContext)
         com.duytv.duybox.engine.BluetoothRemoteEngine.syncRootedScreenOffHidWatcher(applicationContext)
+        com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.syncDynamicShortcutsForPhoneAi(applicationContext)
 
         when (intent?.action) {
             ACTION_BT_REMOTE_SIM -> {
@@ -346,6 +347,12 @@ class DuyBoxCastSessionService : Service() {
             override fun onPause() = dispatchRemoteTvKeyOrCommand("PLAY_PAUSE", "tạm dừng")
             override fun onSkipToNext() = dispatchRemoteTvKeyOrCommand("UP", "kênh tiếp")
             override fun onSkipToPrevious() = dispatchRemoteTvKeyOrCommand("DOWN", "kênh trước")
+            override fun onPlayFromSearch(query: String?, extras: android.os.Bundle?) {
+                com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.dispatchExternalPhoneAiCommandAsync(
+                    context = applicationContext,
+                    rawQuery = query.orEmpty()
+                )
+            }
         })
         session.setPlaybackToRemote(object : VolumeProvider(VOLUME_CONTROL_RELATIVE, 100, 50) {
             override fun onAdjustVolume(direction: Int) {
@@ -366,7 +373,8 @@ class DuyBoxCastSessionService : Service() {
                     PlaybackState.ACTION_PAUSE or
                     PlaybackState.ACTION_PLAY_PAUSE or
                     PlaybackState.ACTION_SKIP_TO_NEXT or
-                    PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_PLAY_FROM_SEARCH
             )
             .setState(PlaybackState.STATE_PLAYING, 0L, 1.0f)
             .build()
