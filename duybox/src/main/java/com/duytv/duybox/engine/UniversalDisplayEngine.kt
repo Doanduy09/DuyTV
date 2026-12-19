@@ -106,14 +106,15 @@ object UniversalDisplayEngine {
                 ?: return emptyList()
             val candidates = linkedMapOf<Int, Display>()
             dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).forEach { d ->
-                if (d.displayId != Display.DEFAULT_DISPLAY && d.state != Display.STATE_OFF) {
+                if (DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplay(d)) {
                     candidates[d.displayId] = d
                 }
             }
             dm.displays.forEach { d ->
-                val isOverlay = d.name.orEmpty().contains("Overlay", ignoreCase = true)
+                val isOverlay = d.name.orEmpty().contains("Overlay", ignoreCase = true) ||
+                    d.name.orEmpty().contains("Lớp phủ", ignoreCase = true)
                 val isPublic = (d.flags and Display.FLAG_PRIVATE) == 0
-                if (d.displayId != Display.DEFAULT_DISPLAY && d.state != Display.STATE_OFF && (isPublic || isOverlay)) {
+                if (DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplay(d) && (isPublic || isOverlay)) {
                     candidates.putIfAbsent(d.displayId, d)
                 }
             }

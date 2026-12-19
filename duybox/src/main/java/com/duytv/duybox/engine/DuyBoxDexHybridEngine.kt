@@ -82,8 +82,7 @@ object DuyBoxDexHybridEngine {
         if ((flags and SAMSUNG_FLAG_EXTRA_BUILT_IN_DISPLAY) != 0) return false
         val maxDim = maxOf(widthPx, heightPx)
         val lowerName = displayName.lowercase(Locale.ROOT)
-        val looksBuiltIn = lowerName.contains("tích hợp") || lowerName.contains("built-in")
-        if (looksBuiltIn && maxDim < 1280) return false
+        if (lowerName.contains("tích hợp") || lowerName.contains("built-in")) return false
         if (maxDim in 1..1023) return false
         return true
     }
