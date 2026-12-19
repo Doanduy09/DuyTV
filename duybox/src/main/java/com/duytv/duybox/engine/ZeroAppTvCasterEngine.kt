@@ -54,8 +54,8 @@ object ZeroAppTvCasterEngine {
         "Mozilla/5.0 (Linux; Android 15; DuyBoxUltra) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val highConcurrencyDispatcher = okhttp3.Dispatcher().apply {
-        maxRequests = 96
-        maxRequestsPerHost = 32
+        maxRequests = 128
+        maxRequestsPerHost = 48
     }
 
     // [VERIFIED-GOLDEN: anti-sinkhole-doh-public-dns | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
@@ -275,7 +275,10 @@ object ZeroAppTvCasterEngine {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val connGate = Semaphore(48)
+    private val connGate = Semaphore(64)
+    private val activeProxyStreams = java.util.concurrent.atomic.AtomicInteger(0)
+    private val totalProxiedBytes = java.util.concurrent.atomic.AtomicLong(0L)
+    private val prefetchHitCount = java.util.concurrent.atomic.AtomicLong(0L)
     private val localMediaMap = ConcurrentHashMap<String, LocalMediaEntry>()
     private val webStateByTvIp = ConcurrentHashMap<String, WebReceiverState>()
 
@@ -1066,6 +1069,9 @@ object ZeroAppTvCasterEngine {
                         .put("service", "DuyBox-ZeroApp-Proxy")
                         .put("port", PROXY_PORT)
                         .put("local_items", localMediaMap.size)
+                        .put("active_proxy_streams", activeProxyStreams.get())
+                        .put("total_proxied_bytes", totalProxiedBytes.get())
+                        .put("prefetch_hits", prefetchHitCount.get())
                         .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
                         .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
                         .put("rooms", roomsJson)
@@ -1191,6 +1197,8 @@ object ZeroAppTvCasterEngine {
                 prefetchedSegmentsLru[upstreamUrl]?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < PREFETCH_TTL_MS }
             }
             if (cachedSeg != null && rangeHeader.isNullOrBlank()) {
+                prefetchHitCount.incrementAndGet()
+                totalProxiedBytes.addAndGet(cachedSeg.bytes.size.toLong())
                 val hdr = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: ${cachedSeg.contentType}\r\n" +
                     "Content-Length: ${cachedSeg.bytes.size}\r\n" +
@@ -1292,13 +1300,19 @@ object ZeroAppTvCasterEngine {
                 hdr.append("Connection: close\r\n\r\n")
                 out.write(hdr.toString().toByteArray(Charsets.US_ASCII))
                 if (!headOnly) {
-                    res.body?.byteStream()?.use { inp ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            val r = inp.read(buf)
-                            if (r <= 0) break
-                            out.write(buf, 0, r)
+                    activeProxyStreams.incrementAndGet()
+                    try {
+                        res.body?.byteStream()?.use { inp ->
+                            val buf = ByteArray(32 * 1024)
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                                totalProxiedBytes.addAndGet(r.toLong())
+                            }
                         }
+                    } finally {
+                        activeProxyStreams.decrementAndGet()
                     }
                 }
                 out.flush()

@@ -1672,5 +1672,17 @@ class DuyBoxUltraTest {
             "https://cdn.example.com/live/seg_0001.ts",
             ZeroAppTvCasterEngine.extractFirstHlsMediaSegmentUrl(mediaM3u8, "https://cdn.example.com/live/chunklist_1080p.m3u8")
         )
+
+        // 25. v5.7.1: Adaptive Multi-TV Governor (16-TV Matrix + Hạ tải thông minh khi nhiệt độ chạm 42°C)
+        assertEquals(16, com.duytv.duybox.engine.BluetoothRemoteEngine.MAX_LOCKED_TV_ROOMS)
+        val zFlip5Cool = com.duytv.duybox.engine.BluetoothRemoteEngine.evaluateAdaptiveMultiTvProfile(7350, 8, 2401, 37.0f)
+        assertEquals(8, zFlip5Cool.recommendedProxy4kTvs)
+        assertEquals(16, zFlip5Cool.recommendedProxyFhdTvs)
+        assertFalse(zFlip5Cool.thermalThrottleActive)
+
+        val zFlip3Hot = com.duytv.duybox.engine.BluetoothRemoteEngine.evaluateAdaptiveMultiTvProfile(7567, 8, 1200, 42.6f)
+        assertEquals(3, zFlip3Hot.recommendedProxy4kTvs)
+        assertEquals(7, zFlip3Hot.recommendedProxyFhdTvs)
+        assertTrue(zFlip3Hot.thermalThrottleActive)
     }
 }
