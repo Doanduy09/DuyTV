@@ -1755,5 +1755,32 @@ class DuyBoxUltraTest {
         )
         assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.PHONE_LOCAL_PROXY, rStrongLocal.mode)
         assertTrue(rStrongLocal.effectiveMediaUrl.startsWith("http://192.168.1.114:8899/proxy?url="))
+
+        // 28. v5.8.1: Bảo toàn luồng phim/kênh đang chạy độc lập từ Router khi App điện thoại Cold-Restart
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "", // MEDIA_STATUS chưa kịp trả về trên Mi Box nhưng CC1AD845 đang chạy
+                activeAppId = com.duytv.duybox.engine.GoogleCastV2Client.APP_DEFAULT_MEDIA_RECEIVER,
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 60_000L,
+                activeMediaTitle = "🎬 Hành Động Phá Băng"
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "IDLE",
+                activeAppId = com.duytv.duybox.engine.GoogleCastV2Client.APP_DEFAULT_MEDIA_RECEIVER,
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 60_000L
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "",
+                activeAppId = "E8C28D3C", // Backdrop rảnh
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 60_000L
+            )
+        )
     }
 }
