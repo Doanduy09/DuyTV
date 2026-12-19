@@ -1084,10 +1084,9 @@ object DuyBoxTvPresentationEngine {
         }
 
         val targetDisplay = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .firstOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.displayId != myDisplayId && it.state != Display.STATE_OFF }
+            .firstOrNull { it.displayId != myDisplayId && DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplay(it) }
             ?: dm.displays.firstOrNull { d ->
-                val isPublic = (d.flags and Display.FLAG_PRIVATE) == 0
-                d.displayId != Display.DEFAULT_DISPLAY && d.displayId != myDisplayId && d.state != Display.STATE_OFF && isPublic
+                d.displayId != myDisplayId && DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplay(d)
             }
 
         if (targetDisplay == null) {
@@ -1143,6 +1142,7 @@ object DuyBoxTvPresentationEngine {
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
             UniversalDisplayEngine.enableMax120HzRefreshRate(window, display)
+            DuyBoxDexHybridEngine.applyOptimalDexTvWindowMode(window, display)
             window?.addFlags(
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
@@ -2557,19 +2557,32 @@ internal fun TvBoxProjectionAndRemoteOverlay(
                     .clickable(onClick = onOpenWirelessDisplay60fps)
                     .padding(13.dp)
             ) {
+                val ctxHere = androidx.compose.ui.platform.LocalContext.current
+                val dexCapableHere = remember {
+                    DuyBoxDexHybridEngine.hasSamsungKnoxDesktopFeature() || DuyBoxHardwareCore.isSamsungDexSupported(ctxHere)
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (isPresentation60fpsActive) {
-                            "⚡ ĐANG XUẤT FULL 16:9 1080P 60FPS CHUẨN SHIELD/SHARP (0 VIỀN ĐEN!)"
-                        } else {
-                            "⚡ 2. CHIẾU FULL LIVE 60FPS 16:9 (SMART VIEW / GOOGLE CAST SCREEN / USB-HDMI)"
+                        text = when {
+                            isPresentation60fpsActive && dexCapableHere ->
+                                "🚀 ĐANG XUẤT SAMSUNG DEX / HDMI GPU GỐC 60-120HZ (FULL APP & DRM L1!)"
+                            isPresentation60fpsActive ->
+                                "⚡ ĐANG XUẤT FULL 16:9 1080P 60FPS CHUẨN SHIELD/SHARP (0 VIỀN ĐEN!)"
+                            dexCapableHere ->
+                                "🚀 2. SAMSUNG DEX / USB-HDMI 4K 60-120HZ GPU (MỞ FULL APP & DRM L1)"
+                            else ->
+                                "⚡ 2. CHIẾU FULL LIVE 60FPS 16:9 (SMART VIEW / CAST SCREEN)"
                         },
                         color = Color.White,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = "Tự động bung giao diện TV Box 1920×1080 16:9 tràn viền lên Tivi (không bị viền đen dọc của điện thoại), độ trễ Remote Bluetooth <16ms!",
+                        text = if (dexCapableHere) {
+                            "Máy hỗ trợ Samsung DeX phần cứng: xuất thẳng GPU ~1ms ra cáp USB-C HDMI (mở Netflix 4K, K+, YouTube, tắt độc lập màn OLED ĐT) & chạy song song Đa Tivi qua Router!"
+                        } else {
+                            "Máy không có DeX phần cứng: tự động truyền thông minh qua Router (Zero-Hop / Router Relay) hoặc chiếu màn hình 16:9 không dây!"
+                        },
                         color = Color(0xFFCBD5E1),
                         fontSize = 11.sp
                     )

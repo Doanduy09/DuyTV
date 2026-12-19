@@ -1695,5 +1695,65 @@ class DuyBoxUltraTest {
         assertEquals(3, zFlip3Hot.recommendedProxy4kTvs)
         assertEquals(8, zFlip3Hot.recommendedProxyFhdTvs)
         assertTrue(zFlip3Hot.thermalThrottleActive)
+
+        // 26. v5.8.0: Hybrid DeX Secondary Display Filter (Loại bỏ Cover Screen 748x720 Z Flip5, nhận chuẩn HDMI/DeX 1080p-4K)
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplayPure(
+                displayId = 1, state = android.view.Display.STATE_ON, flags = 0x00001000,
+                widthPx = 748, heightPx = 720, displayName = "Màn hình tích hợp"
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplayPure(
+                displayId = 4, state = android.view.Display.STATE_ON, flags = android.view.Display.FLAG_PRIVATE,
+                widthPx = 1080, heightPx = 2640, displayName = "scrcpy"
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplayPure(
+                displayId = 2, state = android.view.Display.STATE_ON, flags = android.view.Display.FLAG_PRESENTATION,
+                widthPx = 3840, heightPx = 2160, displayName = "HDMI 4K Samsung DeX"
+            )
+        )
+
+        // 27. v5.8.0: Smart Router Edge Relay & Weak-WiFi Zero-Hop Offload (Điện thoại -> Router -> Tivi)
+        val rRouter = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.decideStreamRoutePure(
+            upstreamUrl = "https://a.kvp1202.com/20261219/Y3pWZeN4/index.m3u8",
+            effectiveReferer = "",
+            needsProxyFeatures = true,
+            routerRelayOnline = true,
+            routerGatewayIp = "192.168.1.1",
+            phoneIp = "192.168.1.114",
+            rssiDbm = -78,
+            linkSpeedMbps = 54
+        )
+        assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.ROUTER_EDGE_RELAY, rRouter.mode)
+        assertTrue(rRouter.effectiveMediaUrl.startsWith("http://192.168.1.1:8899/proxy?url="))
+
+        val rWeakStdRouter = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.decideStreamRoutePure(
+            upstreamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
+            effectiveReferer = "",
+            needsProxyFeatures = true,
+            routerRelayOnline = false,
+            routerGatewayIp = "192.168.1.1",
+            phoneIp = "192.168.1.114",
+            rssiDbm = -74,
+            linkSpeedMbps = 72
+        )
+        assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.SMART_ZERO_HOP_DIRECT, rWeakStdRouter.mode)
+        assertEquals("https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8", rWeakStdRouter.effectiveMediaUrl)
+
+        val rStrongLocal = com.duytv.duybox.engine.DuyBoxRouterRelayEngine.decideStreamRoutePure(
+            upstreamUrl = "https://cdnfastter.com/live/match1.m3u8",
+            effectiveReferer = "https://khoga1.live/",
+            needsProxyFeatures = true,
+            routerRelayOnline = false,
+            routerGatewayIp = "192.168.1.1",
+            phoneIp = "192.168.1.114",
+            rssiDbm = -40,
+            linkSpeedMbps = 1200
+        )
+        assertEquals(com.duytv.duybox.engine.DuyBoxRouterRelayEngine.StreamRouteMode.PHONE_LOCAL_PROXY, rStrongLocal.mode)
+        assertTrue(rStrongLocal.effectiveMediaUrl.startsWith("http://192.168.1.114:8899/proxy?url="))
     }
 }

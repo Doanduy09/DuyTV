@@ -119,22 +119,19 @@ object DuyBoxHardwareCore {
         }
     }
 
-    fun findExternalDisplayId(context: Context): Int? {
+    fun findExternalTvDisplay(context: Context): Display? {
         return try {
             val dm = context.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                 ?: return null
             dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-                .firstOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.state != Display.STATE_OFF }
-                ?.let { return it.displayId }
-            dm.displays.firstOrNull {
-                it.displayId != Display.DEFAULT_DISPLAY &&
-                    it.state != Display.STATE_OFF &&
-                    (it.flags and Display.FLAG_PRIVATE) == 0
-            }?.displayId
+                .firstOrNull { DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplay(it) }
+                ?: dm.displays.firstOrNull { DuyBoxDexHybridEngine.isTrueExternalTvOrDexDisplay(it) }
         } catch (_: Exception) {
             null
         }
     }
+
+    fun findExternalDisplayId(context: Context): Int? = findExternalTvDisplay(context)?.displayId
 
     fun readTelemetry(context: Context): SystemTelemetry {
         var tempC = 0f
