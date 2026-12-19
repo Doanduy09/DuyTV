@@ -1882,5 +1882,42 @@ class DuyBoxUltraTest {
         assertFalse(capped720.contains("4k.m3u8"))
         assertFalse(capped720.contains("1080p.m3u8"))
         assertTrue(capped720.contains("720p.m3u8"))
+
+        // 30. v6.0.0: Per-TV Independent Workspace & Multi-Window App Document URI (`duybox://tv/<ip>`)
+        val uriShield = com.duytv.duybox.engine.PerTvWorkspaceEngine.buildTvWindowDocumentUriPure("192.168.1.218")
+        assertEquals("duybox://tv/192.168.1.218", uriShield)
+        assertEquals("192.168.1.218", com.duytv.duybox.engine.PerTvWorkspaceEngine.parseTvIpFromWindowUriPure(uriShield))
+        assertEquals(null, com.duytv.duybox.engine.PerTvWorkspaceEngine.parseTvIpFromWindowUriPure("duybox://tv/8.8.8.8"))
+
+        val wsSample = listOf(
+            com.duytv.duybox.engine.PerTvWorkspaceEngine.TvSavedWorkspace(
+                tvIp = "192.168.1.218",
+                displayName = "Phòng Khách · SHIELD TV",
+                savedTabIndex = 1,
+                accentArgb = com.duytv.duybox.engine.PerTvWorkspaceEngine.assignAccentForIndexPure(0),
+                lastNowPlaying = "VTV1 HD"
+            ),
+            com.duytv.duybox.engine.PerTvWorkspaceEngine.TvSavedWorkspace(
+                tvIp = "192.168.1.169",
+                displayName = "Phòng Ngủ · Tivi SHARP",
+                savedTabIndex = 2,
+                accentArgb = com.duytv.duybox.engine.PerTvWorkspaceEngine.assignAccentForIndexPure(1),
+                lastNowPlaying = "🎬 Phim 4K"
+            ),
+            com.duytv.duybox.engine.PerTvWorkspaceEngine.TvSavedWorkspace(
+                tvIp = "192.168.1.139",
+                displayName = "Mi Box",
+                savedTabIndex = 4,
+                accentArgb = com.duytv.duybox.engine.PerTvWorkspaceEngine.assignAccentForIndexPure(2),
+                lastNowPlaying = "▶️ YouTube"
+            )
+        )
+        val jsonWs = com.duytv.duybox.engine.PerTvWorkspaceEngine.serializeWorkspacesPure(wsSample)
+        val restoredWs = com.duytv.duybox.engine.PerTvWorkspaceEngine.deserializeWorkspacesPure(jsonWs)
+        assertEquals(3, restoredWs.size)
+        assertEquals(1, restoredWs[0].savedTabIndex)
+        assertEquals(2, restoredWs[1].savedTabIndex)
+        assertEquals(4, restoredWs[2].savedTabIndex)
+        assertEquals("Phòng Khách · SHIELD TV", restoredWs[0].displayName)
     }
 }

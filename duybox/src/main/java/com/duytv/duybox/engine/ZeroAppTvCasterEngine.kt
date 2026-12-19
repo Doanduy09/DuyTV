@@ -1111,6 +1111,7 @@ object ZeroAppTvCasterEngine {
                         .put("wifi_weak_zerohop", wifiSnap.isWeakOrDistant)
                         .put("adaptive_bitrate_cap_bps", DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(wifiSnap.rssiDbm, wifiSnap.linkSpeedMbps))
                         .put("peer_lan_nodes", org.json.JSONArray(DuyBoxRouterRelayEngine.getRegisteredPeerLanIps()))
+                        .put("saved_tv_workspaces", PerTvWorkspaceEngine.ensureLoaded(context).size)
                         .put("last_route_mode", DuyBoxRouterRelayEngine.latestRouteDecision()?.mode?.code.orEmpty())
                         .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
                         .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
@@ -1165,6 +1166,14 @@ object ZeroAppTvCasterEngine {
                         handleTvWebOsAction(context, payload)
                         writeSimpleHttp(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                     }
+                }
+                method == "GET" && (rawPath == "/remote" || rawPath.startsWith("/remote?")) -> {
+                    val tvParam = parseQueryParams(rawPath)["tv"].orEmpty().trim()
+                        .ifEmpty { WirelessTvCastEngine.getActiveTargetIp(context) }
+                    val alias = BluetoothRemoteEngine.getCustomTvAlias(tvParam).trim()
+                    val baseName = WirelessTvCastEngine.friendlyTvName(tvParam, tvParam)
+                    val tvLabel = if (alias.isNotEmpty() && !alias.equals(baseName, true)) "$alias · $baseName" else baseName
+                    writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildCrossFloorWifiRemoteHtml(tvParam, tvLabel).toByteArray(Charsets.UTF_8))
                 }
                 method == "GET" && (rawPath == "/tv" || rawPath == "/" || rawPath.startsWith("/tv?")) -> {
                     writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml().toByteArray(Charsets.UTF_8))
@@ -1685,6 +1694,73 @@ object ZeroAppTvCasterEngine {
                 }
             }
         }
+    }
+
+    private fun buildCrossFloorWifiRemoteHtml(tvIp: String, tvName: String): String {
+        val safeIp = tvIp.replace("\"", "").replace("<", "")
+        val safeName = tvName.replace("<", "&lt;").replace(">", "&gt;")
+        return """
+        <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+        <title>Remote Wi-Fi · $safeName</title>
+        <style>
+        *{box-sizing:border-box}body{margin:0;background:#060b16;color:#f8fafc;font-family:system-ui,sans-serif;padding:14px;max-width:460px;margin-inline:auto;user-select:none}
+        .hdr{background:linear-gradient(135deg,#064e3b,#0f172a);border:1.5px solid #10b981;border-radius:14px;padding:12px;margin-bottom:12px}
+        .hdr h1{margin:0;font-size:17px;font-weight:900}.hdr p{margin:4px 0 0;font-size:12px;color:#a7f3d0}
+        .row{display:grid;gap:8px;margin-bottom:10px}.c3{grid-template-columns:repeat(3,1fr)}.c4{grid-template-columns:repeat(4,1fr)}
+        button{background:#1e293b;color:#fff;border:1px solid #334155;border-radius:12px;padding:13px 6px;font-size:14px;font-weight:800;cursor:pointer;touch-action:manipulation}
+        button:active{background:#0284c7;transform:scale(.97)}
+        .ok{background:#0284c7;border-color:#7dd3fc;font-size:16px}.pwr{background:#991b1b;border-color:#f87171}
+        .box{display:flex;gap:8px;margin-bottom:10px}
+        input{flex:1;background:#0f172a;color:#fff;border:1px solid #38bdf8;border-radius:10px;padding:11px;font-size:14px}
+        #msg{font-size:12px;color:#7dd3fc;min-height:18px;margin-bottom:8px;font-weight:700}
+        </style></head><body>
+        <div class="hdr"><h1>🎮 $safeName</h1><p>IP: $safeIp · Remote Wi-Fi Xuyên Tầng Lầu (&lt;8ms)</p></div>
+        <div id="msg">Sẵn sàng điều khiển $safeName</div>
+        <div class="box">
+          <input id="q" placeholder="Bấm Mic bàn phím nói hoặc gõ lệnh (vd: mở VTV1)..." onkeydown="if(event.key==='Enter')sendCmd()">
+          <button class="ok" style="padding:11px 14px" onclick="sendCmd()">Gửi</button>
+        </div>
+        <div class="row c4">
+          <button onclick="act({type:'cmd',cmd:'mở vtv1'})">📺 VTV1</button>
+          <button onclick="act({type:'cmd',cmd:'mở htv7'})">📺 HTV7</button>
+          <button onclick="act({type:'cmd',cmd:'mở phim hành động'})">🎬 Phim</button>
+          <button class="pwr" onclick="rk('POWER')">🔴 Nguồn</button>
+        </div>
+        <div class="row c3">
+          <button onclick="rk('VOL_DOWN')">🔉 Vol-</button>
+          <button onclick="rk('UP')">▲</button>
+          <button onclick="rk('VOL_UP')">🔊 Vol+</button>
+          <button onclick="rk('LEFT')">◄</button>
+          <button class="ok" onclick="rk('OK')">OK</button>
+          <button onclick="rk('RIGHT')">►</button>
+          <button onclick="rk('BACK')">↩ Quay lại</button>
+          <button onclick="rk('DOWN')">▼</button>
+          <button onclick="rk('HOME')">🏠 Home</button>
+        </div>
+        <div class="row c3">
+          <button onclick="rk('CH_DOWN')">⏮ CH-</button>
+          <button onclick="rk('PLAY_PAUSE')">⏯ Phát/Dừng</button>
+          <button onclick="rk('CH_UP')">⏭ CH+</button>
+        </div>
+        <div class="row c3">
+          <button onclick="rk('1')">1</button><button onclick="rk('2')">2</button><button onclick="rk('3')">3</button>
+          <button onclick="rk('4')">4</button><button onclick="rk('5')">5</button><button onclick="rk('6')">6</button>
+          <button onclick="rk('7')">7</button><button onclick="rk('8')">8</button><button onclick="rk('9')">9</button>
+        </div>
+        <script>
+        const TV="$safeIp";
+        async function act(p){
+          p.tvIp=TV;
+          document.getElementById('msg').textContent='⚡ Đang gửi tới '+TV+'...';
+          try{
+            await fetch('/tv/action?tv='+encodeURIComponent(TV),{method:'POST',headers:{'Content-Type':'application/json','X-DuyBox-Client':'tv-os'},body:JSON.stringify(p)});
+            document.getElementById('msg').textContent='✅ Đã thực thi trên $safeName';
+          }catch(e){document.getElementById('msg').textContent='⚠️ Lỗi kết nối Wi-Fi';}
+        }
+        function rk(k){act({type:'remote_key',key:k});}
+        function sendCmd(){const el=document.getElementById('q');const v=el.value.trim();if(!v)return;el.value='';act({type:'cmd',cmd:v});}
+        </script></body></html>
+        """.trimIndent()
     }
 
     private fun buildTvReceiverHtml(): String = """

@@ -100,6 +100,23 @@
             android:taskAffinity="com.duytv.duybox.tvdisplay"
             android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode" />
 
+        <!-- Cửa sổ App Đa Nhiệm Độc Lập Theo Từng Tivi (duybox://tv/<ip> — Chia đôi màn hình / Samsung DeX / Shortcut Tivi riêng) -->
+        <activity
+            android:name=".TvRoomWindowActivity"
+            android:exported="true"
+            android:documentLaunchMode="intoExisting"
+            android:resizeableActivity="true"
+            android:configChanges="density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="duybox"
+                    android:host="tv" />
+            </intent-filter>
+        </activity>
+
         <!-- Màn hình OLED Trackpad & VFD phổ quát cho Z Flip5 Cover 3.4" và mọi điện thoại thanh -->
         <activity
             android:name=".CoverVfdActivity"
