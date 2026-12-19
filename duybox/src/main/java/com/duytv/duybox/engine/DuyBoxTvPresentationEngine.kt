@@ -155,6 +155,8 @@ object DuyBoxTvPresentationEngine {
     private val encodedJpegCacheByIp = java.util.concurrent.ConcurrentHashMap<String, CachedRoomJpeg>()
     @Volatile private var cachedScenicBackdrop: Bitmap? = null
     @Volatile private var cachedBlurredBackdrop: Bitmap? = null
+    @Volatile private var lastBackdropBlurMicros: Long = 0L
+    fun getLastBackdropBlurMicros(): Long = lastBackdropBlurMicros
     private val logoDropShadowPaint: Paint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = android.graphics.ColorMatrixColorFilter(
@@ -1411,6 +1413,7 @@ object DuyBoxTvPresentationEngine {
     }
 
     private fun buildBlurredBackdrop(src: Bitmap): Bitmap {
+        val t0 = System.nanoTime()
         val bw = 240
         val bh = 135
         val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
@@ -1456,6 +1459,7 @@ object DuyBoxTvPresentationEngine {
             }
         }
         small.setPixels(pix, 0, bw, 0, 0, bw, bh)
+        lastBackdropBlurMicros = ((System.nanoTime() - t0) / 1_000L).coerceAtLeast(1L)
         return small
     }
 
@@ -2837,24 +2841,38 @@ object DuyBoxTvPresentationEngine {
 
                 val blvBase = match.commentator.ifBlank { "Kho Gà TV" }.take(14)
                 val blv = if (match.serverCount > 1) "$blvBase · ${match.serverCount} link" else blvBase
-                boldPaint.textSize = 13f
-                boldPaint.setShadowLayer(6f, 0f, 1.8f, 0xCC000000.toInt())
-                boldPaint.color = 0xFFFDE047.toInt()
+                boldPaint.textSize = 12.5f
                 val blvW = boldPaint.measureText(blv)
-                canvas.drawText(blv, left + mW - 16f - blvW, mTop + 29.5f, boldPaint)
+                val blvPill = RectF(left + mW - 14f - blvW - 14f, mTop + 13f, left + mW - 14f, mTop + 36f)
+                paint.color = 0xBD0B111E.toInt()
+                canvas.drawRoundRect(blvPill, 8f, 8f, paint)
+                boldPaint.color = 0xFFFDE047.toInt()
+                canvas.drawText(blv, left + mW - 21f - blvW, mTop + 29f, boldPaint)
 
-                boldPaint.textSize = 18.5f
+                boldPaint.textSize = 18f
+                val homeStr = ellipsizeText(match.homeTeam, boldPaint, mW - 44f)
+                val homeW = boldPaint.measureText(homeStr)
+                val homePill = RectF(left + 14f, mTop + 47f, (left + 14f + homeW + 18f).coerceAtMost(left + mW - 14f), mTop + 76f)
+                paint.color = 0xBD0B111E.toInt()
+                canvas.drawRoundRect(homePill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
-                canvas.drawText(ellipsizeText(match.homeTeam, boldPaint, mW - 32f), left + 16f, mTop + 71f, boldPaint)
+                canvas.drawText(homeStr, left + 23f, mTop + 68f, boldPaint)
 
-                boldPaint.textSize = 17f
+                boldPaint.textSize = 16.5f
+                val awayStr = ellipsizeText("vs ${match.awayTeam}", boldPaint, mW - 114f)
+                val awayW = boldPaint.measureText(awayStr)
+                val awayPill = RectF(left + 14f, mTop + 81f, (left + 14f + awayW + 18f).coerceAtMost(left + mW - 86f), mTop + 109f)
+                paint.color = 0xBD0B111E.toInt()
+                canvas.drawRoundRect(awayPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFE0F2FE.toInt()
-                canvas.drawText(ellipsizeText("vs ${match.awayTeam}", boldPaint, mW - 92f), left + 16f, mTop + 103f, boldPaint)
+                canvas.drawText(awayStr, left + 23f, mTop + 101f, boldPaint)
 
-                boldPaint.textSize = 14f
-                boldPaint.color = if (isFocused) 0xFF00E676.toInt() else 0xE6FFFFFF.toInt()
-                canvas.drawText("XEM ▸", left + mW - 66f, mTop + 103f, boldPaint)
-                boldPaint.clearShadowLayer()
+                val xemPill = RectF(left + mW - 78f, mTop + 81f, left + mW - 14f, mTop + 109f)
+                paint.color = 0xBD0B111E.toInt()
+                canvas.drawRoundRect(xemPill, 8.5f, 8.5f, paint)
+                boldPaint.textSize = 13.5f
+                boldPaint.color = if (isFocused) 0xFF34D399.toInt() else 0xFFFFFFFF.toInt()
+                canvas.drawText("XEM ▸", left + mW - 69f, mTop + 100f, boldPaint)
             }
         } else {
             val barRect = RectF(marginX, mTop, marginX + contentW, mTop + mH)
