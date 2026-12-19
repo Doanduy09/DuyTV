@@ -1479,6 +1479,9 @@ object WirelessTvCastEngine {
             val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
             val name = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
                 ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
+            if (ip != LOCAL_HOST_IP && !command.contains("âm lượng", true) && !command.contains("tiếng", true)) {
+                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
+            }
 
             // 0. Quay lại kênh vừa xem trước đó ("Lâm ơi kênh vừa nãy" / nút ↺ Ping-Pong)
             if (DuyBoxSmartFeaturesEngine.isLastChannelRecallVoice(command)) {

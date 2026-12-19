@@ -89,6 +89,8 @@ object CecAndTvControlBridge {
     }
 
     // --- 2. SHARP AQUOS IP Control (TCP port 10002, chuẩn 8-byte ASCII + CR) ---
+    private val sharpPortUnavailableUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun buildSharpIpCommand(code4: String, param: String): String {
         val c = code4.take(4).padEnd(4, ' ')
         val p = param.take(4).padEnd(4, ' ')
@@ -97,18 +99,25 @@ object CecAndTvControlBridge {
 
     suspend fun sendSharpIpCommand(tvIp: String, code4: String, param: String, port: Int = 10002): Boolean =
         withContext(Dispatchers.IO) {
-            if (tvIp.isBlank()) return@withContext false
+            val cleanIp = tvIp.trim()
+            if (cleanIp.isEmpty()) return@withContext false
+            val key = "$cleanIp:$port"
+            val now = System.currentTimeMillis()
+            val blockedUntil = sharpPortUnavailableUntilMs[key] ?: 0L
+            if (now < blockedUntil) return@withContext false
             try {
                 Socket().use { sock ->
-                    sock.connect(InetSocketAddress(tvIp.trim(), port), 2000)
-                    sock.soTimeout = 2000
+                    sock.connect(InetSocketAddress(cleanIp, port), 450)
+                    sock.soTimeout = 1000
                     val writer = OutputStreamWriter(sock.getOutputStream(), Charsets.US_ASCII)
                     writer.write(buildSharpIpCommand(code4, param))
                     writer.flush()
+                    sharpPortUnavailableUntilMs.remove(key)
                     true
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "Sharp IP control ($tvIp:$port) failed: ${e.message}")
+                sharpPortUnavailableUntilMs[key] = now + 10 * 60_000L
+                Log.w(TAG, "Sharp IP control ($key) unavailable, backing off 10m: ${e.message}")
                 false
             }
         }
@@ -190,7 +199,13 @@ object CecAndTvControlBridge {
             if ((activeIp == "192.168.1.169" || activeIp == sharpIp) && sendSharpIpCommand(activeIp, "POWR", "1")) {
                 wokeAny = true
             }
+            if (AtvRemoteV2Client.sendKeyEvent(context, activeIp, android.view.KeyEvent.KEYCODE_WAKEUP)) {
+                wokeAny = true
+            }
             if (AdbLanPowerClient.sendKeyEvent(context, activeIp, android.view.KeyEvent.KEYCODE_WAKEUP)) {
+                wokeAny = true
+            }
+            if (GoogleCastV2Client.wakeTvDisplayViaCastV2(activeIp)) {
                 wokeAny = true
             }
             val (projOk, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(

@@ -309,6 +309,54 @@ object GoogleCastV2Client {
 
     // ==================== 1. PHÁT KÊNH TV HLS / PHIM 4K / BÓNG ĐÁ / ẢNH & VIDEO ĐIỆN THOẠI (`CC1AD845`) ====================
 
+    /**
+     * Đánh thức phần cứng màn hình LCD/OLED cho mọi Android TV / Google TV / Tivi SHARP AQUOS KHÔNG cài app qua CastV2 (:8009):
+     * - Thực nghiệm phần cứng trên Tivi SHARP 4K (`192.168.1.169`): khi `isStandBy == true`, gọi `LAUNCH CC1AD845` (Web Receiver)
+     *   chỉ chạy nền mà KHÔNG bật đèn nền màn hình (`isStandBy` giữ `true`), trong khi `LAUNCH 233637DE` (Native Leanback Activity
+     *   có `FLAG_TURN_SCREEN_ON`) kích hoạt `PowerManager.wakeUp()` bật sáng màn hình Tivi ngay trong < 1.0s (0 cần ADB, 0 cần PIN)!
+     */
+    suspend fun wakeTvDisplayViaCastV2(
+        hostIp: String,
+        port: Int = CAST_PORT
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanIp = hostIp.trim()
+        if (cleanIp.isEmpty() || cleanIp == "127.0.0.1") return@withContext false
+        return@withContext lockForHost(cleanIp).withLock {
+            try {
+                openCastSocket(cleanIp, port).use { sock ->
+                    sock.soTimeout = 3500
+                    val out = sock.outputStream
+                    val dis = DataInputStream(sock.inputStream)
+                    writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":900}""")
+                    var standBy = true
+                    for (i in 0 until 4) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
+                            standBy = env.payloadUtf8.contains("\"isStandBy\":true")
+                            break
+                        }
+                    }
+                    if (!standBy) return@use true
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":901}""")
+                    val deadline = System.currentTimeMillis() + 3200L
+                    while (System.currentTimeMillis() < deadline) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_RECEIVER &&
+                            env.payloadUtf8.contains("RECEIVER_STATUS") &&
+                            env.payloadUtf8.contains("\"isStandBy\":false")
+                        ) {
+                            return@use true
+                        }
+                    }
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     suspend fun castMediaViaDefaultReceiver(
         hostIp: String,
         mediaUrl: String,
@@ -323,25 +371,59 @@ object GoogleCastV2Client {
         return@withContext lockForHost(cleanIp).withLock {
             try {
                 openCastSocket(cleanIp, port).use { sock ->
-                // Tivi SHARP / Google TV thức dậy từ Standby cần tới 9–11s để bật panel & nạp Default Media Receiver
+                // Tivi SHARP / Google TV thức dậy từ Standby cần bật panel (`isStandBy: true -> false`) trước khi nạp Default Media Receiver
                 sock.soTimeout = 12_000
                 val out = sock.outputStream
                 val dis = DataInputStream(sock.inputStream)
 
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""")
-                val launchReq = JSONObject()
-                    .put("type", "LAUNCH")
-                    .put("appId", APP_DEFAULT_MEDIA_RECEIVER)
-                    .put("requestId", 1)
-                    .toString()
-                writeCast(out, RECEIVER_ID, NS_RECEIVER, launchReq)
-
-                var transportId: String? = null
-                for (step in 0 until 20) {
+                writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":900}""")
+                var preExistingTid: String? = null
+                var tvInStandby = false
+                sock.soTimeout = 1800
+                for (i in 0 until 4) {
                     val env = readNextEnvelope(dis, out) ?: break
                     if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
-                        transportId = extractTransportIdForApp(env.payloadUtf8, APP_DEFAULT_MEDIA_RECEIVER)
-                        if (transportId != null) break
+                        tvInStandby = env.payloadUtf8.contains("\"isStandBy\":true")
+                        if (!tvInStandby) {
+                            preExistingTid = extractTransportIdForApp(env.payloadUtf8, APP_DEFAULT_MEDIA_RECEIVER)
+                        }
+                        break
+                    }
+                }
+                if (tvInStandby) {
+                    // Đánh thức phần cứng màn hình Tivi SHARP / Android TV khỏi Standby bằng Native Leanback Activity (`233637DE`)
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"LAUNCH","appId":"$APP_YOUTUBE","requestId":901}""")
+                    val wakeDeadline = System.currentTimeMillis() + 3200L
+                    while (System.currentTimeMillis() < wakeDeadline) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_RECEIVER &&
+                            env.payloadUtf8.contains("RECEIVER_STATUS") &&
+                            env.payloadUtf8.contains("\"isStandBy\":false")
+                        ) {
+                            break
+                        }
+                    }
+                    kotlinx.coroutines.delay(350L)
+                    preExistingTid = null
+                }
+
+                sock.soTimeout = 12_000
+                var transportId: String? = preExistingTid
+                if (transportId == null) {
+                    val launchReq = JSONObject()
+                        .put("type", "LAUNCH")
+                        .put("appId", APP_DEFAULT_MEDIA_RECEIVER)
+                        .put("requestId", 1)
+                        .toString()
+                    writeCast(out, RECEIVER_ID, NS_RECEIVER, launchReq)
+
+                    for (step in 0 until 20) {
+                        val env = readNextEnvelope(dis, out) ?: break
+                        if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
+                            transportId = extractTransportIdForApp(env.payloadUtf8, APP_DEFAULT_MEDIA_RECEIVER)
+                            if (transportId != null) break
+                        }
                     }
                 }
                 val tid = transportId ?: return@use false
