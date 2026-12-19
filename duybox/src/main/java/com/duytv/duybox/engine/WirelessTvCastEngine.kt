@@ -231,9 +231,10 @@ object WirelessTvCastEngine {
     suspend fun pollKnownTvsQuickStatus(context: Context): List<LinkedTvQuickStatus> = withContext(Dispatchers.IO) {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)?.trim().orEmpty()
         val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context).trim()
-        val ips = linkedSetOf("192.168.1.218", "192.168.1.169")
+        val ips = linkedSetOf("192.168.1.218", "192.168.1.169", "192.168.1.139")
         if (configuredSharp.isNotEmpty()) ips.add(configuredSharp)
         ips.addAll(getRememberedIps(context).filter { it != LOCAL_HOST_IP && it != phoneIp })
+        ips.addAll(PerTvWorkspaceEngine.getSavedWorkspaceIps(context).filter { it != LOCAL_HOST_IP && it != phoneIp })
         val activeIp = getActiveTargetIp(context)
         val savedRawName = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_TARGET_NAME, "").orEmpty()

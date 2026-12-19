@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +75,9 @@ import com.duytv.duybox.engine.DuyBoxHardwareCore
 import com.duytv.duybox.engine.DuyBoxTvPresentationEngine
 import com.duytv.duybox.engine.DuyTvLiveSyncEngine
 import com.duytv.duybox.engine.InstalledTvAppsCatalog
+import com.duytv.duybox.engine.MultiTvSplitWindowsGrid
+import com.duytv.duybox.engine.PerTvWorkspaceDockBar
+import com.duytv.duybox.engine.PerTvWorkspaceEngine
 import com.duytv.duybox.engine.PhoneGeminiBridgeEngine
 import com.duytv.duybox.engine.TvBoxProjectionAndRemoteOverlay
 import com.duytv.duybox.engine.UniversalDisplayEngine
@@ -351,6 +355,8 @@ private data class PendingCastRequest(
 @Composable
 internal fun DuyBoxUltraHome(
     isExternalTvWindow: Boolean,
+    pinnedWindowTvIp: String? = null,
+    pinnedWindowTvName: String? = null,
     requestedTabIndex: Int = -1,
     requestedTabTick: Int = 0,
     incomingHandoffUrl: String = "",
@@ -388,14 +394,19 @@ internal fun DuyBoxUltraHome(
     var nextPowerToggleOn by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(false) }
     var clockStr by remember { mutableStateOf("--:--") }
-    var activeTargetIp by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetIp(context)) }
-    var activeTargetName by remember { mutableStateOf(WirelessTvCastEngine.getActiveTargetName(context)) }
+    var activeTargetIp by remember {
+        mutableStateOf(pinnedWindowTvIp ?: WirelessTvCastEngine.getActiveTargetIp(context))
+    }
+    var activeTargetName by remember {
+        mutableStateOf(pinnedWindowTvName ?: WirelessTvCastEngine.getActiveTargetName(context))
+    }
     var activeTvLive by remember { mutableStateOf(CecAndTvControlBridge.DuyTvLiveStatus()) }
     var knownTvsStatus by remember {
         mutableStateOf(
             listOf(
                 WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.218", "SHIELD TV", reachable = false, duyTvOnline = false),
-                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.169", "Tivi SHARP", reachable = false, duyTvOnline = false)
+                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.169", "Tivi SHARP", reachable = false, duyTvOnline = false),
+                WirelessTvCastEngine.LinkedTvQuickStatus("192.168.1.139", "Mi Box", reachable = false, duyTvOnline = false)
             )
         )
     }
@@ -421,6 +432,15 @@ internal fun DuyBoxUltraHome(
     var showTimerPanel by remember { mutableStateOf(false) }
     var showProjectionPanel by remember { mutableStateOf(false) }
     var showPowerExitPanel by remember { mutableStateOf(false) }
+    var showMultiTvGridMode by remember { mutableStateOf(false) }
+    val savedTvWorkspaces by PerTvWorkspaceEngine.workspacesFlow.collectAsState()
+    val perTvStateHolder = rememberSaveableStateHolder()
+    LaunchedEffect(Unit) { PerTvWorkspaceEngine.ensureLoaded(context) }
+    LaunchedEffect(activeTab, activeTargetIp) {
+        if (activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            PerTvWorkspaceEngine.saveTabForTv(context, activeTargetIp, activeTab.ordinal)
+        }
+    }
     var powerExitBusy by remember { mutableStateOf(false) }
     var activeMovieCategory by remember {
         mutableStateOf(com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW)
@@ -811,12 +831,20 @@ internal fun DuyBoxUltraHome(
             telemetry = DuyBoxHardwareCore.readTelemetry(context)
             powerGuard = UniversalThermalPowerGuard.readUniversalPowerGuard(context)
             usbTetherOn = DuyBoxHardwareCore.isUsbTetheringActive()
-            activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
-            activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
+            if (pinnedWindowTvIp != null) {
+                activeTargetIp = pinnedWindowTvIp
+                val alias = BluetoothRemoteEngine.getCustomTvAlias(pinnedWindowTvIp).trim()
+                val base = pinnedWindowTvName ?: WirelessTvCastEngine.friendlyTvName(pinnedWindowTvIp, pinnedWindowTvIp)
+                activeTargetName = if (alias.isNotEmpty() && !alias.equals(base, true)) "$alias · $base" else base
+            } else {
+                activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
+                activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
+            }
             wakeName = DuyAiBrainEngine.getWakeName(context)
             val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
             knownTvsStatus = polled
             activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
+            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
             if (autoConnectTv && !WirelessTvCastEngine.isSessionLocked() && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
                 val savedOnline = polled.firstOrNull { it.ip == activeTargetIp }?.reachable == true || activeTvLive.online
                 if (savedOnline) {
@@ -1257,22 +1285,32 @@ internal fun DuyBoxUltraHome(
             if (n > 0) YouTubeAndLiveTvCatalogEngine.findChannelByNumber(n, tvChannelsCatalog)?.title.orEmpty() else ""
         }
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            val activeWifiTvInfo = knownTvsStatus.firstOrNull { it.ip == activeTargetIp }
-            val isActiveTargetReachable = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
-                activeWifiTvInfo?.reachable == true ||
-                activeTvLive.online
+        val activeWifiTvInfo = knownTvsStatus.firstOrNull { it.ip == activeTargetIp }
+        val isActiveTargetReachable = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP ||
+            activeWifiTvInfo?.reachable == true ||
+            activeTvLive.online
 
-            val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
+        val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
+                if (activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                    PerTvWorkspaceEngine.saveTabForTv(context, activeTargetIp, activeTab.ordinal)
+                }
+                VoiceAntiNoiseBridge.triggerVoiceHapticTick(context)
+                showWirelessPanel = false
+                showMultiTvGridMode = false
                 val cleanName = WirelessTvCastEngine.friendlyTvName(ip, friendly)
                 WirelessTvCastEngine.setActiveTarget(context, ip, cleanName, lockCurrentSession = true)
                 val normIp = WirelessTvCastEngine.getActiveTargetIp(context)
                 activeTargetIp = normIp
                 activeTargetName = cleanName
                 sessionLocked = true
+                GoogleTvTab.entries.getOrNull(PerTvWorkspaceEngine.getSavedTabForTv(context, normIp))?.let {
+                    activeTab = it
+                }
                 scope.launch {
-                    knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                    val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                    knownTvsStatus = polled
                     activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
+                    PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, normIp, activeTvLive.title)
                     // Khi bấm kết nối tới Tivi hoặc TV Box bất kỳ -> tự động truyền nguyên màn hình Tivi/SHIELD gốc (3 kệ + ảnh nền mùa) lên Tivi đó ngay!
                     if (normIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
                         val liveTarget = withContext(Dispatchers.IO) {
@@ -1293,10 +1331,11 @@ internal fun DuyBoxUltraHome(
                 statusBanner = if (normIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
                     "📱 Đã chọn phát trực tiếp trên máy này"
                 } else {
-                    "🟢 Đã kết nối $cleanName ($normIp) & tự truyền màn hình DUYTV gốc lên Tivi!"
+                    "🟢 Đã chuyển toàn bộ màn hình sang $cleanName ($normIp)!"
                 }
             }
 
+        Column(modifier = Modifier.fillMaxSize()) {
             // ================= THANH ĐỈNH CINEMA GLASS GỌN ĐẸP CHUẨN TIVI & SHIELD (LOGO · 120FPS · CHỌN TIVI · MIC · CÀI ĐẶT · NGUỒN) =================
             val isNarrowTopBar = isCoverCompact || screenCfg.screenWidthDp < 440
             Row(
@@ -1488,6 +1527,39 @@ internal fun DuyBoxUltraHome(
                 }
             }
 
+            // ================= DẢI CHUYỂN TIVI 1 CHẠM ("BẤM TIVI NÀO HIỆN TOÀN BỘ TIVI ĐÓ") & MULTI-WINDOW ĐA TIVI =================
+            val phoneLanIpForDock = remember(activeTargetIp, knownTvsStatus.size) {
+                ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
+            }
+            if (savedTvWorkspaces.isNotEmpty()) {
+                PerTvWorkspaceDockBar(
+                    workspaces = savedTvWorkspaces,
+                    activeTargetIp = activeTargetIp,
+                    activeTargetName = activeTargetName,
+                    isMultiGridActive = showMultiTvGridMode,
+                    pinnedWindowTvIp = pinnedWindowTvIp,
+                    phoneLanIp = phoneLanIpForDock,
+                    onSelectTvFullWorkspace = { ip, name ->
+                        if (pinnedWindowTvIp != null && ip != pinnedWindowTvIp) {
+                            PerTvWorkspaceEngine.launchDedicatedTvAppWindow(context, ip, name)
+                        } else {
+                            selectTvTarget(ip, name)
+                        }
+                    },
+                    onToggleMultiGrid = { showMultiTvGridMode = !showMultiTvGridMode },
+                    onSpawnDedicatedWindow = { ip, name ->
+                        if (PerTvWorkspaceEngine.launchDedicatedTvAppWindow(context, ip, name)) {
+                            statusBanner = "↗ Đã mở cửa sổ App riêng cho $name ($ip)!"
+                        }
+                    },
+                    onSpawnAllMultiAppWindows = {
+                        val cnt = PerTvWorkspaceEngine.spawnAllConnectedTvAppWindows(context)
+                        statusBanner = "🚀 Đã tách $cnt cửa sổ App độc lập cho từng Tivi trong Đa nhiệm!"
+                        Toast.makeText(context, statusBanner, Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
             // ================= THANH 5 TAB GỌN THOÁNG CHUẨN GOOGLE TV (0 RỚT DÒNG, 0 RƯỜM RÀ, HỖ TRỢ REMOTE BLUETOOTH) =================
             Row(
                 modifier = Modifier
@@ -1506,6 +1578,10 @@ internal fun DuyBoxUltraHome(
                         selected = activeTab == tab,
                         isRemoteFocused = tabRemoteFocused,
                         onClick = {
+                            showMultiTvGridMode = false
+                            if (pinnedWindowTvIp != null) {
+                                WirelessTvCastEngine.setActiveTarget(context, pinnedWindowTvIp, activeTargetName, lockCurrentSession = true)
+                            }
                             activeTab = tab
                             BluetoothRemoteEngine.revealCursorAndSync(
                                 zone = BluetoothRemoteEngine.ZONE_TOP_NAV,
@@ -1902,7 +1978,71 @@ internal fun DuyBoxUltraHome(
                 }
             }
 
-            // ================= NỘI DUNG CHÍNH THEO 5 TAB CHUẨN GOOGLE TV (LAUNCHERX) =================
+            // ================= NỘI DUNG CHÍNH THEO 5 TAB CHUẨN GOOGLE TV HOẶC BÀN CHIA ĐA CỬA SỔ MULTI-TV =================
+            if (showMultiTvGridMode && savedTvWorkspaces.isNotEmpty()) {
+                MultiTvSplitWindowsGrid(
+                    workspaces = savedTvWorkspaces,
+                    phoneLanIp = phoneLanIpForDock,
+                    onFocusFullSingleTv = { ip, name -> selectTvTarget(ip, name) },
+                    onSpawnAndroidAppWindow = { ip, name ->
+                        PerTvWorkspaceEngine.launchDedicatedTvAppWindow(context, ip, name)
+                    },
+                    onPinHomeShortcut = { ip, name ->
+                        val ok = PerTvWorkspaceEngine.requestPinTvWindowShortcutToHome(context, ip, name)
+                        statusBanner = if (ok) "📌 Đã gửi yêu cầu ghim cửa sổ $name ra Màn hình chính!" else "⚠️ Launcher chưa hỗ trợ ghim nhanh"
+                        Toast.makeText(context, statusBanner, Toast.LENGTH_SHORT).show()
+                    },
+                    onSendExplicitTvCommand = { ip, name, cmd ->
+                        scope.launch {
+                            statusBanner = "⚡ [$name] Đang thực thi: $cmd..."
+                            val (_, msg) = WirelessTvCastEngine.sendCommandToActiveTv(
+                                context = context,
+                                command = cmd,
+                                explicitTargetIp = ip,
+                                explicitTargetName = name
+                            )
+                            statusBanner = msg
+                            val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
+                            knownTvsStatus = polled
+                            PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
+                        }
+                    },
+                    onProjectHomeToTv = { ip, name ->
+                        scope.launch {
+                            val (_, msg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                                context = context,
+                                silentIfBusy = false,
+                                explicitTargetIp = ip
+                            )
+                            statusBanner = msg
+                        }
+                    },
+                    onOpenYouTubeOnTv = { ip, name ->
+                        scope.launch {
+                            val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(
+                                context = context,
+                                targetPkgOrName = "youtube",
+                                appLabel = "YouTube TV",
+                                explicitTargetIp = ip,
+                                explicitTargetName = name
+                            )
+                            statusBanner = msg
+                        }
+                    },
+                    onPowerToggleTv = { ip, name ->
+                        scope.launch {
+                            val prevIp = WirelessTvCastEngine.getActiveTargetIp(context)
+                            val prevName = WirelessTvCastEngine.getActiveTargetName(context)
+                            WirelessTvCastEngine.setActiveTarget(context, ip, name, lockCurrentSession = true)
+                            val msg = CecAndTvControlBridge.powerTv(context, false)
+                            if (prevIp != ip) {
+                                WirelessTvCastEngine.setActiveTarget(context, prevIp, prevName, lockCurrentSession = true)
+                            }
+                            statusBanner = msg
+                        }
+                    }
+                )
+            } else perTvStateHolder.SaveableStateProvider(activeTargetIp) {
             when (activeTab) {
                 GoogleTvTab.FOR_YOU -> {
                     TvBoxLauncherContent(
@@ -2102,6 +2242,7 @@ internal fun DuyBoxUltraHome(
                         onVoice = startVoiceCommand
                     )
                 }
+            }
             }
         }
 
@@ -2351,11 +2492,10 @@ internal fun DuyBoxUltraHome(
                 },
                 onTriggerVoiceNow = startVoiceCommand,
                 onSelectTarget = { ip, name, dlnaUrl ->
-                    WirelessTvCastEngine.setActiveTarget(context, ip, name, dlnaUrl, lockCurrentSession = true)
-                    activeTargetIp = ip
-                    activeTargetName = WirelessTvCastEngine.friendlyTvName(ip, name)
-                    sessionLocked = true
-                    statusBanner = "📡 Đã giữ kết nối $activeTargetName ($ip) — truyền thẳng không hỏi lại!"
+                    if (dlnaUrl != null) {
+                        WirelessTvCastEngine.setActiveTarget(context, ip, name, dlnaUrl, lockCurrentSession = true)
+                    }
+                    selectTvTarget(ip, name)
                 },
                 onFeedback = { msg -> statusBanner = msg },
                 onClose = { showWirelessPanel = false }
@@ -2814,17 +2954,17 @@ private fun TvBoxLauncherContent(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (sel) Color(0xFF14532D) else if (room != null) Color(0xFF172554) else Color(0xFF1E293B))
                             .border(1.dp, if (sel) Color(0xFF4ADE80) else if (room != null) Color(0xFF38BDF8) else Color(0x4464748B), RoundedCornerShape(999.dp))
-                            .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            .clickable { onSelectTvQuick(tv.ip, tv.friendlyName) }
+                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = "${if (sel) "✓ " else ""}$dot ${tv.friendlyName}$remTag",
                             color = Color.White,
-                            fontSize = 11.sp,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            modifier = Modifier.clickable { onSelectTvQuick(tv.ip, tv.friendlyName) }
+                            maxLines = 1
                         )
                         Box(
                             modifier = Modifier
