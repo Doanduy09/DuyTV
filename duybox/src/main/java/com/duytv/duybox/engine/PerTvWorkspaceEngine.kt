@@ -202,10 +202,16 @@ object PerTvWorkspaceEngine {
             val ip = st.ip.trim()
             if (!DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(ip) || ip == phoneIp) return@forEach
             val alias = BluetoothRemoteEngine.getCustomTvAlias(ip).trim()
-            val bestName = if (alias.isNotEmpty() && !alias.equals(st.friendlyName, true)) {
-                "$alias · ${st.friendlyName}"
-            } else {
-                st.friendlyName
+            val hwModel = when {
+                ip == "192.168.1.218" -> "SHIELD TV"
+                ip == "192.168.1.169" -> "Tivi SHARP"
+                ip == "192.168.1.139" -> "Mi Box"
+                else -> st.friendlyName
+            }
+            val bestName = when {
+                alias.isNotEmpty() && !alias.contains(hwModel, ignoreCase = true) -> "$alias ($hwModel)"
+                alias.isNotEmpty() -> alias
+                else -> st.friendlyName
             }
             val nowPlay = when {
                 ip == activeIp && activeLiveTitle.isNotBlank() -> activeLiveTitle
@@ -545,40 +551,37 @@ internal fun MultiTvSplitWindowsGrid(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "📺 CỬA SỔ #${idx + 1}: ${ws.displayName}",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$statusText · IP: ${ws.tvIp}" +
+                            (if (ws.lastNowPlaying.isNotBlank()) " · ▶ ${ws.lastNowPlaying}" else " · Sẵn sàng điều khiển"),
+                        color = Color(0xFFBAE6FD),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "CỬA SỔ #${idx + 1} · ${ws.displayName}",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Black,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "$statusText · IP: ${ws.tvIp}" +
-                                (if (ws.lastNowPlaying.isNotBlank()) " · ▶ ${ws.lastNowPlaying}" else " · Sẵn sàng phát"),
-                            color = Color(0xFFBAE6FD),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    MiniWindowActionBtn("🖥 Mở Toàn Màn Hình Tivi Này", accent) {
+                        onFocusFullSingleTv(ws.tvIp, ws.displayName)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        MiniWindowActionBtn("🖥 Mở Toàn Màn", accent) {
-                            onFocusFullSingleTv(ws.tvIp, ws.displayName)
-                        }
-                        MiniWindowActionBtn("↗ Tách App", Color(0xFFA855F7)) {
-                            onSpawnAndroidAppWindow(ws.tvIp, ws.displayName)
-                        }
-                        MiniWindowActionBtn("📌 Ghim", Color(0xFF38BDF8)) {
-                            onPinHomeShortcut(ws.tvIp, ws.displayName)
-                        }
+                    MiniWindowActionBtn("↗ Tách Cửa Sổ App", Color(0xFFA855F7)) {
+                        onSpawnAndroidAppWindow(ws.tvIp, ws.displayName)
+                    }
+                    MiniWindowActionBtn("📌 Ghim Màn Chính", Color(0xFF38BDF8)) {
+                        onPinHomeShortcut(ws.tvIp, ws.displayName)
                     }
                 }
 
