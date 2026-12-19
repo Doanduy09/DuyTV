@@ -254,7 +254,7 @@ class MovieRepository {
             ".coin",
             "dropboxusercontent.coin",
             "vnns.net",
-            "freem3u.xyz",
+            "dethich.pw",
             "error.mp4",
             "vmttv.dpdns.org",
             "bsod999cuteptgyoutuber",
@@ -682,42 +682,46 @@ class MovieRepository {
                 groupTitle = "VTV Quốc Gia"
             ),
 
-            // 📺 TRUYỀN HÌNH TP. HỒ CHÍ MINH (HTV & HTVC)
+            // 📺 TRUYỀN HÌNH TP. HỒ CHÍ MINH (HTV & HTVC — Luồng Full HD 1080p đã kiểm chứng sống)
             TvChannel(
                 id = "htv1_hd_fpt",
                 name = "HTV1 HD - Thông Tin Công Cộng",
                 logoUrl = "file:///android_asset/logos/htv1.png",
-                streamUrl = "https://dethich.pw/htv1/index.m3u8",
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=190",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv2_hd_fpt",
                 name = "HTV2 HD - Vie Channel",
                 logoUrl = "file:///android_asset/logos/htv2.png",
-                streamUrl = "https://dethich.pw/htv2/index.m3u8",
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=191",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv3_sd_fpt",
                 name = "HTV3 - Thiếu Nhi & Gia Đình",
                 logoUrl = "file:///android_asset/logos/htv3.png",
-                streamUrl = "https://dethich.pw/htv3/index.m3u8",
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=192",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv7_hd_fpt",
                 name = "HTV7 HD - Giải Trí Đặc Sắc",
                 logoUrl = "file:///android_asset/logos/htv7.png",
-                streamUrl = "https://dethich.pw/htv7/index.m3u8",
-                groupTitle = "HTV TP.HCM"
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=193",
+                groupTitle = "HTV TP.HCM",
+                backupUrls = listOf("https://tv.vietanhtv.top/vieon/vieon.php?id=htv7-hd")
             ),
             TvChannel(
                 id = "htv9_hd_fpt",
                 name = "HTV9 HD - Tin Tức & Thời Sự",
                 logoUrl = "file:///android_asset/logos/htv9.png",
-                streamUrl = "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
+                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=194",
                 groupTitle = "HTV TP.HCM",
-                backupUrls = listOf("http://125hvt.ddns.net:21585/htv9/playlist.m3u8")
+                backupUrls = listOf(
+                    "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
+                    "http://125hvt.ddns.net:21585/htv9/playlist.m3u8"
+                )
             ),
 
             // 🎬 TRUYỀN HÌNH CÁP SCTV (15 KÊNH HD 720P KHÔNG DRM ĐÃ KIỂM CHỨNG)

@@ -1054,7 +1054,8 @@ class DuyBoxUltraTest {
         assertEquals(30, com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("Lâm ơi hẹn 30 phút tắt tivi"))
         assertEquals(90, com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("hẹn 1 tiếng rưỡi tắt tv"))
         assertEquals(0, com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("hủy hẹn giờ tắt tivi"))
-        assertEquals("⏲️ 29:05", com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatSleepCountdown(29 * 60L + 5L))
+        assertEquals("⏲️ Tắt 29:05", com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatSleepCountdown(29 * 60L + 5L))
+        assertEquals("🌅 Bật 05:09", com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.formatWakeCountdown(5 * 60L + 9L))
         assertTrue(DuyAiBrainEngine.isDirectTvVoiceIntent("hẹn 30 phút tắt tivi"))
 
         // 7. Nghe riêng qua tai nghe ban đêm: bóc link gốc từ Proxy :8899
@@ -1125,5 +1126,140 @@ class DuyBoxUltraTest {
             "💤 Chờ bật",
             CecAndTvControlBridge.DuyTvLiveStatus(online = false, rttMs = -1, isStandbyReachable = true).wifiHealthBadge()
         )
+    }
+
+    @Test
+    fun testV460NativeMovieCatalog_Htv1080p_WakeTimer_AndVodAdStripper() {
+        // 1. Parse Kho Phim KKPhim (cả v3 top-level items lẫn v1 data.items) & loại bỏ Trailer rỗng
+        val kkV1Sample = """
+            {"status":true,"data":{"APP_DOMAIN_CDN_IMAGE":"https://phimimg.com","items":[
+              {"name":"Thám Tử Kiên","slug":"tham-tu-kien","origin_name":"Detective Kien","type":"single","poster_url":"uploads/movies/kien-poster.webp","thumb_url":"uploads/movies/kien-thumb.webp","episode_current":"Full","quality":"FHD","lang":"Vietsub","year":2026},
+              {"name":"Phim Chưa Chiếu","slug":"sap-chieu","type":"single","poster_url":"uploads/tr.webp","episode_current":"Trailer","quality":"HD","lang":"Vietsub","year":2026}
+            ]}}
+        """.trimIndent()
+        val parsedMovies = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.parseKkPhimListJson(kkV1Sample)
+        assertEquals(1, parsedMovies.size)
+        assertEquals("Thám Tử Kiên", parsedMovies[0].title)
+        assertEquals("https://phimimg.com/uploads/movies/kien-poster.webp", parsedMovies[0].posterUrl)
+        assertFalse(parsedMovies[0].isSeries)
+
+        val kkDetailSample = """
+            {"status":true,"movie":{"name":"Thám Tử Kiên","slug":"tham-tu-kien","type":"single","content":"<p>Phim trinh thám Việt</p>","quality":"FHD","lang":"Thuyết Minh","year":2026},"episodes":[
+              {"server_name":"Vietsub #1","server_data":[{"name":"Full","link_m3u8":"https://a.kvp1202.com/2026/kien_vs/index.m3u8"}]},
+              {"server_name":"Thuyết Minh #1","server_data":[{"name":"Full","link_m3u8":"https://a.kvp1202.com/2026/kien_tm/index.m3u8"}]}
+            ]}
+        """.trimIndent()
+        val detail = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.parseKkPhimDetailJson(kkDetailSample)
+        assertNotNull(detail)
+        assertEquals("Phim trinh thám Việt", detail!!.description)
+        assertEquals(2, detail.servers.size)
+        assertNotNull(detail.firstPlayableEpisode())
+
+        // 2. Nhận diện khẩu lệnh vào Phim Chiếu Rạp / Phim Lẻ / Phim Bộ / Hoạt Hình / Trang Phim mặc định vs Tìm Phim cụ thể
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.THEATER,
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand("Em hãy mở phim chiếu rạp cho anh")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.SINGLE,
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand("mở phim lẻ")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.SERIES,
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand("mở phim bộ")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW,
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand("vào trang phim")
+        )
+        assertEquals(
+            "mai",
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.extractSpecificMovieQueryFromCommand("mở phim mai")?.lowercase()
+        )
+
+        // 3. Lọc quảng cáo #EXT-X-DISCONTINUITY CHỈ trên VOD (#EXT-X-ENDLIST), giữ nguyên 100% Live TV
+        val liveHls = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-DISCONTINUITY\n#EXTINF:4.0,\nhttps://other.cdn/seg1.ts\n"
+        assertEquals(liveHls, com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(liveHls))
+
+        val vodWithAd = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:6.0,
+            https://movie.cdn/film1/seg0.ts
+            #EXTINF:6.0,
+            https://movie.cdn/film1/seg1.ts
+            #EXTINF:6.0,
+            https://movie.cdn/film1/seg2.ts
+            #EXT-X-DISCONTINUITY
+            #EXTINF:5.0,
+            https://ads.casino88.xyz/promo/ad0.ts
+            #EXT-X-DISCONTINUITY
+            #EXTINF:6.0,
+            https://movie.cdn/film1/seg3.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val strippedVod = com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(vodWithAd)
+        assertFalse(strippedVod.contains("casino88"))
+        assertTrue(strippedVod.contains("seg0.ts") && strippedVod.contains("seg3.ts"))
+
+        // 4. Hẹn Giờ Bật & Hẹn Giờ Tắt tách biệt hoàn toàn (không đè nhau)
+        assertNull(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseSleepTimerMinutesFromVoice("hẹn 15 phút nữa bật tivi"))
+        val wakeRel = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseWakeTimerFromVoice("hẹn 15 phút nữa bật tivi")
+        assertNotNull(wakeRel)
+        assertEquals(15, wakeRel!!.delayMinutes)
+
+        val wakeClock = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseWakeTimerFromVoice("hẹn 6 giờ 30 sáng bật tivi")
+        assertNotNull(wakeClock)
+        assertEquals(6, wakeClock!!.clockHour24)
+        assertEquals(30, wakeClock.clockMinute)
+
+        val wakeEvening = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseWakeTimerFromVoice("hẹn 7 giờ tối bật tivi")
+        assertNotNull(wakeEvening)
+        assertEquals(19, wakeEvening!!.clockHour24)
+
+        val wakeCancel = com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.parseWakeTimerFromVoice("hủy hẹn giờ bật tivi")
+        assertTrue(wakeCancel?.cancel == true)
+
+        // 5. HTV7 HD & HTV9 HD đã tách riêng luồng 1080p chuẩn trong danh bạ kênh tích hợp
+        val htv7 = YouTubeAndLiveTvCatalogEngine.builtInChannels.first { it.id == "htv7" }
+        val htv9 = YouTubeAndLiveTvCatalogEngine.builtInChannels.first { it.id == "htv9" }
+        assertTrue(htv7.streamUrl != htv9.streamUrl)
+        assertTrue(htv7.streamUrl.contains("193"))
+        assertTrue(htv9.streamUrl.contains("194"))
+
+        // 6. Remote Bluetooth trực tiếp: Phím số 1..10 khớp chuẩn VTV1/VTV3/HTV7/HTV9/THVL1 & Con trỏ 2D 3 vùng
+        assertEquals("VTV1 HD", YouTubeAndLiveTvCatalogEngine.findChannelByNumber(1)?.title)
+        assertEquals("VTV3 HD", YouTubeAndLiveTvCatalogEngine.findChannelByNumber(3)?.title)
+        assertEquals("HTV7 HD", YouTubeAndLiveTvCatalogEngine.findChannelByNumber(7)?.title)
+        assertEquals("HTV9 HD", YouTubeAndLiveTvCatalogEngine.findChannelByNumber(9)?.title)
+        assertEquals("THVL1 HD", YouTubeAndLiveTvCatalogEngine.findChannelByNumber(10)?.title)
+
+        val miniStreams = YouTubeAndLiveTvCatalogEngine.builtInChannels.map {
+            ZeroAppTvCasterEngine.ZeroAppResolvedStream(it.title, it.streamUrl)
+        }
+        assertEquals("HTV7 HD", ZeroAppTvCasterEngine.matchStreamFromCatalog("mở kênh 7", miniStreams)?.title)
+        assertEquals("HTV9 HD", ZeroAppTvCasterEngine.matchStreamFromCatalog("9", miniStreams)?.title)
+        assertEquals("VTV1 HD", ZeroAppTvCasterEngine.matchStreamFromCatalog("mở kênh số 1", miniStreams)?.title)
+
+        var cur = com.duytv.duybox.engine.BluetoothRemoteEngine.TvCursorState(
+            zone = com.duytv.duybox.engine.BluetoothRemoteEngine.ZONE_TOP_NAV,
+            topNavIndex = 0
+        )
+        cur = com.duytv.duybox.engine.BluetoothRemoteEngine.computeNextCursor(
+            cur, com.duytv.duybox.engine.BluetoothRemoteEngine.DpadDir.RIGHT, 6, 5, 20, 4
+        )
+        assertEquals(1, cur.topNavIndex)
+        cur = com.duytv.duybox.engine.BluetoothRemoteEngine.computeNextCursor(
+            cur, com.duytv.duybox.engine.BluetoothRemoteEngine.DpadDir.DOWN, 6, 5, 20, 4
+        )
+        assertEquals(com.duytv.duybox.engine.BluetoothRemoteEngine.ZONE_FILTER_ROW, cur.zone)
+        cur = com.duytv.duybox.engine.BluetoothRemoteEngine.computeNextCursor(
+            cur, com.duytv.duybox.engine.BluetoothRemoteEngine.DpadDir.DOWN, 6, 5, 20, 4
+        )
+        assertEquals(com.duytv.duybox.engine.BluetoothRemoteEngine.ZONE_CONTENT, cur.zone)
+        cur = com.duytv.duybox.engine.BluetoothRemoteEngine.computeNextCursor(
+            cur, com.duytv.duybox.engine.BluetoothRemoteEngine.DpadDir.DOWN, 6, 5, 20, 4
+        )
+        assertEquals(4, cur.contentIndex)
     }
 }

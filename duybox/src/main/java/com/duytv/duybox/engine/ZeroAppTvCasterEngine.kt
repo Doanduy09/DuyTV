@@ -59,6 +59,13 @@ object ZeroAppTvCasterEngine {
         .followRedirects(true)
         .build()
 
+    private val noRedirectProxyClient = OkHttpClient.Builder()
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(12000, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     private val soapClient = OkHttpClient.Builder()
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
         .readTimeout(4500, TimeUnit.MILLISECONDS)
@@ -176,6 +183,7 @@ object ZeroAppTvCasterEngine {
 
     private val builtInFallbackStreams = listOf(
         ZeroAppResolvedStream("VTV1 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8"),
+        ZeroAppResolvedStream("VTV1 HD (Dự Phòng)", "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8"),
         ZeroAppResolvedStream("VTV2 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8"),
         ZeroAppResolvedStream("VTV3 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8"),
         ZeroAppResolvedStream("VTV4 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8"),
@@ -183,8 +191,19 @@ object ZeroAppTvCasterEngine {
         ZeroAppResolvedStream("VTV7 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8"),
         ZeroAppResolvedStream("VTV8 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8"),
         ZeroAppResolvedStream("VTV9 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8"),
-        ZeroAppResolvedStream("HTV7 / HTV9 HD", "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8"),
+        ZeroAppResolvedStream("HTV1 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=190"),
+        ZeroAppResolvedStream("HTV2 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=191"),
+        ZeroAppResolvedStream("HTV3 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=192"),
+        ZeroAppResolvedStream("HTV7 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=193"),
+        ZeroAppResolvedStream("HTV7 HD (Dự Phòng)", "https://tv.vietanhtv.top/vieon/vieon.php?id=htv7-hd"),
+        ZeroAppResolvedStream("HTV9 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=194"),
+        ZeroAppResolvedStream("HTV9 HD (Dự Phòng)", "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8"),
         ZeroAppResolvedStream("THVL1 HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/master.m3u8"),
+        ZeroAppResolvedStream("THVL1 HD (Dự Phòng)", "https://freem3u.xyz/api/live/play.m3u8?vid=25"),
+        ZeroAppResolvedStream("THVL2 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=26"),
+        ZeroAppResolvedStream("THVL3 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=219"),
+        ZeroAppResolvedStream("THVL4 HD", "https://freem3u.xyz/api/live/play.m3u8?vid=220"),
+        ZeroAppResolvedStream("ANTV HD", "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8"),
         ZeroAppResolvedStream("SCTV Phim HD", "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8"),
         ZeroAppResolvedStream("QPVN HD", "https://qpvn.vn/live/qpvn/master.m3u8")
     )
@@ -211,11 +230,26 @@ object ZeroAppTvCasterEngine {
         val foldedCmd = DuyAiBrainEngine.foldVietnamese(DuyAiBrainEngine.normalizePoliteTvCommand(commandRaw))
         if (foldedCmd.isEmpty()) return null
 
-        // 1. Khớp thông minh trên toàn bộ danh bạ kênh (hỗ trợ cả VTV1..9, HTV7/9, Vĩnh Long THVL1..4, Đồng Tháp THĐT, Cần Thơ, SCTV1..22, ANTV, QPVN...)
+        // 1. Khớp thông minh trên toàn bộ danh bạ kênh (hỗ trợ phím số 01..99 trên Remote Bluetooth + VTV1..9, HTV7/9, Vĩnh Long THVL1..4...)
         val strippedTarget = foldedCmd
             .replace(Regex("""^(?:mo|bat|chuyen(?:\s+sang|\s+qua)?|xem|coi|chieu|phat)\s+"""), "")
-            .replace(Regex("""^(?:kenh|dai)\s+"""), "")
+            .replace(Regex("""^(?:kenh|dai)\s+(?:so\s+)?"""), "")
+            .replace(Regex("""^so\s+"""), "")
             .trim()
+
+        val pureNum = strippedTarget.toIntOrNull()
+        if (pureNum != null && pureNum > 0) {
+            val numberedHit = YouTubeAndLiveTvCatalogEngine.findChannelByNumber(pureNum)
+            if (numberedHit != null) {
+                val foldedNumbered = DuyAiBrainEngine.foldVietnamese(numberedHit.title)
+                return catalog.firstOrNull { entry ->
+                    val t = DuyAiBrainEngine.foldVietnamese(entry.title)
+                    !t.contains("du phong") && t == foldedNumbered
+                } ?: ZeroAppResolvedStream(numberedHit.title, numberedHit.streamUrl)
+            }
+            val primaryOnly = catalog.filter { !DuyAiBrainEngine.foldVietnamese(it.title).contains("du phong") }
+            if (pureNum <= primaryOnly.size) return primaryOnly[pureNum - 1]
+        }
 
         val aliasTokens = when {
             strippedTarget.contains("vinh long 2") || strippedTarget.contains("thvl2") -> listOf("thvl2", "vinh long 2")
@@ -809,6 +843,18 @@ object ZeroAppTvCasterEngine {
                 method == "GET" && (rawPath == "/tv" || rawPath == "/") -> {
                     writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml().toByteArray(Charsets.UTF_8))
                 }
+                (method == "GET" || method == "HEAD") && rawPath.startsWith("/tvbox-screen.jpg") -> {
+                    val jpegBytes = DuyBoxTvPresentationEngine.renderZeroAppDashboardJpeg()
+                    val hdr = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: image/jpeg\r\n" +
+                        "Content-Length: ${jpegBytes.size}\r\n" +
+                        "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+                        CORS_AND_PNA_HEADERS +
+                        "Connection: close\r\n\r\n"
+                    out.write(hdr.toByteArray(Charsets.US_ASCII))
+                    if (method == "GET") out.write(jpegBytes)
+                    out.flush()
+                }
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/local/") -> {
                     val token = rawPath.removePrefix("/local/").substringBefore("?").substringBefore("/")
                     val entry = localMediaMap[token]
@@ -858,26 +904,67 @@ object ZeroAppTvCasterEngine {
         val ref = params["ref"].orEmpty().trim()
         val ua = params["ua"].orEmpty().trim().ifBlank { DEFAULT_USER_AGENT }
 
-        val reqBuilder = Request.Builder()
-            .url(upstreamUrl)
-            .header("User-Agent", ua)
-            .header("Accept-Encoding", "identity")
-        if (ref.isNotBlank()) reqBuilder.header("Referer", ref)
-        if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
-        if (headOnly) reqBuilder.head() else reqBuilder.get()
-
         try {
-            httpClient.newCall(reqBuilder.build()).execute().use { res ->
+            // Vòng lặp theo dõi 301/302/307/308 tối đa 5 bước có kiểm tra chống SSRF trước từng bước
+            // & giữ nguyên URL CDN cuối cùng (`currentUrl`) để viết lại đúng đường dẫn tương đối cho HTV7/HTV9/THVL/Phim!
+            var currentUrl = upstreamUrl
+            var hop = 0
+            var finalRes: okhttp3.Response? = null
+            while (hop < 5) {
+                if (!isAllowedPublicUpstreamUrl(currentUrl)) {
+                    writeSimpleHttp(out, 400, "text/plain", "Blocked redirect upstream URL".toByteArray())
+                    return
+                }
+                val reqBuilder = Request.Builder()
+                    .url(currentUrl)
+                    .header("User-Agent", ua)
+                if (ref.isNotBlank() && hop == 0) reqBuilder.header("Referer", ref)
+                if (!rangeHeader.isNullOrBlank()) {
+                    reqBuilder.header("Range", rangeHeader)
+                    reqBuilder.header("Accept-Encoding", "identity")
+                }
+                if (headOnly) reqBuilder.head() else reqBuilder.get()
+
+                val candidate = noRedirectProxyClient.newCall(reqBuilder.build()).execute()
+                if (candidate.code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = candidate.header("Location")?.trim().orEmpty()
+                    candidate.close()
+                    if (loc.isEmpty()) break
+                    currentUrl = try { URI(currentUrl).resolve(loc).toString() } catch (_: Exception) { loc }
+                    hop++
+                    continue
+                }
+                finalRes = candidate
+                break
+            }
+
+            val activeRes = finalRes
+            if (activeRes == null) {
+                writeSimpleHttp(out, 502, "text/plain", "Too many redirects".toByteArray())
+                return
+            }
+
+            activeRes.use { res ->
                 val ctype = res.header("Content-Type") ?: "application/octet-stream"
-                val isPlaylist = upstreamUrl.substringBefore("?").endsWith(".m3u8", true) ||
+                val isPlaylist = currentUrl.substringBefore("?").endsWith(".m3u8", true) ||
+                    upstreamUrl.substringBefore("?").endsWith(".m3u8", true) ||
                     ctype.contains("mpegurl", ignoreCase = true)
 
                 if (isPlaylist && !headOnly && res.isSuccessful) {
-                    val bodyText = res.body?.string().orEmpty()
+                    val rawBytes = res.body?.bytes() ?: ByteArray(0)
+                    // Phòng vệ kép chống CDN VTV/SCTV ép nén Gzip ngay cả khi client không yêu cầu!
+                    val isGzipMagic = rawBytes.size >= 2 &&
+                        rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte()
+                    val bodyText = if (isGzipMagic) {
+                        java.util.zip.GZIPInputStream(rawBytes.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    } else {
+                        String(rawBytes, Charsets.UTF_8)
+                    }
+                    val adCleaned = DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(bodyText, currentUrl)
                     val phoneIp = getLocalPhoneIpv4(context) ?: "127.0.0.1"
                     val rewritten = rewriteHlsPlaylistForProxy(
-                        playlistBody = bodyText,
-                        playlistUpstreamUrl = upstreamUrl,
+                        playlistBody = adCleaned,
+                        playlistUpstreamUrl = currentUrl,
                         proxyBaseUrl = "http://$phoneIp:$PROXY_PORT",
                         referer = ref,
                         userAgent = ua
