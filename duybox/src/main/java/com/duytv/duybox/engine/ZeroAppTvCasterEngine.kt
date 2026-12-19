@@ -117,7 +117,9 @@ object ZeroAppTvCasterEngine {
             } catch (_: Exception) {
                 emptyList()
             }
-            if (sysPublic.isNotEmpty()) return sysPublic
+            if (sysPublic.isNotEmpty()) {
+                return sysPublic.sortedBy { if (it is Inet4Address) 0 else 1 }
+            }
 
             val cacheKey = cleanHost.lowercase(Locale.ROOT)
             val now = System.currentTimeMillis()
@@ -1636,6 +1638,23 @@ object ZeroAppTvCasterEngine {
                     )
                     if (tvIp.isNotEmpty()) webStateByTvIp[tvIp] = next
                     webState = next
+                }
+                "cast_url" -> {
+                    val url = payload.optString("url", "").trim()
+                    val title = payload.optString("title", "Luồng Trực Tiếp").trim()
+                    val ref = payload.optString("referer", "").trim()
+                    val isLive = payload.optBoolean("isLive", true)
+                    if (isAllowedPublicUpstreamUrl(url)) {
+                        WirelessTvCastEngine.castVideoUrlToActiveTv(
+                            context = appCtx,
+                            mediaUrl = url,
+                            title = title,
+                            referer = ref,
+                            usePhoneProxy = true,
+                            isLiveStreamHint = isLive,
+                            explicitTargetIp = explicitTvIp
+                        )
+                    }
                 }
                 "set_peer_relay" -> {
                     val peerIp = payload.optString("peerIp", "").trim()
