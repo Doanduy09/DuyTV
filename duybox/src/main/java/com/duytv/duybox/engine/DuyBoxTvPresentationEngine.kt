@@ -2160,7 +2160,7 @@ object DuyBoxTvPresentationEngine {
         ).hashCode()
         val cacheKey = cleanIp.ifEmpty { "primary" }
         encodedJpegCacheByIp[cacheKey]?.takeIf { it.keyHash == keyHash }?.let { return it.bytes }
-        val freshBytes = renderZeroAppDashboardJpegInternal(snap, resolvedCtx, mc, activeBundle)
+        val freshBytes = renderZeroAppDashboardJpegInternal(snap, resolvedCtx, mc, activeBundle, usePreResolvedBundle = true)
         encodedJpegCacheByIp[cacheKey] = CachedRoomJpeg(keyHash, freshBytes)
         return freshBytes
     }
@@ -2187,13 +2187,14 @@ object DuyBoxTvPresentationEngine {
         snapshot: TvDashboardSnapshot = _snapshotFlow.value,
         context: Context? = appContextRef,
         mouseCursor: TvMouseCursor? = null
-    ): ByteArray = renderZeroAppDashboardJpegInternal(snapshot, context, mouseCursor, null)
+    ): ByteArray = renderZeroAppDashboardJpegInternal(snapshot, context, mouseCursor, null, usePreResolvedBundle = false)
 
     private fun renderZeroAppDashboardJpegInternal(
         snapshot: TvDashboardSnapshot,
         context: Context?,
         mouseCursor: TvMouseCursor?,
-        preResolvedBundle: ScenicBackdropBundle?
+        preResolvedBundle: ScenicBackdropBundle?,
+        usePreResolvedBundle: Boolean
     ): ByteArray = synchronized(renderLock) {
         val (outW, outH) = resolveOptimalRenderDimensions(context)
         val width = 1920
@@ -2219,8 +2220,11 @@ object DuyBoxTvPresentationEngine {
         val weather = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
 
         // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM + PHỦ KÍNH MỜ CINEMA GLASS THOÁNG ĐÃNG
-        val backdropBundle = preResolvedBundle?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
-            ?: resolveActiveBackdropBundle(context)
+        val backdropBundle = if (usePreResolvedBundle) {
+            preResolvedBundle?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+        } else {
+            resolveActiveBackdropBundle(context)
+        }
         val scenic = backdropBundle?.scenic
         val blurred = backdropBundle?.blurred
         val wallpaperTitle = backdropBundle?.title ?: DEFAULT_WALLPAPER_TITLE
