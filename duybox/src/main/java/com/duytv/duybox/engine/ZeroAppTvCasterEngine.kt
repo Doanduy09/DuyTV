@@ -1254,6 +1254,7 @@ object ZeroAppTvCasterEngine {
                         .put("mesh_received_count", DuyBoxPhoneMeshEngine.getReceivedMeshEventCount())
                         .put("mesh_satellites", meshSatJson)
                         .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
+                        .put("backdrop_blur_us", DuyBoxTvPresentationEngine.getLastBackdropBlurMicros())
                         .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
                         .put("rooms", roomsJson)
                         .toString()
