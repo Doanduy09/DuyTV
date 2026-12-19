@@ -395,10 +395,19 @@ object WirelessTvCastEngine {
 
     // [VERIFIED-GOLDEN: persistent-cast-session-and-auto-reconnect | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
     private val tvCommandEpochByIp = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+    private val manuallyPoweredOffIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    fun bumpTvCommandEpoch(ip: String): Long {
+    fun isTvManuallyPoweredOff(ip: String): Boolean = manuallyPoweredOffIps.contains(ip.trim())
+
+    fun clearTvManuallyPoweredOff(ip: String) {
+        val clean = ip.trim()
+        if (clean.isNotEmpty()) manuallyPoweredOffIps.remove(clean)
+    }
+
+    fun bumpTvCommandEpoch(ip: String, isPowerOff: Boolean = false): Long {
         val clean = ip.trim()
         if (clean.isEmpty() || clean == LOCAL_HOST_IP) return 0L
+        if (isPowerOff) manuallyPoweredOffIps.add(clean) else manuallyPoweredOffIps.remove(clean)
         return tvCommandEpochByIp.getOrPut(clean) { java.util.concurrent.atomic.AtomicLong(0L) }.incrementAndGet()
     }
 
@@ -464,7 +473,8 @@ object WirelessTvCastEngine {
         }
 
         if (cleanIp != LOCAL_HOST_IP && cleanIp.isNotEmpty()) {
-            val myEpoch = bumpTvCommandEpoch(cleanIp)
+            val myEpoch = bumpTvCommandEpoch(cleanIp, isPowerOff = true)
+            DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(cleanIp)
             fun isSuperseded(): Boolean = tvCommandEpochByIp[cleanIp]?.get() != myEpoch
 
             // LUÔN bắn CASTV2 :8009 STOP (timeout 1500ms đủ cho cả Mi Box Lầu 2 xuyên 2 sàn bê tông) + chờ 220ms TRƯỚC khi gửi SLEEP/POWR0
