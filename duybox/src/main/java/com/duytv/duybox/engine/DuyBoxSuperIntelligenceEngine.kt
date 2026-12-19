@@ -92,10 +92,20 @@ object DuyBoxSuperIntelligenceEngine {
                                         val t = String.format(Locale.US, "%.0f", cObj.optDouble("temperature_2m", 27.0))
                                         val f = String.format(Locale.US, "%.0f", cObj.optDouble("apparent_temperature", 29.0))
                                         val wCode = cObj.optInt("weather_code", 1)
+                                        val compactCond = when (wCode) {
+                                            0 -> "Quang đãng"
+                                            1, 2 -> "Ít mây"
+                                            3 -> "Nhiều mây"
+                                            45, 48 -> "Sương nhẹ"
+                                            51, 53, 55 -> "Mưa phùn"
+                                            61, 63, 65, 80, 81, 82 -> "Mưa rào"
+                                            95, 96, 99 -> "Mưa dông"
+                                            else -> "Dịu mát"
+                                        }
                                         cachedAmbientWeather = AmbientWeatherBadge(
                                             tempC = "${t}°C",
                                             feelsC = "${f}°C",
-                                            conditionVi = describeWmoWeatherVi(wCode).replaceFirstChar { it.uppercase() },
+                                            conditionVi = compactCond,
                                             cityVi = "TP.HCM",
                                             weatherCode = wCode,
                                             fetchedAtMs = System.currentTimeMillis(),

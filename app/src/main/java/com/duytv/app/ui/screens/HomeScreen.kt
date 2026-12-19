@@ -4627,16 +4627,16 @@ private fun LuxuryClockAndLunarBlock(
         Text(
             text = snap.kickerText,
             color = accentColor,
-            fontSize = if (isCompact) 10.5.sp else 11.5.sp,
+            fontSize = if (isCompact) 9.5.sp else 11.5.sp,
             fontWeight = FontWeight.Bold,
-            letterSpacing = 1.4.sp,
+            letterSpacing = if (isCompact) 0.8.sp else 1.4.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = snap.clockHm,
             color = Color.White,
-            fontSize = if (isCompact) 44.sp else 58.sp,
+            fontSize = if (isCompact) 42.sp else 58.sp,
             fontWeight = FontWeight.Light,
             letterSpacing = 1.sp,
             maxLines = 1
@@ -4644,14 +4644,14 @@ private fun LuxuryClockAndLunarBlock(
         Text(
             text = snap.solarDateVi,
             color = Color(0xFFF8FAFC),
-            fontSize = if (isCompact) 14.sp else 17.sp,
+            fontSize = if (isCompact) 13.5.sp else 17.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1
         )
         Text(
             text = snap.lunarCanChiVi,
             color = Color(0xFFFDE68A),
-            fontSize = if (isCompact) 12.5.sp else 14.sp,
+            fontSize = if (isCompact) 11.5.sp else 14.sp,
             fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
             fontWeight = FontWeight.Medium,
             maxLines = 1,

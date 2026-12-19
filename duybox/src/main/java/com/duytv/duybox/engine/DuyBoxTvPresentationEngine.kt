@@ -2122,9 +2122,9 @@ object DuyBoxTvPresentationEngine {
             italicPaint.color = 0xFFFCD34D.toInt()
             canvas.drawText(atm.lunarCanChiFormatted, 68f, 302f, italicPaint)
 
-            italicPaint.textSize = 19f
+            italicPaint.textSize = 18.5f
             italicPaint.color = 0xFFE2E8F0.toInt()
-            canvas.drawText(ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", italicPaint, 820f), 68f, 336f, italicPaint)
+            canvas.drawText(ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", italicPaint, 1135f), 68f, 336f, italicPaint)
 
             // --- KHỐI PHẢI (X = 1236..1852, Y = 126..442): THẺ KÍNH MỜ ĐẾM NGƯỢC TẾT/LỄ + THẺ THỜI TIẾT °C & LỊCH ÂM DƯƠNG ---
             drawLuxuryHolidayCountdownAndWeatherSuite(
@@ -2289,9 +2289,10 @@ object DuyBoxTvPresentationEngine {
         val wTop = 352f
         val wH = 84f
         val halfGap = 12f
-        val halfW = (cardW - halfGap) / 2f
+        val weatherW = 326f
+        val calW = cardW - halfGap - weatherW // 278f
 
-        val wRect = RectF(cardLeft, wTop, cardLeft + halfW, wTop + wH)
+        val wRect = RectF(cardLeft, wTop, cardLeft + weatherW, wTop + wH)
         paint.color = 0x9E0B1220.toInt()
         canvas.drawRoundRect(wRect, 18f, 18f, paint)
         paint.style = Paint.Style.STROKE
@@ -2312,14 +2313,14 @@ object DuyBoxTvPresentationEngine {
         regPaint.textSize = 14f
         regPaint.color = 0xFF93C5FD.toInt()
         val cityW = regPaint.measureText(weather.cityVi)
-        canvas.drawText(weather.cityVi, cardLeft + halfW - 16f - cityW, wTop + 34f, regPaint)
-        regPaint.textSize = 14.5f
+        canvas.drawText(weather.cityVi, cardLeft + weatherW - 16f - cityW, wTop + 34f, regPaint)
+        regPaint.textSize = 14f
         regPaint.color = 0xFFCBD5E1.toInt()
-        canvas.drawText(ellipsizeText("${weather.conditionVi} · Cảm giác ${weather.feelsC}", regPaint, halfW - 84f), cardLeft + 68f, wTop + 64f, regPaint)
+        canvas.drawText(ellipsizeText("${weather.conditionVi} · Cảm giác ${weather.feelsC}", regPaint, weatherW - 80f), cardLeft + 68f, wTop + 64f, regPaint)
 
         // Thẻ Lịch Âm Dương & Cảnh Mùa
-        val cLeft = cardLeft + halfW + halfGap
-        val cRect = RectF(cLeft, wTop, cLeft + halfW, wTop + wH)
+        val cLeft = cardLeft + weatherW + halfGap
+        val cRect = RectF(cLeft, wTop, cLeft + calW, wTop + wH)
         paint.color = 0x9E0B1220.toInt()
         canvas.drawRoundRect(cRect, 18f, 18f, paint)
         paint.style = Paint.Style.STROKE
@@ -2328,21 +2329,21 @@ object DuyBoxTvPresentationEngine {
         canvas.drawRoundRect(cRect, 18f, 18f, paint)
         paint.style = Paint.Style.FILL
 
-        val badgeRect = RectF(cLeft + 16f, wTop + 17f, cLeft + 66f, wTop + 67f)
+        val badgeRect = RectF(cLeft + 14f, wTop + 17f, cLeft + 62f, wTop + 67f)
         paint.shader = LinearGradient(badgeRect.left, badgeRect.top, badgeRect.left, badgeRect.bottom, 0xFFF59E0B.toInt(), 0xFFD97706.toInt(), Shader.TileMode.CLAMP)
         canvas.drawRoundRect(badgeRect, 13f, 13f, paint)
         paint.shader = null
-        boldPaint.textSize = 23f
+        boldPaint.textSize = 22f
         boldPaint.color = 0xFF0F172A.toInt()
         val dw = boldPaint.measureText(atm.solarDayNum)
         canvas.drawText(atm.solarDayNum, badgeRect.centerX() - dw / 2f, badgeRect.centerY() + 8f, boldPaint)
 
-        boldPaint.textSize = 19f
+        boldPaint.textSize = 18f
         boldPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(ellipsizeText("${atm.dowFormatted} · T${atm.solarMonthNum}", boldPaint, halfW - 92f), cLeft + 80f, wTop + 40f, boldPaint)
-        regPaint.textSize = 14.5f
+        canvas.drawText(ellipsizeText("${atm.dowFormatted} · T${atm.solarMonthNum}", boldPaint, calW - 84f), cLeft + 74f, wTop + 40f, boldPaint)
+        regPaint.textSize = 13.5f
         regPaint.color = 0xFFFDE68A.toInt()
-        canvas.drawText(ellipsizeText(atm.lunarShortBadge, regPaint, halfW - 92f), cLeft + 80f, wTop + 64f, regPaint)
+        canvas.drawText(ellipsizeText(atm.lunarShortBadge, regPaint, calW - 84f), cLeft + 74f, wTop + 64f, regPaint)
     }
 
     private fun drawOriginalTopRightGlassBar(
