@@ -31,6 +31,7 @@ object DuyBoxMovieCatalogEngine {
     private const val KKPHIM_BASE = "https://phimapi.com"
     private const val KKPHIM_IMG_CDN = "https://phimimg.com"
     private const val NGUONC_BASE = "https://phim.nguonc.com"
+    private const val OPHIM_BASE = "https://ophim1.com"
     private const val UA = "Mozilla/5.0 (Linux; Android 14; DuyBoxUltra/4.6) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
 
     enum class MovieCategory(
@@ -447,10 +448,13 @@ object DuyBoxMovieCatalogEngine {
                 return@withContext cached.items
             }
             val kk = fetchRaw("$KKPHIM_BASE${category.kkPath}")?.let { parseKkPhimListJson(it) }.orEmpty()
-            val list = if (kk.isNotEmpty()) {
-                kk
-            } else {
-                fetchRaw("$NGUONC_BASE${category.nguonCPath}")?.let { parseNguonCListJson(it) }.orEmpty()
+            val list = when {
+                kk.isNotEmpty() -> kk
+                else -> {
+                    val ng = fetchRaw("$NGUONC_BASE${category.nguonCPath}")?.let { parseNguonCListJson(it) }.orEmpty()
+                    if (ng.isNotEmpty()) ng
+                    else fetchRaw("$OPHIM_BASE/danh-sach/phim-moi-cap-nhat?page=1")?.let { parseKkPhimListJson(it) }.orEmpty()
+                }
             }
             if (list.isNotEmpty()) {
                 categoryCache[category.name] = CachedMovies(now, list)
@@ -540,7 +544,10 @@ object DuyBoxMovieCatalogEngine {
                 .get()
                 .build()
             client.newCall(req).execute().use { res ->
-                if (res.isSuccessful) res.body?.string() else null
+                if (!res.isSuccessful) null
+                else res.body?.string()?.takeIf { body ->
+                    !ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), body)
+                }
             }
         } catch (_: Exception) {
             null

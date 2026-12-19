@@ -61,13 +61,39 @@ object ZeroAppTvCasterEngine {
         maxRequestsPerHost = 48
     }
 
+    private val RAW_GITHUB_TO_JSDELIVR_RX =
+        Regex("""^https?://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$""", RegexOption.IGNORE_CASE)
+
+    fun toJsDelivrMirrorUrlOrNull(url: String): String? {
+        val m = RAW_GITHUB_TO_JSDELIVR_RX.matchEntire(url.trim()) ?: return null
+        val (owner, repo, branch, path) = m.destructured
+        return "https://cdn.jsdelivr.net/gh/$owner/$repo@$branch/$path"
+    }
+
+    fun isIspHtmlBlockPageResponse(contentType: String?, body: String?): Boolean {
+        val ct = contentType?.lowercase().orEmpty()
+        if (ct.contains("text/html") || ct.contains("application/xhtml")) return true
+        val head = body?.trimStart()?.take(64)?.lowercase().orEmpty()
+        return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head") || head.startsWith("<meta")
+    }
+
     // [VERIFIED-GOLDEN: anti-sinkhole-doh-public-dns | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
     private data class CachedDohRecord(val addresses: List<InetAddress>, val expiresAtMs: Long)
+    private const val MAX_DOH_CACHE_ENTRIES = 512
     private val dohCache = ConcurrentHashMap<String, CachedDohRecord>()
 
     private val dohBootstrapClient = OkHttpClient.Builder()
-        .connectTimeout(2000, TimeUnit.MILLISECONDS)
-        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .connectTimeout(1200, TimeUnit.MILLISECONDS)
+        .readTimeout(1400, TimeUnit.MILLISECONDS)
+        .callTimeout(1500, TimeUnit.MILLISECONDS)
+        .dns(object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<InetAddress> = when (hostname) {
+                "1.1.1.1" -> listOf(InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
+                "8.8.8.8" -> listOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8)))
+                "9.9.9.9" -> listOf(InetAddress.getByAddress(byteArrayOf(9, 9, 9, 9)))
+                else -> okhttp3.Dns.SYSTEM.lookup(hostname)
+            }
+        })
         .build()
 
     internal fun parseDohJsonPublicIpv4s(hostname: String, rawJson: String): List<InetAddress> {
@@ -97,10 +123,53 @@ object ZeroAppTvCasterEngine {
         }
     }
 
+    private fun raceMultiProviderDoh(cleanHost: String): List<InetAddress> {
+        val enc = URLEncoder.encode(cleanHost, "UTF-8")
+        val endpoints = listOf(
+            "https://1.1.1.1/dns-query?name=$enc&type=A" to "application/dns-json",
+            "https://8.8.8.8/resolve?name=$enc&type=A" to "application/json",
+            "https://9.9.9.9:5053/dns-query?name=$enc&type=A" to "application/dns-json"
+        )
+        val calls = endpoints.map { (ep, acceptHdr) ->
+            dohBootstrapClient.newCall(Request.Builder().url(ep).header("Accept", acceptHdr).get().build())
+        }
+        val latch = java.util.concurrent.CountDownLatch(calls.size)
+        val winner = java.util.concurrent.atomic.AtomicReference<List<InetAddress>?>(null)
+        for (call in calls) {
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    latch.countDown()
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    try {
+                        response.use { res ->
+                            if (res.isSuccessful) {
+                                val resolved = parseDohJsonPublicIpv4s(cleanHost, res.body?.string().orEmpty())
+                                if (resolved.isNotEmpty() && winner.compareAndSet(null, resolved)) {
+                                    calls.forEach { if (it !== call && !it.isCanceled()) it.cancel() }
+                                    repeat(calls.size) { latch.countDown() }
+                                    return
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            })
+        }
+        try {
+            latch.await(1500, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+        calls.forEach { if (!it.isCanceled()) it.cancel() }
+        return winner.get().orEmpty()
+    }
+
     /**
-     * DNS thông minh chống DNS-Sinkhole (127.0.0.1 / ::1 đối với BunnyCDN b-cdn.net / cdnfastter.xyz) & chống DNS-Rebinding SSRF:
+     * DNS thông minh chống DNS-Sinkhole (127.0.0.1 / ::1 / RFC1918 / CGNAT 100.64/10 / Fake-IP 198.18/15) & chống DNS-Rebinding SSRF:
      * 1) Ưu tiên Dns.SYSTEM (0ms) nếu trả về IP public hợp lệ.
-     * 2) Nếu router/nhà mạng bẻ hướng CNAME về 127.0.0.1 / ::1 hoặc chặn NXDOMAIN, tự phân giải qua Cloudflare DoH IP trực tiếp (1.1.1.1 / 1.0.0.1).
+     * 2) Nếu router/nhà mạng bẻ hướng về Sinkhole hoặc chặn NXDOMAIN, tự đua song song 3 DoH IP trực tiếp (Cloudflare 1.1.1.1 + Google 8.8.8.8 + Quad9 9.9.9.9).
      */
     val smartPublicDns: okhttp3.Dns = object : okhttp3.Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -112,6 +181,7 @@ object ZeroAppTvCasterEngine {
                 okhttp3.Dns.SYSTEM.lookup(cleanHost).filter { addr ->
                     !addr.isLoopbackAddress && !addr.isAnyLocalAddress &&
                         !addr.isSiteLocalAddress && !addr.isLinkLocalAddress &&
+                        !addr.isMulticastAddress &&
                         !isPrivateOrLoopbackHost(addr.hostAddress)
                 }
             } catch (_: Exception) {
@@ -127,24 +197,23 @@ object ZeroAppTvCasterEngine {
             if (cached != null && now < cached.expiresAtMs && cached.addresses.isNotEmpty()) {
                 return cached.addresses
             }
-            val enc = URLEncoder.encode(cleanHost, "UTF-8")
-            for (ep in listOf("https://1.1.1.1/dns-query?name=$enc&type=A", "https://1.0.0.1/dns-query?name=$enc&type=A")) {
-                try {
-                    val req = Request.Builder().url(ep).header("Accept", "application/dns-json").get().build()
-                    val resolved = dohBootstrapClient.newCall(req).execute().use { res ->
-                        if (!res.isSuccessful) emptyList()
-                        else parseDohJsonPublicIpv4s(cleanHost, res.body?.string().orEmpty())
+            val resolved = raceMultiProviderDoh(cleanHost)
+            if (resolved.isNotEmpty()) {
+                if (dohCache.size >= MAX_DOH_CACHE_ENTRIES) {
+                    dohCache.entries.removeIf { it.value.expiresAtMs <= now }
+                    if (dohCache.size >= MAX_DOH_CACHE_ENTRIES) {
+                        dohCache.keys.firstOrNull()?.let { dohCache.remove(it) }
                     }
-                    if (resolved.isNotEmpty()) {
-                        dohCache[cacheKey] = CachedDohRecord(resolved, now + 300_000L)
-                        return resolved
-                    }
-                } catch (_: Exception) {}
+                }
+                dohCache[cacheKey] = CachedDohRecord(resolved, now + 300_000L)
+                return resolved
             }
             throw java.net.UnknownHostException("Unable to resolve public IP for $cleanHost")
         }
     }
     // [/VERIFIED-GOLDEN]
+
+    internal val publicHttpClient: OkHttpClient get() = httpClient
 
     private val httpClient = OkHttpClient.Builder()
         .dispatcher(highConcurrencyDispatcher)
@@ -321,7 +390,10 @@ object ZeroAppTvCasterEngine {
         val a = p[0].toIntOrNull() ?: return false
         val b = p[1].toIntOrNull() ?: return false
         if (a !in 0..255 || b !in 0..255) return false
-        return a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 169 && b == 254)
+        return a == 0 || a == 127 || a == 10 || a >= 224 ||
+            (a == 192 && b == 168) || (a == 172 && b in 16..31) ||
+            (a == 169 && b == 254) || (a == 100 && b in 64..127) ||
+            (a == 198 && (b == 18 || b == 19))
     }
 
     /**
@@ -492,18 +564,28 @@ object ZeroAppTvCasterEngine {
     suspend fun resolveZeroAppStreamForCommand(commandRaw: String): ZeroAppResolvedStream? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (cachedM3uEntries.isEmpty() || now - lastM3uFetchMs > 30 * 60_000L) {
-            try {
-                val req = Request.Builder().url(GITHUB_CLEAN_M3U_URL).get().build()
-                soapClient.newCall(req).execute().use { res ->
-                    if (res.isSuccessful) {
-                        val parsed = parseCleanM3uStreams(res.body?.string().orEmpty())
-                        if (parsed.isNotEmpty()) {
-                            cachedM3uEntries = parsed
-                            lastM3uFetchMs = now
+            val candidates = listOfNotNull(GITHUB_CLEAN_M3U_URL, toJsDelivrMirrorUrlOrNull(GITHUB_CLEAN_M3U_URL))
+            for (m3uUrl in candidates) {
+                try {
+                    val req = Request.Builder().url(m3uUrl).get().build()
+                    val loaded = httpClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) false
+                        else {
+                            val body = res.body?.string().orEmpty()
+                            if (isIspHtmlBlockPageResponse(res.header("Content-Type"), body)) false
+                            else {
+                                val parsed = parseCleanM3uStreams(body)
+                                if (parsed.isNotEmpty()) {
+                                    cachedM3uEntries = parsed
+                                    lastM3uFetchMs = now
+                                    true
+                                } else false
+                            }
                         }
                     }
-                }
-            } catch (_: Exception) {}
+                    if (loaded) break
+                } catch (_: Exception) {}
+            }
         }
         matchStreamFromCatalog(commandRaw, cachedM3uEntries)
             ?: run {
@@ -705,12 +787,38 @@ object ZeroAppTvCasterEngine {
     fun getLocalPhoneIpv4(context: Context): String? {
         return try {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return null
-            val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
-            lp.linkAddresses.map { it.address }
-                .filterIsInstance<Inet4Address>()
-                .firstOrNull { !it.isLoopbackAddress }
-                ?.hostAddress
+            if (cm != null) {
+                // Ưu tiên tuyệt đối card Wi-Fi / Ethernet nội bộ (chống lấy nhầm IP 4G/5G CGNAT 10.x.x.x khi Router lạ chưa có WAN hoặc mở Captive Portal!)
+                val allNets = cm.allNetworks.toList()
+                for (transport in intArrayOf(
+                    android.net.NetworkCapabilities.TRANSPORT_WIFI,
+                    android.net.NetworkCapabilities.TRANSPORT_ETHERNET
+                )) {
+                    for (net in allNets) {
+                        val caps = cm.getNetworkCapabilities(net) ?: continue
+                        if (!caps.hasTransport(transport)) continue
+                        val ipv4 = cm.getLinkProperties(net)?.linkAddresses
+                            ?.map { it.address }
+                            ?.filterIsInstance<Inet4Address>()
+                            ?.firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                            ?.hostAddress
+                        if (!ipv4.isNullOrBlank()) return ipv4
+                    }
+                }
+            }
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                val n = nif.name.lowercase(Locale.ROOT)
+                if (!nif.isUp || nif.isLoopback) continue
+                if (!n.startsWith("wlan") && !n.startsWith("eth") && !n.startsWith("ap") && !n.startsWith("rndis")) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val a = addrs.nextElement()
+                    if (a is Inet4Address && !a.isLoopbackAddress) return a.hostAddress
+                }
+            }
+            null
         } catch (_: Exception) {
             null
         }
@@ -818,8 +926,21 @@ object ZeroAppTvCasterEngine {
             "urn:schemas-upnp-org:service:AVTransport:1",
             "urn:dial-multiscreen-org:service:dial:1"
         )
+        var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
         try {
-            DatagramSocket().use { sock ->
+            val appCtx = DuyBoxTvPresentationEngine.peekAppContext()
+            if (appCtx != null) {
+                val wm = appCtx.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+                multicastLock = wm?.createMulticastLock("duybox_ssdp_mcast")?.apply {
+                    setReferenceCounted(false)
+                    runCatching { acquire() }
+                }
+            }
+            val bindSock = runCatching {
+                val wifiIp = appCtx?.let { getLocalPhoneIpv4(it) }
+                if (!wifiIp.isNullOrBlank()) DatagramSocket(InetSocketAddress(wifiIp, 0)) else DatagramSocket()
+            }.getOrElse { DatagramSocket() }
+            bindSock.use { sock ->
                 sock.soTimeout = 300
                 sock.broadcast = true
                 val mcast = InetAddress.getByName("239.255.255.250")
@@ -851,6 +972,8 @@ object ZeroAppTvCasterEngine {
             }
         } catch (e: Exception) {
             Log.w(TAG, "SSDP M-SEARCH error: ${e.message}")
+        } finally {
+            runCatching { if (multicastLock?.isHeld == true) multicastLock.release() }
         }
 
         val devices = mutableListOf<DlnaRendererDevice>()

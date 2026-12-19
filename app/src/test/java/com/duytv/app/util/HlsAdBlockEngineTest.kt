@@ -221,4 +221,38 @@ class HlsAdBlockEngineTest {
         assertFalse(cleaned.contains("500@1000"))
         assertTrue(cleaned.contains("1000@1500"))
     }
+
+    @Test
+    fun `test zero-block router DNS sinkhole jsDelivr mirror HTML block-page and seasonal lunar Can-Chi`() {
+        // 1. Chuyển tự động mọi GitHub Raw URL sang mirror cdn.jsdelivr.net
+        assertEquals(
+            "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/version.json",
+            HlsAdBlockEngine.toJsDelivrMirrorUrlOrNull("https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/version.json")
+        )
+        assertEquals(null, HlsAdBlockEngine.toJsDelivrMirrorUrlOrNull("https://phimapi.com/phim/abc"))
+
+        // 2. Phát hiện DNS Sinkhole đầy đủ (RFC1918 LAN hijack, Link-Local, CGNAT 100.64/10, Fake-IP 198.18/15) mà KHÔNG chặn nhầm IP Cloudflare 172.67.x.x!
+        assertTrue(HlsAdBlockEngine.isSinkholeOrInvalidExternalIp("raw.githubusercontent.com", java.net.InetAddress.getByName("192.168.1.1")))
+        assertTrue(HlsAdBlockEngine.isSinkholeOrInvalidExternalIp("phimapi.com", java.net.InetAddress.getByName("100.64.0.1")))
+        assertTrue(HlsAdBlockEngine.isSinkholeOrInvalidExternalIp("khoga1.live", java.net.InetAddress.getByName("198.18.0.15")))
+        assertFalse(HlsAdBlockEngine.isSinkholeOrInvalidExternalIp("cdn.jsdelivr.net", java.net.InetAddress.getByName("172.67.74.152")))
+        assertFalse(HlsAdBlockEngine.isSinkholeOrInvalidExternalIp("192.168.1.218", java.net.InetAddress.getByName("192.168.1.218")))
+
+        // 3. Nhận diện trang chặn HTML HTTP 200 của ISP / Captive Portal
+        assertTrue(HlsAdBlockEngine.isIspHtmlBlockPageResponse("text/html; charset=UTF-8", "<html>Blocked</html>"))
+        assertTrue(HlsAdBlockEngine.isIspHtmlBlockPageResponse("application/octet-stream", "  <!DOCTYPE html><html>Captive</html>"))
+        assertFalse(HlsAdBlockEngine.isIspHtmlBlockPageResponse("application/vnd.apple.mpegurl", "#EXTM3U\n#EXTINF:4,\nseg1.ts"))
+
+        // 4. Lịch Âm Dương Can Chi & Khung Giờ Ngày/Đêm + Đếm Ngược Tết Nguyên Đán Đinh Mùi (19/12/2026 -> 11/11 năm Bính Ngọ -> Tết Đinh Mùi 2027)
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("GMT+7")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 19, 17, 51, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        assertEquals("Bính Ngọ", SeasonalThemeHelper.canChiOfLunarYear(2026))
+        assertEquals("Đinh Mùi", SeasonalThemeHelper.canChiOfLunarYear(2027))
+        assertEquals(SeasonalThemeHelper.DayPhase.SUNSET, SeasonalThemeHelper.DayPhase.fromHourMinute(17, 51))
+        val snap = SeasonalThemeHelper.buildAtmosphereSnapshot(SeasonalThemeHelper.SeasonMode.AUTO, cal.timeInMillis)
+        assertTrue(snap.lunarCanChiVi.contains("11") && snap.lunarCanChiVi.contains("Mười Một") && snap.lunarCanChiVi.contains("Bính Ngọ"))
+        assertTrue(snap.countdownTitle.contains("Đinh Mùi"))
+    }
 }

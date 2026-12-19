@@ -103,6 +103,7 @@ object GoogleCastV2Client {
     }
 
     private val loungeHttp = OkHttpClient.Builder()
+        .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(3000, TimeUnit.MILLISECONDS)
         .readTimeout(4500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
@@ -343,11 +344,32 @@ object GoogleCastV2Client {
         out.flush()
     }
 
-    private fun readNextEnvelope(dis: DataInputStream, outForPong: OutputStream, senderId: String = SENDER_ID): CastEnvelope? {
-        val len = try { dis.readInt() } catch (_: Exception) { return null }
-        if (len <= 0 || len > 262_144) return null
+    private fun readNextEnvelope(
+        dis: DataInputStream,
+        outForPong: OutputStream,
+        senderId: String = SENDER_ID,
+        onCorruptOrPartialFrame: (() -> Unit)? = null
+    ): CastEnvelope? {
+        val len = try {
+            dis.readInt()
+        } catch (_: java.net.SocketTimeoutException) {
+            return null
+        } catch (_: Exception) {
+            onCorruptOrPartialFrame?.invoke()
+            return null
+        }
+        if (len <= 0 || len > 262_144) {
+            onCorruptOrPartialFrame?.invoke()
+            return null
+        }
         val buf = ByteArray(len)
-        dis.readFully(buf)
+        try {
+            dis.readFully(buf)
+        } catch (_: Exception) {
+            // Timeout hoặc EOF sau khi đã tiêu thụ 4 byte độ dài làm lệch framing vĩnh viễn -> bắt buộc hủy socket warm!
+            onCorruptOrPartialFrame?.invoke()
+            return null
+        }
         val env = parseCastMessageBody(buf) ?: return null
         if (env.namespace == NS_HEARTBEAT && env.payloadUtf8.contains("\"PING\"")) {
             try { writeCast(outForPong, RECEIVER_ID, NS_HEARTBEAT, """{"type":"PONG"}""", senderId) } catch (_: Exception) {}
@@ -469,12 +491,15 @@ object GoogleCastV2Client {
             if (warm != null) {
                 val ageMs = System.currentTimeMillis() - warm.lastUsedMs
                 if (!warm.socket.isClosed && warm.socket.isConnected && ageMs < PERSISTENT_MAX_IDLE_MS) {
+                    var warmCorrupted = false
+                    val markCorrupt: () -> Unit = { warmCorrupted = true }
                     val fastOk = try {
                         // Xả nhanh các gói PING / MEDIA_STATUS cũ nằm chờ trong buffer trước khi bắn lệnh LOAD mới
                         warm.socket.soTimeout = 35
                         for (drain in 0 until 8) {
-                            if (readNextEnvelope(warm.dis, warm.out, ZAP_SENDER_ID) == null) break
+                            if (readNextEnvelope(warm.dis, warm.out, ZAP_SENDER_ID, markCorrupt) == null) break
                         }
+                        if (warmCorrupted) throw java.io.IOException("Evicting partial-frame warm CastV2 socket")
                         val reqId = zapReqCounter.incrementAndGet()
                         val loadReq = JSONObject()
                             .put("type", "LOAD")
@@ -490,7 +515,7 @@ object GoogleCastV2Client {
                         var fastAccepted = false
                         val deadline = System.currentTimeMillis() + 2000L
                         while (System.currentTimeMillis() < deadline) {
-                            val env = readNextEnvelope(warm.dis, warm.out, ZAP_SENDER_ID) ?: break
+                            val env = readNextEnvelope(warm.dis, warm.out, ZAP_SENDER_ID, markCorrupt) ?: break
                             if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("\"isStandBy\":true")) {
                                 break // Tivi vừa bị tắt Standby -> thoát sang nhánh Cold-Start Wake!
                             }

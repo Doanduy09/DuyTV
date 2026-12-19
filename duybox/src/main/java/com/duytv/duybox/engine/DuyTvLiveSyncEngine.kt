@@ -25,7 +25,9 @@ object DuyTvLiveSyncEngine {
     private const val KHOGA_LIVE_ALL = "https://khoga1.live/api/matches/?status=live&page_size=40"
     private const val KHOGA_MIRROR = "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     private const val REMOTE_SOURCES_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/sources.json"
+    private const val REMOTE_SOURCES_CDN_MIRROR = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/sources.json"
     private const val FALLBACK_SPORTS_M3U = "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u"
+    private const val FALLBACK_SPORTS_CDN_MIRROR = "https://cdn.jsdelivr.net/gh/KevinNitroG/Entertainment@m3u/playlists/coocaa.m3u"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(2800, TimeUnit.MILLISECONDS)
@@ -222,22 +224,31 @@ object DuyTvLiveSyncEngine {
     private fun fetchDirectKhoGaMatches(): List<LiveFootballEntry> {
         val dynamicJsonUrls = mutableListOf<String>()
         val dynamicM3uUrls = mutableListOf<String>()
-        try {
-            val cfgReq = Request.Builder().url(REMOTE_SOURCES_URL).header("User-Agent", "DuyBoxUltra/5.3").build()
-            publicApiClient.newCall(cfgReq).execute().use { res ->
-                if (res.isSuccessful) {
-                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("sports_sources")
-                    if (arr != null) {
-                        for (i in 0 until arr.length()) {
-                            val o = arr.optJSONObject(i) ?: continue
-                            val u = o.optString("url", "").trim()
-                            if (!u.startsWith("http", true)) continue
-                            if (o.optString("type", "").equals("json", true)) dynamicJsonUrls.add(u) else dynamicM3uUrls.add(u)
+        for (cfgUrl in listOf(REMOTE_SOURCES_URL, REMOTE_SOURCES_CDN_MIRROR)) {
+            try {
+                val cfgReq = Request.Builder().url(cfgUrl).header("User-Agent", "DuyBoxUltra/6.2").build()
+                val ok = publicApiClient.newCall(cfgReq).execute().use { res ->
+                    if (!res.isSuccessful) false
+                    else {
+                        val body = res.body?.string().orEmpty()
+                        if (ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), body)) false
+                        else {
+                            val arr = JSONObject(body).optJSONArray("sports_sources")
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val o = arr.optJSONObject(i) ?: continue
+                                    val u = o.optString("url", "").trim()
+                                    if (!u.startsWith("http", true)) continue
+                                    if (o.optString("type", "").equals("json", true)) dynamicJsonUrls.add(u) else dynamicM3uUrls.add(u)
+                                }
+                                true
+                            } else false
                         }
                     }
                 }
-            }
-        } catch (_: Exception) {}
+                if (ok) break
+            } catch (_: Exception) {}
+        }
 
         val jsonApis = (listOf(KHOGA_PRIMARY, KHOGA_LIVE_ALL) + dynamicJsonUrls + listOf(KHOGA_MIRROR)).distinct()
         val combined = mutableListOf<LiveFootballEntry>()
@@ -259,12 +270,24 @@ object DuyTvLiveSyncEngine {
         }
 
         if (combined.isEmpty()) {
-            for (m3uUrl in (dynamicM3uUrls + FALLBACK_SPORTS_M3U).distinct()) {
+            val m3uCandidates = buildList {
+                for (u in dynamicM3uUrls) {
+                    add(u)
+                    ZeroAppTvCasterEngine.toJsDelivrMirrorUrlOrNull(u)?.let { add(it) }
+                }
+                add(FALLBACK_SPORTS_M3U)
+                add(FALLBACK_SPORTS_CDN_MIRROR)
+            }.distinct()
+            for (m3uUrl in m3uCandidates) {
                 try {
                     val req = Request.Builder().url(m3uUrl).header("User-Agent", "Mozilla/5.0").build()
                     val parsed = publicApiClient.newCall(req).execute().use { res ->
                         if (!res.isSuccessful) emptyList()
-                        else parseSportsMatchesFromM3u(res.body?.string().orEmpty())
+                        else {
+                            val body = res.body?.string().orEmpty()
+                            if (ZeroAppTvCasterEngine.isIspHtmlBlockPageResponse(res.header("Content-Type"), body)) emptyList()
+                            else parseSportsMatchesFromM3u(body)
+                        }
                     }
                     combined.addAll(parsed)
                     if (combined.isNotEmpty()) break

@@ -268,17 +268,20 @@ object EpgManager {
     fun initAndRefreshAsync(context: Context, force: Boolean = false) {
         val appCtx = context.applicationContext
         val cacheFile = File(appCtx.cacheDir, CACHE_FILE_NAME)
-        if (realtimeChannels.isEmpty() && cacheFile.exists()) {
-            try {
-                loadRealtimeEpgJson(cacheFile.readText(Charsets.UTF_8))
-            } catch (_: Exception) {}
-        }
         val now = System.currentTimeMillis()
-        if (!force && lastFetchTimeMs > 0L && (now - lastFetchTimeMs) < REFRESH_INTERVAL_MS) return
+        val needsCacheHydrate = realtimeChannels.isEmpty()
+        val needsNetworkRefresh = force || lastFetchTimeMs <= 0L || (now - lastFetchTimeMs) >= REFRESH_INTERVAL_MS
+        if (!needsCacheHydrate && !needsNetworkRefresh) return
         if (!refreshInFlight.compareAndSet(false, true)) return
 
         Thread({
             try {
+                if (realtimeChannels.isEmpty() && cacheFile.exists()) {
+                    try {
+                        loadRealtimeEpgJson(cacheFile.readText(Charsets.UTF_8))
+                    } catch (_: Exception) {}
+                }
+                if (!needsNetworkRefresh) return@Thread
                 val client = com.duytv.app.util.SharedHttpClients.baseClient
                 for (url in listOf(REMOTE_EPG_URL, REMOTE_EPG_CDN)) {
                     try {

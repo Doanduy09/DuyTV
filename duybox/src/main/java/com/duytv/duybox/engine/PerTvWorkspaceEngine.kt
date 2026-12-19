@@ -177,13 +177,15 @@ object PerTvWorkspaceEngine {
     fun saveTabForTv(context: Context, tvIp: String, tabIndex: Int) {
         val cleanIp = tvIp.trim()
         if (!DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(cleanIp)) return
-        val cur = ensureLoaded(context).toMutableList()
-        val idx = cur.indexOfFirst { it.tvIp == cleanIp }
-        if (idx >= 0) {
-            val prev = cur[idx]
-            if (prev.savedTabIndex != tabIndex) {
-                cur[idx] = prev.copy(savedTabIndex = tabIndex.coerceIn(0, 4))
-                persist(context, cur)
+        synchronized(this) {
+            val cur = ensureLoaded(context).toMutableList()
+            val idx = cur.indexOfFirst { it.tvIp == cleanIp }
+            if (idx >= 0) {
+                val prev = cur[idx]
+                if (prev.savedTabIndex != tabIndex) {
+                    cur[idx] = prev.copy(savedTabIndex = tabIndex.coerceIn(0, 4))
+                    persist(context, cur)
+                }
             }
         }
     }
@@ -193,7 +195,7 @@ object PerTvWorkspaceEngine {
         polled: List<WirelessTvCastEngine.LinkedTvQuickStatus>,
         activeIp: String,
         activeLiveTitle: String
-    ): List<TvSavedWorkspace> {
+    ): List<TvSavedWorkspace> = synchronized(this) {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context).orEmpty()
         val cur = ensureLoaded(context).toMutableList()
         var dirty = false

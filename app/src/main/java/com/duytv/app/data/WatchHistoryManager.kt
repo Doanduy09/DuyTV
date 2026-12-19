@@ -140,13 +140,15 @@ object WatchHistoryManager {
         }
     }
 
-    fun syncWithLanHub(context: Context, gatewayIp: String = "192.168.1.1") {
+    fun syncWithLanHub(context: Context, gatewayIp: String = "") {
         val appCtx = context.applicationContext
         if (!isLocalLanAvailable(appCtx)) return
+        val effectiveGw = gatewayIp.trim().ifBlank { com.duytv.app.util.LanCommandReceiver.resolveGatewayIp(appCtx) }
+        if (effectiveGw.isBlank()) return
         var getConn: java.net.HttpURLConnection? = null
         var postConn: java.net.HttpURLConnection? = null
         try {
-            val url = java.net.URL("http://$gatewayIp:8996/sync_history")
+            val url = java.net.URL("http://$effectiveGw:8996/sync_history")
             getConn = (url.openConnection() as java.net.HttpURLConnection).apply {
                 connectTimeout = 1500
                 readTimeout = 1500

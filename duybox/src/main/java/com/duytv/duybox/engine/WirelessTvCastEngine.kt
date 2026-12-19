@@ -71,7 +71,7 @@ object WirelessTvCastEngine {
     private val lastBg8888ProbeMsByIp = ConcurrentHashMap<String, Long>()
     private val bg8888ProbeInFlight = ConcurrentHashMap<String, AtomicBoolean>()
     private val lastChannelStepByIp = ConcurrentHashMap<String, Long>()
-    @Volatile private var lastKnownZeroAppPaused: Boolean = false
+    private val lastKnownZeroAppPausedByIp = ConcurrentHashMap<String, Boolean>()
 
     /**
      * Đường cao tốc 0ms cho Tivi / TV Box KHÔNG cài DuyTV (Zero-App Fast-Path):
@@ -109,9 +109,9 @@ object WirelessTvCastEngine {
     }
 
     private val fastProbeClient = OkHttpClient.Builder()
-        .connectTimeout(420, TimeUnit.MILLISECONDS)
-        .readTimeout(700, TimeUnit.MILLISECONDS)
-        .callTimeout(950, TimeUnit.MILLISECONDS)
+        .connectTimeout(1050, TimeUnit.MILLISECONDS)
+        .readTimeout(1150, TimeUnit.MILLISECONDS)
+        .callTimeout(1500, TimeUnit.MILLISECONDS)
         .build()
 
     private val duyTvFastLanClient = OkHttpClient.Builder()
@@ -237,15 +237,27 @@ object WirelessTvCastEngine {
      */
     suspend fun pollKnownTvsQuickStatus(context: Context): List<LinkedTvQuickStatus> = withContext(Dispatchers.IO) {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)?.trim().orEmpty()
+        val subnetPrefix = getLocalIpv4SubnetPrefix(context)
         val configuredSharp = CecAndTvControlBridge.getSharpTvIp(context).trim()
-        val ips = linkedSetOf("192.168.1.218", "192.168.1.169", "192.168.1.139")
-        if (configuredSharp.isNotEmpty()) ips.add(configuredSharp)
+        val ips = linkedSetOf<String>()
+        if (subnetPrefix == "192.168.1") {
+            ips.addAll(listOf("192.168.1.218", "192.168.1.169", "192.168.1.139", "192.168.1.215"))
+        }
+        if (configuredSharp.isNotEmpty() && (subnetPrefix == null || configuredSharp.startsWith("$subnetPrefix."))) {
+            ips.add(configuredSharp)
+        }
         ips.addAll(getRememberedIps(context).filter { it != LOCAL_HOST_IP && it != phoneIp })
-        ips.addAll(PerTvWorkspaceEngine.getSavedWorkspaceIps(context).filter { it != LOCAL_HOST_IP && it != phoneIp })
+        ips.addAll(
+            PerTvWorkspaceEngine.getSavedWorkspaceIps(context).filter {
+                it != LOCAL_HOST_IP && it != phoneIp && (subnetPrefix == null || it.startsWith("$subnetPrefix."))
+            }
+        )
         val activeIp = getActiveTargetIp(context)
         val savedRawName = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_TARGET_NAME, "").orEmpty()
-        if (activeIp != LOCAL_HOST_IP && activeIp != phoneIp) ips.add(activeIp)
+        if (activeIp != LOCAL_HOST_IP && activeIp != phoneIp && (subnetPrefix == null || activeIp.startsWith("$subnetPrefix."))) {
+            ips.add(activeIp)
+        }
         ips.remove(phoneIp)
 
         val rawStatuses = coroutineScope {
@@ -280,16 +292,20 @@ object WirelessTvCastEngine {
             }.awaitAll().filterNotNull()
         }
 
-        // Gộp trùng tên thân thiện (ưu tiên Tivi có DuyTV :8888 online -> đang thức -> đang chọn)
-        rawStatuses
+        // Gộp theo IP duy nhất (KHÔNG xóa mất Tivi thứ 2 nếu 2 Box cùng hãng trùng tên; tự nối đuôi (.xxx) khi trùng tên!)
+        val uniqueByIp = rawStatuses
             .sortedWith(
                 compareByDescending<LinkedTvQuickStatus> { it.duyTvOnline }
                     .thenByDescending { it.reachable }
                     .thenByDescending { it.ip == activeIp }
             )
-            .distinctBy { status ->
-                if (status.friendlyName.startsWith("Tivi (")) status.ip else status.friendlyName
-            }
+            .distinctBy { it.ip }
+        val nameCounts = uniqueByIp.groupingBy { it.friendlyName }.eachCount()
+        uniqueByIp.map { st ->
+            if ((nameCounts[st.friendlyName] ?: 0) > 1 && !st.friendlyName.contains(st.ip.substringAfterLast('.'))) {
+                st.copy(friendlyName = "${st.friendlyName} (.${st.ip.substringAfterLast('.')})")
+            } else st
+        }
     }
 
     fun getActiveTargetDlnaUrl(context: Context): String? =
@@ -433,9 +449,11 @@ object WirelessTvCastEngine {
         val friendly = friendlyTvName(cleanIp, targetName)
         var anySuccess = false
 
-        // Hủy hẹn giờ tắt mồ côi & ngắt Nghe riêng tai nghe đêm trước khi tắt Tivi
-        DuyBoxSmartFeaturesEngine.cancelSleepTimer(context)
-        DuyBoxSmartFeaturesEngine.stopPrivateListening(context, unmuteTv = false)
+        // Chỉ hủy hẹn giờ tắt & tai nghe đêm khi tắt đúng Tivi đang gắn với phiên chính
+        if (cleanIp == getActiveTargetIp(context)) {
+            DuyBoxSmartFeaturesEngine.cancelSleepTimer(context)
+            DuyBoxSmartFeaturesEngine.stopPrivateListening(context, unmuteTv = false)
+        }
 
         if (cleanIp != LOCAL_HOST_IP && cleanIp.isNotEmpty()) {
             // LUÔN bắn CASTV2 :8009 STOP (timeout nhanh 350ms) + chờ 260ms TRƯỚC khi gửi SLEEP/POWR0
@@ -448,7 +466,8 @@ object WirelessTvCastEngine {
                 delay(260L)
             }
 
-            val dlnaCtrl = getActiveTargetDlnaUrl(context)
+            val dlnaCtrl = cachedProfilesByIp[cleanIp]?.dlnaControlUrl
+                ?: getActiveTargetDlnaUrl(context)?.takeIf { it.contains("//$cleanIp:") || it.contains("//$cleanIp/") }
             if (!dlnaCtrl.isNullOrBlank()) {
                 try {
                     if (ZeroAppTvCasterEngine.sendDlnaTransportAction(dlnaCtrl, "Stop")) {
@@ -712,11 +731,18 @@ object WirelessTvCastEngine {
     // [/VERIFIED-GOLDEN]
 
     fun getRememberedIps(context: Context): Set<String> {
+        val subnetPrefix = getLocalIpv4SubnetPrefix(context)
         val saved = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_REMEMBERED_IPS, emptySet()).orEmpty()
             .map { it.trim() }
-            .filter { isValidIpv4OrLocal(it) && it != LOCAL_HOST_IP }
-        return saved.toSet() + setOf("192.168.1.218", "192.168.1.169")
+            .filter {
+                isValidIpv4OrLocal(it) && it != LOCAL_HOST_IP &&
+                    (subnetPrefix == null || it.startsWith("$subnetPrefix."))
+            }
+        val homeDefaults = if (subnetPrefix == "192.168.1") {
+            setOf("192.168.1.218", "192.168.1.169", "192.168.1.139", "192.168.1.215")
+        } else emptySet()
+        return saved.toSet() + homeDefaults
     }
 
     fun rememberDiscoveredIps(context: Context, ips: Collection<String>) {
@@ -808,19 +834,9 @@ object WirelessTvCastEngine {
     }
 
     fun getLocalIpv4SubnetPrefix(context: Context): String? {
-        return try {
-            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return null
-            val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
-            val ipv4 = lp.linkAddresses.map { it.address }
-                .filterIsInstance<Inet4Address>()
-                .firstOrNull { !it.isLoopbackAddress }
-                ?.hostAddress ?: return null
-            val parts = ipv4.split(".")
-            if (parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}" else null
-        } catch (_: Exception) {
-            null
-        }
+        val ipv4 = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: return null
+        val parts = ipv4.split(".")
+        return if (parts.size == 4) "${parts[0]}.${parts[1]}.${parts[2]}" else null
     }
 
     private fun probeSingleHost(ip: String): WirelessTvDevice? {
@@ -868,7 +884,7 @@ object WirelessTvCastEngine {
                 // Hỗ trợ cả Google TV 14 / Chromecast đời mới khóa cổng HTTP :8008 nhưng luôn mở cổng Cast v2 TLS :8009!
                 try {
                     java.net.Socket().use { s ->
-                        s.connect(java.net.InetSocketAddress(ip, GoogleCastV2Client.CAST_PORT), 380)
+                        s.connect(java.net.InetSocketAddress(ip, GoogleCastV2Client.CAST_PORT), 900)
                         castReady = true
                     }
                 } catch (_: Exception) {}
@@ -920,14 +936,24 @@ object WirelessTvCastEngine {
             }
             var discoveryListener: NsdManager.DiscoveryListener? = null
             if (nsd != null) {
-                discoveryListener = object : NsdManager.DiscoveryListener {
-                    override fun onDiscoveryStarted(regType: String) {}
-                    override fun onServiceFound(service: NsdServiceInfo) {
-                        try {
-                            @Suppress("DEPRECATION")
-                            nsd.resolveService(service, object : NsdManager.ResolveListener {
-                                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                val resolveQueue = java.util.concurrent.ConcurrentLinkedQueue<NsdServiceInfo>()
+                val resolvingBusy = AtomicBoolean(false)
+                fun drainNextNsdResolve() {
+                    if (!resolvingBusy.compareAndSet(false, true)) return
+                    val nextSvc = resolveQueue.poll()
+                    if (nextSvc == null) {
+                        resolvingBusy.set(false)
+                        return
+                    }
+                    try {
+                        @Suppress("DEPRECATION")
+                        nsd.resolveService(nextSvc, object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                                resolvingBusy.set(false)
+                                drainNextNsdResolve()
+                            }
+                            override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                                try {
                                     // Android 14/15 (API 34+): hostAddresses trả về [Inet6Address, Inet4Address] -> BẮT BUỘC lọc lấy Inet4Address chuẩn!
                                     val ipv4FromList = if (android.os.Build.VERSION.SDK_INT >= 34) {
                                         runCatching {
@@ -957,9 +983,22 @@ object WirelessTvCastEngine {
                                         val bestMdnsName = fn.ifBlank { md }
                                         if (bestMdnsName.isNotBlank()) mdnsNamesByIp[host] = bestMdnsName
                                     }
+                                } finally {
+                                    resolvingBusy.set(false)
+                                    drainNextNsdResolve()
                                 }
-                            })
-                        } catch (_: Exception) {}
+                            }
+                        })
+                    } catch (_: Exception) {
+                        resolvingBusy.set(false)
+                        drainNextNsdResolve()
+                    }
+                }
+                discoveryListener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(regType: String) {}
+                    override fun onServiceFound(service: NsdServiceInfo) {
+                        resolveQueue.offer(service)
+                        drainNextNsdResolve()
                     }
                     override fun onServiceLost(service: NsdServiceInfo) {}
                     override fun onDiscoveryStopped(serviceType: String) {}
@@ -1014,20 +1053,31 @@ object WirelessTvCastEngine {
                 }
             }.awaitAll().filterNotNull()
         }
-        val hasWifiTv = initialFound.any { !it.isLocal }
-        val extraFound = if (!hasWifiTv) {
-            val prefix = getLocalIpv4SubnetPrefix(context)
-            if (prefix != null) {
-                coroutineScope {
-                    (2..254).map { host -> "$prefix.$host" }
-                        .filter { it !in discoveredIps }
-                        .chunked(48)
-                        .flatMap { batch ->
-                            batch.map { ip -> async { probeSingleHost(ip) } }.awaitAll().filterNotNull()
-                        }
-                }
-            } else {
-                emptyList()
+        // Luôn chạy quét nhanh TCP Unicast trên subnet hiện tại khi mDNS bị chặn một phần/toàn phần bởi Router lạ (đảm bảo đủ 4/4 Tivi!)
+        val prefix = getLocalIpv4SubnetPrefix(context)
+        val extraFound = if (prefix != null && mdnsNamesByIp.size < 4) {
+            coroutineScope {
+                (2..254).map { host -> "$prefix.$host" }
+                    .filter { it !in discoveredIps && it != phoneIp }
+                    .chunked(64)
+                    .flatMap { batch ->
+                        batch.map { ip ->
+                            async {
+                                val quickOpen = runCatching {
+                                    java.net.Socket().use { s ->
+                                        s.connect(java.net.InetSocketAddress(ip, GoogleCastV2Client.CAST_PORT), 240)
+                                        true
+                                    }
+                                }.getOrDefault(false) || runCatching {
+                                    java.net.Socket().use { s ->
+                                        s.connect(java.net.InetSocketAddress(ip, 8888), 180)
+                                        true
+                                    }
+                                }.getOrDefault(false)
+                                if (quickOpen) probeSingleHost(ip) else null
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
             }
         } else {
             emptyList()
@@ -1620,10 +1670,10 @@ object WirelessTvCastEngine {
                 lowerCmd == "phát dừng" || lowerCmd == "phát hoặc dừng" -> {
                     val liveSnap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip)
                     val isPausedNow = liveSnap?.playerState.equals("PAUSED", true) ||
-                        (liveSnap?.playerState.isNullOrBlank() && lastKnownZeroAppPaused)
+                        (liveSnap?.playerState.isNullOrBlank() && lastKnownZeroAppPausedByIp[ip] == true)
                     val nextAction = if (isPausedNow) "PLAY" else "PAUSE"
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, nextAction)) {
-                        lastKnownZeroAppPaused = (nextAction == "PAUSE")
+                        lastKnownZeroAppPausedByIp[ip] = (nextAction == "PAUSE")
                         return@withContext true to if (nextAction == "PLAY") {
                             "▶️ Đã phát tiếp trên $name!"
                         } else {
@@ -1633,19 +1683,19 @@ object WirelessTvCastEngine {
                 }
                 lowerCmd.contains("tạm dừng") || lowerCmd == "pause" || lowerCmd == "dừng lại" -> {
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "PAUSE")) {
-                        lastKnownZeroAppPaused = true
+                        lastKnownZeroAppPausedByIp[ip] = true
                         return@withContext true to "⏸️ Đã tạm dừng (Zero-App Cast) trên $name!"
                     }
                 }
                 lowerCmd.contains("tiếp tục") || lowerCmd == "play" || lowerCmd.contains("phát tiếp") -> {
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "PLAY")) {
-                        lastKnownZeroAppPaused = false
+                        lastKnownZeroAppPausedByIp[ip] = false
                         return@withContext true to "▶️ Đã phát tiếp (Zero-App Cast) trên $name!"
                     }
                 }
                 lowerCmd == "dừng" || lowerCmd == "stop" || lowerCmd == "thoát ra" -> {
                     if (GoogleCastV2Client.sendMediaControlViaCastV2(ip, "STOP")) {
-                        lastKnownZeroAppPaused = false
+                        lastKnownZeroAppPausedByIp[ip] = false
                         return@withContext true to "⏹️ Đã dừng phát (Zero-App Cast) trên $name!"
                     }
                 }
@@ -1668,8 +1718,9 @@ object WirelessTvCastEngine {
                 return@withContext seekOk to seekMsg
             }
 
-            // 2. Dự phòng điều khiển Transport cho Smart TV DLNA (Samsung Tizen / LG webOS)
-            val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
+            // 2. Dự phòng điều khiển Transport cho Smart TV DLNA (chỉ gửi đúng host IP mục tiêu!)
+            val dlnaCtrl = cachedProfilesByIp[ip]?.dlnaControlUrl?.takeIf { !it.contains(":8888/") }
+                ?: getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") && (it.contains("//$ip:") || it.contains("//$ip/")) }
             if (!dlnaCtrl.isNullOrBlank()) {
                 val dlnaAction = when {
                     lowerCmd.contains("tạm dừng") || lowerCmd == "pause" -> "Pause"
@@ -1860,7 +1911,8 @@ object WirelessTvCastEngine {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
         val name = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
             ?: if (ip == getActiveTargetIp(context)) getActiveTargetName(context) else friendlyTvName(ip, ip)
-        val dlnaCtrl = if (ip == getActiveTargetIp(context)) getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") } else null
+        val dlnaCtrl = cachedProfilesByIp[ip]?.dlnaControlUrl?.takeIf { !it.contains(":8888/") }
+            ?: getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") && (it.contains("//$ip:") || it.contains("//$ip/")) }
 
         val isYt = isYouTubeUrl(cleanUrl)
         val effectiveReferer = when {
@@ -1989,10 +2041,22 @@ object WirelessTvCastEngine {
                     startPositionSec = resumeSec
                 )
             }
-            if (castResult == null) {
+            var finalCastOk = castResult
+            // AP-Isolation / Port-8899 Guest-Wi-Fi Auto-Bypass: Nếu Router lạ chặn kết nối từ Tivi ngược về Điện thoại (:8899),
+            // tự động chuyển sang bắn thẳng link HTTPS CDN gốc (`cleanUrl`) lên Tivi để không bao giờ bị chặn!
+            if (finalCastOk == false && effectiveUrl != cleanUrl && !isInternalDashboardJpeg && cleanUrl.startsWith("https://", true)) {
+                finalCastOk = GoogleCastV2Client.castMediaViaDefaultReceiver(
+                    hostIp = ip,
+                    mediaUrl = cleanUrl,
+                    title = title,
+                    isLiveStream = isLive,
+                    startPositionSec = resumeSec
+                )
+            }
+            if (finalCastOk == null) {
                 return@withContext true to "⏳ Đang đánh thức $name & nạp \"$title\", vui lòng chờ vài giây..."
             }
-            if (castResult) {
+            if (finalCastOk) {
                 if (isLive) {
                     DuyBoxSmartFeaturesEngine.recordConfirmedChannel(context, title, cleanUrl, isDirectUrl = true, targetIp = ip)
                 }

@@ -48,11 +48,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -264,6 +266,31 @@ class MainActivity : ComponentActivity() {
             interceptVolumeKeys = interceptVol
         )
         if (translated != null) {
+            if (translated is BluetoothRemoteEngine.RemoteKeyIntent.MediaCommand && translated.command.isBlank()) {
+                return true
+            }
+            val dev = event.device
+            if (dev != null && BluetoothRemoteEngine.isExternalRemoteOrController(dev)) {
+                val desc = dev.descriptor?.trim().orEmpty()
+                val vpKey = "%04x:%04x".format(dev.vendorId, dev.productId)
+                val devName = dev.name?.trim().orEmpty().ifBlank { "BT Remote" }
+                if (com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.readConfig(applicationContext).role ==
+                    com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.MeshRole.SATELLITE_NODE
+                ) {
+                    com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.dispatchBtKeyViaMeshAsync(
+                        context = applicationContext,
+                        keyCode = event.keyCode,
+                        descriptor = desc,
+                        vpKey = vpKey,
+                        remoteName = devName
+                    )
+                    return true
+                }
+                com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.noteLocalMasterKeyDispatched(
+                    descriptor = desc.ifBlank { vpKey },
+                    keyCode = event.keyCode
+                )
+            }
             val routeDirectlyToTvOs = resolvedTvIp != WirelessTvCastEngine.LOCAL_HOST_IP && (
                 resolvedTvIp != primaryIp ||
                     DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value ||
@@ -524,12 +551,20 @@ internal fun DuyBoxUltraHome(
             statusBanner = globalVoiceBanner
         }
     }
-    LaunchedEffect(globalVoiceExecutedTick, targetChangedTick) {
+    LaunchedEffect(globalVoiceExecutedTick, targetChangedTick, pinnedWindowTvIp) {
         if (globalVoiceExecutedTick > 0L || targetChangedTick > 0L) {
             wakeName = DuyAiBrainEngine.getWakeName(context)
-            activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
-            activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
-            sessionLocked = WirelessTvCastEngine.isSessionLocked()
+            if (pinnedWindowTvIp != null) {
+                activeTargetIp = pinnedWindowTvIp
+                val alias = BluetoothRemoteEngine.getCustomTvAlias(pinnedWindowTvIp).trim()
+                val base = pinnedWindowTvName ?: WirelessTvCastEngine.friendlyTvName(pinnedWindowTvIp, pinnedWindowTvIp)
+                activeTargetName = if (alias.isNotEmpty() && !alias.equals(base, true)) "$alias · $base" else base
+                sessionLocked = true
+            } else {
+                activeTargetIp = WirelessTvCastEngine.getActiveTargetIp(context)
+                activeTargetName = WirelessTvCastEngine.getActiveTargetName(context)
+                sessionLocked = WirelessTvCastEngine.isSessionLocked()
+            }
         }
     }
     // Khi đang ở màn đen thuần OLED 0.0W hoặc có Remote BT đa phòng đang khóa: giữ Window tỉnh (0.000 nit đen tuyệt đối) để cả 4 Remote BT nhận 100% phím D-Pad/0-9!
@@ -587,10 +622,12 @@ internal fun DuyBoxUltraHome(
         autoScanningLan = true
         val reconnected = WirelessTvCastEngine.tryAutoReconnectSavedTv(context)
         if (reconnected != null) {
-            activeTargetIp = reconnected.ip
-            activeTargetName = WirelessTvCastEngine.friendlyTvName(reconnected.ip, reconnected.name)
-            sessionLocked = true
-            statusBanner = "🟢 Đã tự tìm & giữ kết nối $activeTargetName (${reconnected.ip})!"
+            if (pinnedWindowTvIp == null) {
+                activeTargetIp = reconnected.ip
+                activeTargetName = WirelessTvCastEngine.friendlyTvName(reconnected.ip, reconnected.name)
+                sessionLocked = true
+                statusBanner = "🟢 Đã tự tìm & giữ kết nối $activeTargetName (${reconnected.ip})!"
+            }
             // Vẫn quét ngầm toàn mạng LAN để tự nhận diện tất cả Tivi / TV Box mới khác trong nhà mà không chặn luồng chính
             launch(Dispatchers.IO) {
                 WirelessTvCastEngine.discoverWirelessTvs(context)
@@ -1287,9 +1324,24 @@ internal fun DuyBoxUltraHome(
                 }
             }
             .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF070B14), Color(0xFF0F172A), Color(0xFF090D16))
-                )
+                remember(clockStr) {
+                    val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("GMT+7"))
+                    val mm = cal.get(java.util.Calendar.MONTH) + 1
+                    val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+                    val isDay = mins in 300 until 1020
+                    val isSunset = mins in 1020 until 1125
+                    val topCol = when {
+                        mm in 1..3 && isDay -> Color(0xFF281018)
+                        mm in 1..3 -> Color(0xFF1C0A12)
+                        mm in 4..7 && isDay -> Color(0xFF0A263C)
+                        mm in 4..7 && isSunset -> Color(0xFF1C1532)
+                        mm in 8..10 -> Color(0xFF24140B)
+                        isDay -> Color(0xFF0D2238)
+                        isSunset -> Color(0xFF19152E)
+                        else -> Color(0xFF081426)
+                    }
+                    Brush.verticalGradient(listOf(topCol, Color(0xFF0C1324), Color(0xFF070A12)))
+                }
             )
             .padding(
                 top = (10 + overscan.topDp).dp,
@@ -2083,15 +2135,24 @@ internal fun DuyBoxUltraHome(
                     },
                     onPowerToggleTv = { ip, name ->
                         scope.launch {
-                            statusBanner = "🔴 Đang tắt riêng $name ($ip)..."
-                            val (_, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(
-                                context = context,
-                                targetIp = ip,
-                                targetName = name,
-                                cascadeCompanionTvs = false
-                            )
-                            statusBanner = msg
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            val isOnlineNow = savedTvWorkspaces.firstOrNull { it.tvIp == ip }?.reachable == true ||
+                                knownTvsStatus.firstOrNull { it.ip == ip }?.reachable == true
+                            if (!isOnlineNow) {
+                                statusBanner = "🟢 Đang đánh thức $name ($ip)..."
+                                val msg = CecAndTvControlBridge.powerTv(context, true, explicitTargetIp = ip, explicitTargetName = name)
+                                statusBanner = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            } else {
+                                statusBanner = "🔴 Đang tắt riêng $name ($ip)..."
+                                val (_, msg) = WirelessTvCastEngine.powerOffTargetTvOrBox(
+                                    context = context,
+                                    targetIp = ip,
+                                    targetName = name,
+                                    cascadeCompanionTvs = false
+                                )
+                                statusBanner = msg
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
                             val polled = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
                             knownTvsStatus = polled
                             PerTvWorkspaceEngine.syncFromPolledTvs(context, polled, activeTargetIp, activeTvLive.title)
@@ -2986,9 +3047,19 @@ private fun TvBoxLauncherContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. MA TRẬN ĐA TIVI ĐỘC LẬP (1 ĐIỆN THOẠI -> 2..4 TIVI SONG SONG) & KHÓA RIÊNG REMOTE BLUETOOTH CHO TỪNG TIVI!
+        // 0. KHUNG LUXURY SEASONAL & DAY-NIGHT CINEMA GLASS (Đồng hồ mảnh · Lịch Âm Dương Can Chi · Đếm ngược Lễ/Tết · Thời tiết thực tế · Đổi Cảnh Mùa)
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        DuyBoxLuxurySeasonalHeroCard(
+            onRotateSeasonalWallpaperOnTv = {
+                scope.launch {
+                    val msg = DuyBoxTvPresentationEngine.rotateScenicWallpaper(context, activeTargetIp)
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+
+        // 1. MA TRẬN ĐA TIVI ĐỘC LẬP (1 ĐIỆN THOẠI -> 2..4 TIVI SONG SONG) & KHÓA RIÊNG REMOTE BLUETOOTH CHO TỪNG TIVI!
         val lockedRooms by BluetoothRemoteEngine.lockedRoomsFlow.collectAsState()
         val pendingLearn by BluetoothRemoteEngine.pendingLearnFlow.collectAsState()
         Column(
@@ -3638,36 +3709,278 @@ private fun AppDockTile(
 }
 
 @Composable
+private fun DuyBoxLuxurySeasonalHeroCard(
+    onRotateSeasonalWallpaperOnTv: () -> Unit
+) {
+    var minuteTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        delay(3000L)
+        minuteTick = System.currentTimeMillis()
+        while (true) {
+            delay(60_000L)
+            minuteTick = System.currentTimeMillis()
+        }
+    }
+    val atm = remember(minuteTick / 30_000L) {
+        DuyBoxTvPresentationEngine.buildProjectedLuxuryAtmosphere(minuteTick)
+    }
+    val weather = remember(minuteTick / 30_000L) {
+        com.duytv.duybox.engine.DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
+    }
+    val cfg = LocalConfiguration.current
+    val isWide = cfg.screenWidthDp >= 560
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xD8131C31), Color(0xC6221122), Color(0xDD0C1222))
+                )
+            )
+            .border(1.dp, Color(atm.phaseAccentArgb).copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)
+    ) {
+        if (isWide) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1.1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(atm.kickerUpper, color = Color(0xFFFDE68A), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT+7") }.format(Date(minuteTick)),
+                        color = Color.White,
+                        fontSize = 42.sp,
+                        fontWeight = FontWeight.Light,
+                        maxLines = 1
+                    )
+                    Text(atm.solarFormatted, color = Color(0xFFF8FAFC), fontSize = 13.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(atm.lunarCanChiFormatted, color = Color(0xFFFCD34D), fontSize = 12.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${atm.greetingFormatted} ${atm.quoteFormatted}", color = Color(0xFFCBD5E1), fontSize = 11.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DuyBoxHolidayCountdownMiniCard(atm = atm, modifier = Modifier.weight(0.95f))
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text("✦ ${atm.seasonBadgeShort}", color = Color(0xFFFDE68A), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT+7") }.format(Date(minuteTick)),
+                        color = Color.White,
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.Light,
+                        maxLines = 1
+                    )
+                    Text(atm.solarFormatted, color = Color(0xFFF8FAFC), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(atm.lunarCanChiFormatted, color = Color(0xFFFCD34D), fontSize = 11.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DuyBoxHolidayCountdownMiniCard(atm = atm, modifier = Modifier.width(166.dp))
+            }
+            Text("${atm.greetingFormatted} ${atm.quoteFormatted}", color = Color(0xFFCBD5E1), fontSize = 10.5.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x880E1626))
+                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("🌤️", fontSize = 14.sp)
+                Column {
+                    Text("${weather.tempC} · ${weather.cityVi}", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("${weather.conditionVi} · Cảm giác ${weather.feelsC}", color = Color(0xFF93C5FD), fontSize = 9.5.sp, maxLines = 1)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x880E1626))
+                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(25.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFFF59E0B), Color(0xFFD97706)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(atm.solarDayNum, color = Color(0xFF0F172A), fontSize = 11.5.sp, fontWeight = FontWeight.Black)
+                }
+                Column {
+                    Text("${atm.dowFormatted} · Tháng ${atm.solarMonthNum}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(atm.lunarShortBadge, color = Color(0xFFFDE68A), fontSize = 9.5.sp, maxLines = 1)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x88142238))
+                    .border(1.dp, Color(0x5538BDF8), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onRotateSeasonalWallpaperOnTv)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("🖼️", fontSize = 14.sp)
+                Column {
+                    Text("Đổi cảnh Mùa & Ngày", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("Áp dụng trực tiếp lên Tivi", color = Color(0xFF7DD3FC), fontSize = 9.5.sp, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuyBoxHolidayCountdownMiniCard(
+    atm: DuyBoxTvPresentationEngine.ProjectedLuxuryAtmosphere,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Brush.linearGradient(listOf(Color(0xB83A101D), Color(0xC8171122))))
+            .border(1.dp, Color(0x77F59E0B), RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(atm.countdownTitle, color = Color(0xFFFDE68A), fontSize = 10.5.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(Triple(atm.countdownDays, "NGÀY", true), Triple(atm.countdownHours, "GIỜ", false), Triple(atm.countdownMinutes, "PHÚT", false)).forEach { (v, u, gold) ->
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x77090D18))
+                        .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(v, color = if (gold) Color(0xFFFBBF24) else Color.White, fontSize = 16.sp, fontWeight = FontWeight.Light, maxLines = 1)
+                    Text(u, color = Color(0xFF94A3B8), fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.5.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(Color(0x33FFFFFF))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(atm.countdownProgress)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(Brush.horizontalGradient(listOf(Color(0xFFF97316), Color(0xFFFACC15))))
+            )
+        }
+        Text(atm.countdownRightSub, color = Color(0xFFFDE68A), fontSize = 9.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 private fun ChannelPosterTile(
     card: QuickChannelCard,
     uiFormTier: UiFormTier = UiFormTier.COMPACT_LANDSCAPE,
     isRemoteFocused: Boolean = false,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val inter = remember { MutableInteractionSource() }
     val foc by inter.collectIsFocusedAsState()
+    val highlighted = foc || isRemoteFocused
+    val logoPair: Pair<android.graphics.Bitmap?, Boolean> = remember(card.id, card.title) {
+        DuyBoxTvPresentationEngine.loadChannelLogoForCompose(context, card.id.ifBlank { card.title }).let { first ->
+            if (first.first != null) first else DuyBoxTvPresentationEngine.loadChannelLogoForCompose(context, card.title)
+        }
+    }
+    val logoBmp = logoPair.first
+    val isWhiteGlyphLogo = logoPair.second
+    val logoImg = remember(logoBmp) { logoBmp?.takeIf { !it.isRecycled }?.asImageBitmap() }
+    val useSatinPearl = logoImg != null && !isWhiteGlyphLogo
+    val bgBrush = when {
+        useSatinPearl && highlighted -> Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFECF2F9)))
+        useSatinPearl -> Brush.verticalGradient(listOf(Color(0xFFF4F7FB), Color(0xFFE3E9F2)))
+        logoImg != null -> Brush.verticalGradient(listOf(Color(0xFF1A253B), Color(0xFF0E1526)))
+        else -> Brush.linearGradient(listOf(card.gradientStart, card.gradientEnd))
+    }
+
     Column(
         modifier = Modifier
             .size(width = uiFormTier.posterWidthDp.dp, height = uiFormTier.posterHeightDp.dp)
-            .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(14.dp))
+            .tvRemoteFocusRing(isRemoteFocused, RoundedCornerShape(16.dp))
             .scale(if (foc) 1.06f else 1f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Brush.linearGradient(listOf(card.gradientStart, card.gradientEnd)))
-            .border(if (foc) 2.5.dp else 1.dp, if (foc) Color.White else Color(0x33FFFFFF), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgBrush)
+            .border(
+                width = if (highlighted) 2.5.dp else 1.dp,
+                color = if (highlighted) Color(0xFF38BDF8) else if (useSatinPearl) Color(0xBBFFFFFF) else Color(0x33FFFFFF),
+                shape = RoundedCornerShape(16.dp)
+            )
             .clickable(interactionSource = inter, indication = null, onClick = onClick)
-            .padding(11.dp),
+            .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(card.badge, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Column {
+        if (logoImg != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = logoImg,
+                    contentDescription = card.title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .heightIn(max = 44.dp)
+                )
+            }
+        } else {
+            Text(card.badge, color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 card.title,
-                color = Color.White,
-                fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 16.sp else 15.sp,
-                fontWeight = FontWeight.Black,
-                maxLines = 1
+                color = if (useSatinPearl) Color(0xFF0F172A) else Color.White,
+                fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 13.5.sp else 12.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
-            Text(card.subtitle, color = Color(0xCCFFFFFF), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "●",
+                color = if (highlighted) Color(0xFF10B981) else Color(0xFFDC2626),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black
+            )
         }
     }
 }

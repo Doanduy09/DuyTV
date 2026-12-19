@@ -706,7 +706,8 @@ object BluetoothRemoteEngine {
             android.view.MotionEvent.ACTION_BUTTON_RELEASE,
             android.view.MotionEvent.ACTION_CANCEL -> {
                 if (consumingMouseClickGesture) {
-                    if (event.actionMasked != android.view.MotionEvent.ACTION_BUTTON_RELEASE) {
+                    // Giải phóng ngay cả khi trình điều khiển Chuột Bluetooth chỉ phát ACTION_BUTTON_RELEASE (không phát ACTION_UP khi nhả Chuột Phải/Giữa!)
+                    if (event.actionMasked != android.view.MotionEvent.ACTION_BUTTON_RELEASE || event.buttonState == 0) {
                         consumingMouseClickGesture = false
                     }
                     return true
@@ -721,6 +722,7 @@ object BluetoothRemoteEngine {
         val appCtx = context.applicationContext
         rootedHidWatcherJob = hidWatcherScope.launch {
             var knownNodes = parseProcBusInputExternalRemotes(readProcBusInputDevicesRootOrDirect())
+            val negativeInternalNodes = ConcurrentHashMap.newKeySet<String>()
             var lastNodeRefreshMs = System.currentTimeMillis()
             val getEventLineRx = Regex("""^(/dev/input/event\d+):\s+EV_KEY\s+([A-Z0-9_]+)\s+DOWN$""")
             val getRelLineRx = Regex("""^(/dev/input/event\d+):\s+EV_REL\s+(REL_X|REL_Y|REL_WHEEL)\s+([0-9a-fA-F]+)$""")
@@ -735,6 +737,7 @@ object BluetoothRemoteEngine {
                 var pendingDx = 0f
                 var pendingDy = 0f
                 var lastRelFlushMs = 0L
+                var trailingRelFlushJob: kotlinx.coroutines.Job? = null
                 proc.inputStream.bufferedReader().useLines { lines ->
                     for (raw in lines) {
                         if (!isActive) break
@@ -743,14 +746,16 @@ object BluetoothRemoteEngine {
                         val relMatch = getRelLineRx.find(trimmed)
                         if (relMatch != null) {
                             val devPath = relMatch.groupValues[1]
+                            if (negativeInternalNodes.contains(devPath)) continue
                             val axis = relMatch.groupValues[2]
                             val signedVal = parseSignedHexEvRelValuePure(relMatch.groupValues[3])
                             var node = knownNodes[devPath]
                             val now = System.currentTimeMillis()
-                            if (node == null && now - lastNodeRefreshMs >= 1500L) {
+                            if (node == null && now - lastNodeRefreshMs >= 4000L) {
                                 lastNodeRefreshMs = now
                                 knownNodes = parseProcBusInputExternalRemotes(readProcBusInputDevicesRootOrDirect())
                                 node = knownNodes[devPath]
+                                if (node == null) negativeInternalNodes.add(devPath)
                             }
                             if (node == null) continue
                             val (desc, vpKey) = resolveDescriptorForHidNode(node)
@@ -764,10 +769,21 @@ object BluetoothRemoteEngine {
                                 DuyBoxTvPresentationEngine.onExternalMouseScrollAsync(appCtx, signedVal.toFloat(), targetIp)
                             } else {
                                 if (axis == "REL_X") pendingDx += signedVal.toFloat() else pendingDy += signedVal.toFloat()
-                                if (now - lastRelFlushMs >= 45L) {
+                                if (now - lastRelFlushMs >= 40L) {
+                                    trailingRelFlushJob?.cancel()
                                     val sendX = pendingDx; val sendY = pendingDy
                                     pendingDx = 0f; pendingDy = 0f; lastRelFlushMs = now
                                     DuyBoxTvPresentationEngine.onExternalMouseRelativeDelta(appCtx, sendX, sendY, targetIp)
+                                } else {
+                                    trailingRelFlushJob?.cancel()
+                                    trailingRelFlushJob = hidWatcherScope.launch {
+                                        kotlinx.coroutines.delay(50L)
+                                        val tailX = pendingDx; val tailY = pendingDy
+                                        if (tailX != 0f || tailY != 0f) {
+                                            pendingDx = 0f; pendingDy = 0f; lastRelFlushMs = System.currentTimeMillis()
+                                            DuyBoxTvPresentationEngine.onExternalMouseRelativeDelta(appCtx, tailX, tailY, targetIp)
+                                        }
+                                    }
                                 }
                             }
                             continue
@@ -775,13 +791,15 @@ object BluetoothRemoteEngine {
 
                         val m = getEventLineRx.find(trimmed) ?: continue
                         val devPath = m.groupValues[1]
+                        if (negativeInternalNodes.contains(devPath)) continue
                         val linuxKey = m.groupValues[2]
                         var node = knownNodes[devPath]
                         val now = System.currentTimeMillis()
-                        if (node == null && now - lastNodeRefreshMs >= 1500L) {
+                        if (node == null && now - lastNodeRefreshMs >= 4000L) {
                             lastNodeRefreshMs = now
                             knownNodes = parseProcBusInputExternalRemotes(readProcBusInputDevicesRootOrDirect())
                             node = knownNodes[devPath]
+                            if (node == null) negativeInternalNodes.add(devPath)
                         }
                         if (node == null) continue
                         val (desc, vpKey) = resolveDescriptorForHidNode(node)
@@ -1089,9 +1107,9 @@ object BluetoothRemoteEngine {
     val cursorFlow: StateFlow<TvCursorState> = _cursorFlow.asStateFlow()
 
     @Volatile private var listenerRegistered = false
-    @Volatile private var okDownTimestampMs = 0L
-    @Volatile private var okLongPressConsumed = false
-    @Volatile private var lastVolumeDispatchMs = 0L
+    private val okDownTimestampByDev = ConcurrentHashMap<Int, Long>()
+    private val okLongPressConsumedByDev = ConcurrentHashMap<Int, Boolean>()
+    private val lastVolumeDispatchByDev = ConcurrentHashMap<Int, Long>()
 
     fun ensureInputMonitor(context: Context) {
         refreshConnectedRemotes(context)
@@ -1273,11 +1291,14 @@ object BluetoothRemoteEngine {
     ): RemoteKeyIntent? {
         val code = event.keyCode
 
-        // 1. Phím Âm lượng & Mute (throttle 100ms khi giữ lì phím để không làm nghẽn socket CastV2 :8009)
+        val devKey = event.deviceId
+
+        // 1. Phím Âm lượng & Mute (throttle 100ms theo từng Remote để 4 phòng không khóa lẫn nhau!)
         if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (!interceptVolumeKeys) return null
-            if (event.action == KeyEvent.ACTION_DOWN && nowMs - lastVolumeDispatchMs >= 100L) {
-                lastVolumeDispatchMs = nowMs
+            val lastVolMs = lastVolumeDispatchByDev[devKey] ?: 0L
+            if (event.action == KeyEvent.ACTION_DOWN && nowMs - lastVolMs >= 100L) {
+                lastVolumeDispatchByDev[devKey] = nowMs
                 return RemoteKeyIntent.MediaCommand(
                     if (code == KeyEvent.KEYCODE_VOLUME_UP) "tăng âm lượng" else "giảm âm lượng"
                 )
@@ -1292,22 +1313,24 @@ object BluetoothRemoteEngine {
             }
         }
 
-        // 2. Phím OK / ENTER: Nhấn ngắn = Chọn / Chốt kênh; Nhấn giữ >= 520ms = Mở Mic gọi "Lâm ơi" (chuẩn Remote Bluetooth không có nút Mic riêng)
+        // 2. Phím OK / ENTER: Nhấn ngắn = Chọn / Chốt kênh; Nhấn giữ >= 520ms = Mở Mic gọi "Lâm ơi" (tách độc lập theo từng Remote Bluetooth!)
         if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_BUTTON_A) {
             when (event.action) {
                 KeyEvent.ACTION_DOWN -> {
+                    val wasConsumed = okLongPressConsumedByDev[devKey] == true
+                    val downAt = okDownTimestampByDev[devKey] ?: nowMs
                     if (event.repeatCount == 0) {
-                        okDownTimestampMs = nowMs
-                        okLongPressConsumed = false
-                    } else if (!okLongPressConsumed && (event.isLongPress || nowMs - okDownTimestampMs >= 520L)) {
-                        okLongPressConsumed = true
+                        okDownTimestampByDev[devKey] = nowMs
+                        okLongPressConsumedByDev[devKey] = false
+                    } else if (!wasConsumed && (event.isLongPress || nowMs - downAt >= 520L)) {
+                        okLongPressConsumedByDev[devKey] = true
                         return RemoteKeyIntent.VoiceTrigger
                     }
                     return RemoteKeyIntent.MediaCommand("")
                 }
                 KeyEvent.ACTION_UP -> {
-                    val wasLong = okLongPressConsumed
-                    okLongPressConsumed = false
+                    val wasLong = okLongPressConsumedByDev.remove(devKey) == true
+                    okDownTimestampByDev.remove(devKey)
                     return if (!wasLong) RemoteKeyIntent.ConfirmShort else RemoteKeyIntent.MediaCommand("")
                 }
             }

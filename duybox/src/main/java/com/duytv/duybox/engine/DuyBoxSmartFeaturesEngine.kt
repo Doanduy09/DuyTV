@@ -989,12 +989,12 @@ object DuyBoxSmartFeaturesEngine {
 
     // --- 7. Smart TV Volume Auto-Ducking When Listening to Voice (Tự Hạ Nhỏ Tiếng TV 14% Khi Nghe "Lâm Ơi") ---
     private val duckLock = Any()
-    @Volatile private var preDuckVolumePct: Int? = null
+    @Volatile private var preDuckTarget: Pair<String, Int>? = null
     @Volatile private var duckSafetyWatchdogJob: Job? = null
 
     fun cancelDuckRestoreOnExplicitVolumeCommand() {
         synchronized(duckLock) {
-            preDuckVolumePct = null
+            preDuckTarget = null
             duckSafetyWatchdogJob?.cancel()
             duckSafetyWatchdogJob = null
         }
@@ -1007,7 +1007,7 @@ object DuyBoxSmartFeaturesEngine {
         if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip.isBlank()) return
 
         synchronized(duckLock) {
-            if (preDuckVolumePct != null) {
+            if (preDuckTarget != null) {
                 armDuckSafetyWatchdogLocked(appCtx)
                 return
             }
@@ -1016,8 +1016,8 @@ object DuyBoxSmartFeaturesEngine {
             val snap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip) ?: return@launch
             if (snap.isMuted || snap.volumePct <= 22) return@launch
             val shouldLower = synchronized(duckLock) {
-                if (preDuckVolumePct == null) {
-                    preDuckVolumePct = snap.volumePct
+                if (preDuckTarget == null) {
+                    preDuckTarget = ip to snap.volumePct
                     armDuckSafetyWatchdogLocked(appCtx)
                     true
                 } else {
@@ -1040,17 +1040,16 @@ object DuyBoxSmartFeaturesEngine {
 
     fun restoreDuckedTvVolumeIfNeeded(context: Context) {
         val toRestore = synchronized(duckLock) {
-            val v = preDuckVolumePct
-            preDuckVolumePct = null
+            val v = preDuckTarget
+            preDuckTarget = null
             duckSafetyWatchdogJob?.cancel()
             duckSafetyWatchdogJob = null
             v
         } ?: return
-        val appCtx = context.applicationContext
+        val (duckedIp, prevVol) = toRestore
         scope.launch {
-            val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
-            if (ip != WirelessTvCastEngine.LOCAL_HOST_IP && ip.isNotBlank()) {
-                GoogleCastV2Client.adjustOrSetVolumeViaCastV2(ip, absoluteLevel = (toRestore.coerceIn(0, 100)) / 100f)
+            if (duckedIp != WirelessTvCastEngine.LOCAL_HOST_IP && duckedIp.isNotBlank()) {
+                GoogleCastV2Client.adjustOrSetVolumeViaCastV2(duckedIp, absoluteLevel = (prevVol.coerceIn(0, 100)) / 100f)
             }
         }
     }

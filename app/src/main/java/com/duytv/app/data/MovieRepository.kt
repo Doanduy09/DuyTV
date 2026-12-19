@@ -85,7 +85,23 @@ class MovieRepository {
                         .header("User-Agent", userAgent)
                     if (noCache) reqB.header("Cache-Control", "no-cache")
                     val res = executeSafe(reqB.build())
-                    if (res.isSuccessful) res.body?.string() else null
+                    val primaryText = if (!res.isSuccessful) null else {
+                        res.body?.string()?.takeIf { body ->
+                            !com.duytv.app.util.HlsAdBlockEngine.isIspHtmlBlockPageResponse(null, body)
+                        }
+                    }
+                    if (primaryText != null) return@withPermit primaryText
+                    val cdnMirror = com.duytv.app.util.HlsAdBlockEngine.toJsDelivrMirrorUrlOrNull(url)
+                    if (cdnMirror != null) {
+                        val mirrorReqB = Request.Builder().url(cdnMirror).header("User-Agent", userAgent)
+                        if (noCache) mirrorReqB.header("Cache-Control", "no-cache")
+                        val mRes = executeSafe(mirrorReqB.build())
+                        if (!mRes.isSuccessful) null else {
+                            mRes.body?.string()?.takeIf { body ->
+                                !com.duytv.app.util.HlsAdBlockEngine.isIspHtmlBlockPageResponse(null, body)
+                            }
+                        }
+                    } else null
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     null

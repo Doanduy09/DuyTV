@@ -224,8 +224,25 @@ object LanCommandReceiver {
         }
     }
 
-    private fun resolveGatewayIp(context: Context): String {
+    internal fun resolveGatewayIp(context: Context): String {
         try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            if (cm != null) {
+                val nets = listOfNotNull(cm.activeNetwork) + cm.allNetworks.toList()
+                for (net in nets.distinct()) {
+                    val caps = cm.getNetworkCapabilities(net) ?: continue
+                    if (!caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) &&
+                        !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    ) continue
+                    val lp = cm.getLinkProperties(net) ?: continue
+                    val gw = lp.routes
+                        .mapNotNull { it.gateway }
+                        .filterIsInstance<java.net.Inet4Address>()
+                        .firstOrNull { !it.isLoopbackAddress && !it.isAnyLocalAddress }
+                        ?.hostAddress
+                    if (!gw.isNullOrBlank()) return gw
+                }
+            }
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             @Suppress("DEPRECATION")
             val gw = wm?.dhcpInfo?.gateway ?: 0
@@ -233,7 +250,7 @@ object LanCommandReceiver {
                 return "${gw and 0xFF}.${(gw shr 8) and 0xFF}.${(gw shr 16) and 0xFF}.${(gw shr 24) and 0xFF}"
             }
         } catch (_: Exception) {}
-        return "192.168.1.1"
+        return ""
     }
 
     private fun resolveLocalLanIp(): String {
@@ -329,6 +346,7 @@ object LanCommandReceiver {
         var conn: java.net.HttpURLConnection? = null
         try {
             val gw = resolveGatewayIp(context)
+            if (gw.isBlank()) return
             val identity = HardwareOptimizer.getDeviceIdentity(context)
             val encName = java.net.URLEncoder.encode(identity.displayName, "UTF-8")
             val encModel = java.net.URLEncoder.encode(identity.model, "UTF-8")
