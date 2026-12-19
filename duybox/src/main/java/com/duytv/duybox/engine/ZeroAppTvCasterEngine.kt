@@ -1409,29 +1409,29 @@ object ZeroAppTvCasterEngine {
 
     private fun buildTvReceiverHtml(): String = """
         <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>DuyTV Box 16:9 Smart TV OS</title>
+        <title>DuyTV Box 16:9 Smart TV OS (32" – 200"+ · FHD – 18K · OLED)</title>
         <style>
-        *{box-sizing:border-box}html,body{margin:0;background:#060b14;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;height:100vh;width:100vw;overflow:hidden;user-select:none}
-        #os{display:flex;flex-direction:column;height:100vh;padding:24px 36px;background:radial-gradient(circle at 18% 12%,#162647 0%,#060b14 68%)}
-        .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
-        .brand{font-size:28px;font-weight:900;letter-spacing:.5px}.brand span{color:#e50914}
-        .meta{display:flex;gap:12px;align-items:center;font-size:15px;color:#93c5fd;font-weight:700}
-        .pill{padding:7px 16px;border-radius:999px;background:#152036;border:1px solid #334155;color:#cbd5e1;font-weight:700;font-size:15px;cursor:pointer}
+        *{box-sizing:border-box}html,body{margin:0;background:#000000;color:#f8fafc;font-family:system-ui,-apple-system,sans-serif;height:100vh;width:100vw;overflow:hidden;user-select:none;color-scheme:dark}
+        #os{display:flex;flex-direction:column;justify-content:space-between;height:100vh;padding:4.4vh 3.54vw;background:radial-gradient(circle at 18% 12%,#111e38 0%,#03060e 72%)}
+        .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:1.2vh}
+        .brand{font-size:clamp(22px,2.2vw,160px);font-weight:900;letter-spacing:.03em}.brand span{color:#e50914}
+        .meta{display:flex;gap:1vw;align-items:center;font-size:clamp(13px,1.1vw,84px);color:#93c5fd;font-weight:700}
+        .pill{padding:.65vh 1.2vw;border-radius:999px;background:rgba(11,17,30,.88);border:1px solid rgba(255,255,255,.22);color:#cbd5e1;font-weight:700;font-size:clamp(12px,1vw,76px);cursor:pointer}
         .pill.act{background:#0284c7;border-color:#7dd3fc;color:#fff}
-        .pill.foc{outline:3px solid #00e5ff;transform:scale(1.04)}
-        .row{display:flex;gap:10px;margin-bottom:12px;flex-wrap:nowrap;overflow:hidden}
-        #hud{display:none;margin-bottom:12px;padding:10px 18px;border-radius:14px;background:#052e2b;border:2px solid #00e5ff;color:#ecfeff;font-size:18px;font-weight:800}
-        #grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;flex:1;overflow:hidden;align-content:start}
-        .card{position:relative;height:190px;border-radius:16px;background:linear-gradient(160deg,#1e293b,#0f172a);border:1.5px solid #334155;overflow:hidden;padding:14px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer}
-        .card.foc{border:3px solid #00e5ff;box-shadow:0 0 24px rgba(0,229,255,.35);transform:scale(1.02)}
+        .pill.foc{outline:.22vw solid #00e5ff;transform:scale(1.03)}
+        .row{display:flex;gap:.8vw;margin-bottom:1vh;flex-wrap:nowrap;overflow:hidden}
+        #hud{display:none;margin-bottom:1vh;padding:.9vh 1.4vw;border-radius:1.1vw;background:#052e2b;border:.15vw solid #00e5ff;color:#ecfeff;font-size:clamp(15px,1.25vw,92px);font-weight:800}
+        #grid{display:grid;grid-template-columns:repeat(4,1fr);gap:1.1vw;margin-top:auto;overflow:hidden;align-content:end}
+        .card{position:relative;height:21vh;border-radius:1.15vw;background:linear-gradient(180deg,rgba(11,17,30,.92),rgba(5,8,16,.96));border:1.5px solid rgba(255,255,255,.24);overflow:hidden;padding:1.2vh 1.1vw;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer}
+        .card.foc{border:.2vw solid #38bdf8;box-shadow:0 0 2vw rgba(56,189,248,.32)}
         .card img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.55;z-index:0}
         .card .ov{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:space-between;height:100%}
-        .badge{align-self:flex-start;padding:3px 9px;border-radius:7px;background:rgba(2,132,199,.88);font-size:12px;font-weight:800}
-        .ctitle{font-size:19px;font-weight:900;text-shadow:0 2px 6px #000;line-height:1.2}
-        .csub{font-size:13px;color:#fde68a;font-weight:600}
-        #player{position:fixed;inset:0;background:#000;display:none;z-index:50}
-        #player video,#player img{width:100vw;height:100vh;object-fit:contain}
-        #pbar{position:fixed;left:28px;bottom:24px;z-index:60;background:rgba(2,6,23,.85);border:1px solid #38bdf8;padding:10px 18px;border-radius:12px;font-size:17px;font-weight:800;display:none}
+        .badge{align-self:flex-start;padding:.3vh .65vw;border-radius:.5vw;background:rgba(2,132,199,.9);font-size:clamp(10px,.85vw,64px);font-weight:800}
+        .ctitle{font-size:clamp(15px,1.25vw,96px);font-weight:900;text-shadow:0 2px 8px #000;line-height:1.2}
+        .csub{font-size:clamp(11px,.95vw,70px);color:#fde68a;font-weight:600}
+        #player{position:fixed;inset:0;background:#000;display:none;z-index:50;transform:translateZ(0)}
+        #player video,#player img{width:100vw;height:100vh;object-fit:contain;transform:translateZ(0)}
+        #pbar{position:fixed;left:3.54vw;bottom:4.4vh;z-index:60;background:rgba(3,6,14,.92);border:1px solid #38bdf8;padding:.9vh 1.4vw;border-radius:.9vw;font-size:clamp(14px,1.15vw,86px);font-weight:800;display:none}
         </style></head>
         <body>
         <div id="os">

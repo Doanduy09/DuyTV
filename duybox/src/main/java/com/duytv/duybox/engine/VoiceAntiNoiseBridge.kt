@@ -837,6 +837,28 @@ object VoiceAntiNoiseBridge {
         targetName: String
     ): CommandExecutionOutcome? {
         val f = DuyAiBrainEngine.foldVietnamese(strippedText)
+        if ((f.contains("bong da") || f.contains("da banh") || f.contains("tran dau")) &&
+            (f.contains("truc tiep") || f.contains("dang da") || f.contains("mo ") || f.contains("chieu ") || f.contains("xem "))
+        ) {
+            val hub = DuyTvLiveSyncEngine.fetchLiveHub(context)
+            val best = hub.liveMatches.firstOrNull { it.isLive } ?: hub.liveMatches.firstOrNull()
+            if (best != null) {
+                val (_, castMsg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                    context = context,
+                    mediaUrl = best.streamUrl,
+                    title = "⚽ ${best.homeTeam} vs ${best.awayTeam}",
+                    referer = "https://khoga1.live/",
+                    usePhoneProxy = true,
+                    isLiveStreamHint = true,
+                    explicitTargetIp = targetIp,
+                    explicitTargetName = targetName
+                )
+                return CommandExecutionOutcome(
+                    uiBanner = "⚽ ${best.homeTeam} vs ${best.awayTeam} → $castMsg",
+                    spokenReply = "Dạ, đang chiếu trực tiếp trận ${best.homeTeam} gặp ${best.awayTeam} lên $targetName cho anh ạ."
+                )
+            }
+        }
         val kidHit = f.contains("thieu nhi") || f.contains("cho be") || f.contains("tre em")
         if (kidHit && (f.contains("mo ") || f.contains("chieu ") || f.contains("co gi") || f.contains("xem"))) {
             val (_, msg) = DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(
