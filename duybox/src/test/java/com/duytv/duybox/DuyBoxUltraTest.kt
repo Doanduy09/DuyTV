@@ -1459,5 +1459,13 @@ class DuyBoxUltraTest {
             com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(rooms, "desc_rem2_kbd", "1234:5678:aquos remote", "127.0.0.1")
         )
         assertTrue(rooms.first { it.tvIp == "192.168.1.169" }.lockedRemoteDescriptors.isEmpty())
+
+        // 14. v5.2.0: Khử IPv6 mDNS thô trên Android 14/15 + Màn hình chính 3 Kệ gốc (thẻ YouTube đứng đầu kệ Ứng Dụng Phòng Khách)
+        assertTrue(WirelessTvCastEngine.isValidIpv4OrLocal("192.168.1.169"))
+        assertTrue(WirelessTvCastEngine.isValidIpv4OrLocal("192.168.1.218"))
+        assertTrue(WirelessTvCastEngine.isValidIpv4OrLocal("127.0.0.1"))
+        assertFalse(WirelessTvCastEngine.isValidIpv4OrLocal("fddb:fa74:1e23:0:2ac1:3cff:fe3a:70ae"))
+        assertFalse(WirelessTvCastEngine.isValidIpv4OrLocal("fe80::1%wlan0"))
+        assertEquals("youtube", com.duytv.duybox.engine.DuyBoxTvPresentationEngine.LIVING_ROOM_APPS.first().id)
     }
 }

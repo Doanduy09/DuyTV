@@ -4,9 +4,11 @@ import android.app.Presentation
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
@@ -103,7 +105,25 @@ object DuyBoxTvPresentationEngine {
         val digitBuffer: String = "",
         val digitPreviewTitle: String = "",
         val voiceHudBanner: String = "",
-        val statusBanner: String = "Sẵn sàng điều khiển bằng Giọng nói 'Lâm ơi' (kể cả tắt màn hình) & Remote Bluetooth"
+        val statusBanner: String = "Sẵn sàng điều khiển bằng Giọng nói 'Lâm ơi' (kể cả tắt màn hình) & Remote Bluetooth",
+        val homeRow: Int = 0,
+        val homeCol: Int = 0
+    )
+
+    data class LivingRoomTvApp(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val command: String
+    )
+
+    val LIVING_ROOM_APPS: List<LivingRoomTvApp> = listOf(
+        LivingRoomTvApp("youtube", "YouTube", "YouTube TV 4K", "APP_YOUTUBE"),
+        LivingRoomTvApp("duytv_cinema", "DUYTV", "4K CINEMA", "APP_MOVIES_THEATER"),
+        LivingRoomTvApp("theater", "Chiếu Rạp 4K", "Phim Chiếu Rạp", "APP_MOVIES_THEATER"),
+        LivingRoomTvApp("series", "Phim Bộ & Lẻ", "Kho Phim Mới", "APP_MOVIES_SERIES"),
+        LivingRoomTvApp("bolero", "Nhạc & Giải Trí", "YouTube Bolero 4K", "mở YouTube nhạc Bolero trữ tình 4K"),
+        LivingRoomTvApp("wallpaper", "Đổi Cảnh Mùa", "Bing & 4 Mùa 4K", "APP_ROTATE_WALLPAPER")
     )
 
     data class EmbeddedTvStream(
@@ -120,8 +140,16 @@ object DuyBoxTvPresentationEngine {
     private val roomSnapshotsByIp = java.util.concurrent.ConcurrentHashMap<String, TvDashboardSnapshot>()
     private val roomVersionsByIp = java.util.concurrent.ConcurrentHashMap<String, AtomicLong>()
     private val roomDebounceJobsByIp = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val projectedMenuIps = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val channelLogoCache = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
     private val renderLock = Any()
-    private var reusableRgb565Bitmap: Bitmap? = null
+    private var reusableArgbBitmap: Bitmap? = null
+    @Volatile private var appContextRef: Context? = null
+    @Volatile private var cachedScenicBackdrop: Bitmap? = null
+    @Volatile private var activeWallpaperTitle: String = "Bing Hôm Nay · Rừng Thông & Núi Tuyết"
+    @Volatile private var activeWallpaperIdx: Int = 0
+    @Volatile private var bingWallpaperFetched: Boolean = false
+    @Volatile private var cachedBingUrls: List<Pair<String, String>> = emptyList()
 
     private val _snapshotFlow = MutableStateFlow(TvDashboardSnapshot())
     val snapshotFlow: StateFlow<TvDashboardSnapshot> = _snapshotFlow.asStateFlow()
@@ -155,11 +183,24 @@ object DuyBoxTvPresentationEngine {
         } catch (_: Exception) {}
     }
 
-    fun markVideoPlaybackStartedOnCastV2() {
+    fun markVideoPlaybackStartedOnCastV2(targetIp: String? = null) {
         lastMediaCastMs.set(System.currentTimeMillis())
-        debounceCastJob?.cancel()
-        _isZeroAppMenuProjectedFlow.value = false
+        if (targetIp.isNullOrBlank()) {
+            debounceCastJob?.cancel()
+            projectedMenuIps.clear()
+            _isZeroAppMenuProjectedFlow.value = false
+        } else {
+            val clean = targetIp.trim()
+            roomDebounceJobsByIp[clean]?.cancel()
+            projectedMenuIps.remove(clean)
+            if (projectedMenuIps.isEmpty()) {
+                _isZeroAppMenuProjectedFlow.value = false
+            }
+        }
     }
+
+    fun isTvShowingProjectedDashboard(targetIp: String): Boolean =
+        projectedMenuIps.contains(targetIp.trim())
 
     /**
      * Khóa an toàn chống bắn đè màn hình Home 16:9 khi Tivi đang phát hoặc đang nạp (BUFFERING) Kênh/Phim/YouTube.
@@ -336,7 +377,9 @@ object DuyBoxTvPresentationEngine {
                 selectedFilterIdx = 0,
                 cards = cards,
                 cursor = BluetoothRemoteEngine.TvCursorState(zone = BluetoothRemoteEngine.ZONE_CONTENT, contentIndex = 0, cursorVisible = true),
-                voiceHudBanner = _voiceHudFlow.value
+                voiceHudBanner = _voiceHudFlow.value,
+                homeRow = 0,
+                homeCol = 0
             )
             updateDashboardSnapshot(appCtx, newSnap, triggerZeroAppRefresh = false, explicitTargetIp = targetIp)
             if (_isPresentationMountedFlow.value && targetIp == WirelessTvCastEngine.getActiveTargetIp(appCtx)) {
@@ -461,6 +504,196 @@ object DuyBoxTvPresentationEngine {
     }
 
     /**
+     * Điều hướng D-Pad 2 chiều (UP / DOWN / LEFT / RIGHT / OK / BACK / HOME) trực tiếp trên màn hình DUYTV 3 Kệ (chuẩn Tivi & SHIELD gốc)
+     * được chiếu sang từng Tivi độc lập (`targetIp`) — hoạt động mượt cả bằng D-Pad trên điện thoại lẫn Remote Bluetooth khóa riêng!
+     */
+    suspend fun navigateProjectedScreenByDpad(
+        context: Context,
+        targetIp: String,
+        targetName: String,
+        dpadKey: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val cleanIp = targetIp.trim()
+        val snap = roomSnapshotsByIp[cleanIp] ?: run {
+            navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = cleanIp)
+            roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value.copy(tvName = targetName)
+        }
+        val norm = dpadKey.trim().uppercase(Locale.ROOT)
+        val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
+        val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+        val movies = cachedFeaturedMovies
+        val row1Count = if (matches.isNotEmpty()) matches.size else movies.size.coerceAtLeast(4)
+
+        if (norm == "HOME") {
+            return@withContext navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = cleanIp)
+        }
+        if (norm == "BACK") {
+            return@withContext if (snap.activeTabIdx != 0) {
+                navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = cleanIp)
+            } else {
+                val reset = snap.copy(homeRow = 0, homeCol = 0, clockStr = nowClockStr())
+                updateDashboardSnapshot(appCtx, reset, triggerZeroAppRefresh = true, explicitTargetIp = cleanIp)
+                true to "🏠 [$targetName] Đã về đầu trang chủ DUYTV"
+            }
+        }
+
+        // Chế độ Màn Hình Chính 3 Kệ Chuẩn Tivi & SHIELD Gốc (activeTabIdx == 0)
+        if (snap.activeTabIdx == 0) {
+            when (norm) {
+                "UP", "DOWN", "LEFT", "RIGHT" -> {
+                    var r = snap.homeRow.coerceIn(0, 2)
+                    var c = snap.homeCol.coerceAtLeast(0)
+                    when (norm) {
+                        "UP" -> r = (r - 1).coerceAtLeast(0)
+                        "DOWN" -> r = (r + 1).coerceAtMost(2)
+                        "LEFT" -> c = (c - 1).coerceAtLeast(0)
+                        "RIGHT" -> c += 1
+                    }
+                    val maxCol = when (r) {
+                        0 -> (channels.size - 1).coerceAtLeast(0)
+                        1 -> (row1Count - 1).coerceAtLeast(0)
+                        else -> (LIVING_ROOM_APPS.size - 1).coerceAtLeast(0)
+                    }
+                    c = c.coerceIn(0, maxCol)
+                    val updated = snap.copy(homeRow = r, homeCol = c, clockStr = nowClockStr())
+                    updateDashboardSnapshot(appCtx, updated, triggerZeroAppRefresh = true, explicitTargetIp = cleanIp)
+                    val focusName = when (r) {
+                        0 -> channels.getOrNull(c)?.title ?: "Kênh #${c + 1}"
+                        1 -> if (matches.isNotEmpty()) {
+                            matches.getOrNull(c)?.let { "${it.homeTeam} vs ${it.awayTeam}" } ?: "Bóng đá"
+                        } else {
+                            movies.getOrNull(c)?.title ?: "Kho Phim 4K"
+                        }
+                        else -> LIVING_ROOM_APPS.getOrNull(c)?.title ?: "Ứng dụng"
+                    }
+                    return@withContext true to "🎮 [$targetName] Đang chọn: $focusName"
+                }
+                "CENTER", "OK", "ENTER" -> {
+                    when (snap.homeRow.coerceIn(0, 2)) {
+                        0 -> {
+                            val ch = channels.getOrNull(snap.homeCol.coerceIn(0, (channels.size - 1).coerceAtLeast(0)))
+                                ?: channels.firstOrNull()
+                                ?: return@withContext false to "⚠️ Chưa có danh sách kênh"
+                            return@withContext WirelessTvCastEngine.sendCommandToActiveTv(
+                                context = appCtx,
+                                command = ch.command,
+                                directFallbackStreamUrl = ch.streamUrl,
+                                directFallbackTitle = ch.title,
+                                explicitTargetIp = cleanIp,
+                                explicitTargetName = targetName
+                            )
+                        }
+                        1 -> {
+                            if (matches.isNotEmpty()) {
+                                val m = matches.getOrNull(snap.homeCol.coerceIn(0, matches.size - 1)) ?: matches.first()
+                                return@withContext WirelessTvCastEngine.castVideoUrlToActiveTv(
+                                    context = appCtx,
+                                    mediaUrl = m.streamUrl,
+                                    title = "⚽ ${m.homeTeam} vs ${m.awayTeam}",
+                                    usePhoneProxy = true,
+                                    isLiveStreamHint = true,
+                                    explicitTargetIp = cleanIp,
+                                    explicitTargetName = targetName
+                                )
+                            } else {
+                                val mv = movies.getOrNull(snap.homeCol)
+                                if (mv != null) {
+                                    return@withContext WirelessTvCastEngine.sendCommandToActiveTv(
+                                        context = appCtx,
+                                        command = "mở phim ${mv.title}",
+                                        explicitTargetIp = cleanIp,
+                                        explicitTargetName = targetName
+                                    )
+                                }
+                                return@withContext navigateHeadlessToMoviesAndProject(
+                                    appCtx,
+                                    DuyBoxMovieCatalogEngine.MovieCategory.THEATER,
+                                    explicitTargetIp = cleanIp
+                                )
+                            }
+                        }
+                        else -> {
+                            val app = LIVING_ROOM_APPS.getOrNull(snap.homeCol.coerceIn(0, LIVING_ROOM_APPS.size - 1))
+                                ?: LIVING_ROOM_APPS.first()
+                            return@withContext when (app.command) {
+                                "APP_YOUTUBE" -> WirelessTvCastEngine.openAppOnActiveTv(
+                                    appCtx, "youtube", "YouTube TV", explicitTargetIp = cleanIp, explicitTargetName = targetName
+                                )
+                                "APP_MOVIES_THEATER" -> navigateHeadlessToMoviesAndProject(
+                                    appCtx, DuyBoxMovieCatalogEngine.MovieCategory.THEATER, explicitTargetIp = cleanIp
+                                )
+                                "APP_MOVIES_SERIES" -> navigateHeadlessToMoviesAndProject(
+                                    appCtx, DuyBoxMovieCatalogEngine.MovieCategory.SERIES, explicitTargetIp = cleanIp
+                                )
+                                "APP_ROTATE_WALLPAPER" -> {
+                                    val wpMsg = rotateScenicWallpaper(appCtx, cleanIp)
+                                    true to wpMsg
+                                }
+                                else -> WirelessTvCastEngine.sendCommandToActiveTv(
+                                    appCtx, app.command, explicitTargetIp = cleanIp, explicitTargetName = targetName
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Chế độ Lưới Kênh / Kho Phim 4x2 (activeTabIdx == 1 hoặc 2)
+        val dir = when (norm) {
+            "UP" -> BluetoothRemoteEngine.DpadDir.UP
+            "DOWN" -> BluetoothRemoteEngine.DpadDir.DOWN
+            "LEFT" -> BluetoothRemoteEngine.DpadDir.LEFT
+            "RIGHT" -> BluetoothRemoteEngine.DpadDir.RIGHT
+            else -> null
+        }
+        if (dir != null) {
+            val nextCur = BluetoothRemoteEngine.stepCursorForTv(
+                tvIp = cleanIp,
+                isPrimaryTv = (cleanIp == WirelessTvCastEngine.getActiveTargetIp(appCtx)),
+                dir = dir,
+                topNavCount = 3,
+                filterCount = snap.filterLabels.size,
+                contentCount = snap.cards.size.coerceAtLeast(1),
+                gridColumns = 4
+            )
+            val updated = snap.copy(cursor = nextCur, clockStr = nowClockStr())
+            updateDashboardSnapshot(appCtx, updated, triggerZeroAppRefresh = true, explicitTargetIp = cleanIp)
+            return@withContext true to "🎮 [$targetName] Di chuyển tới mục #${nextCur.contentIndex + 1}"
+        }
+        if (norm in setOf("CENTER", "OK", "ENTER")) {
+            val cur = snap.cursor
+            if (cur.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && snap.activeTabIdx == 2) {
+                val cat = DuyBoxMovieCatalogEngine.MovieCategory.entries.getOrNull(cur.filterIndex)
+                    ?: DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW
+                return@withContext navigateHeadlessToMoviesAndProject(appCtx, cat, explicitTargetIp = cleanIp)
+            }
+            val card = snap.cards.getOrNull(cur.contentIndex) ?: return@withContext false to "⚠️ [$targetName] Chưa có mục chọn"
+            return@withContext if (card.streamUrl.isNotBlank()) {
+                WirelessTvCastEngine.castVideoUrlToActiveTv(
+                    context = appCtx,
+                    mediaUrl = card.streamUrl,
+                    title = card.title,
+                    usePhoneProxy = true,
+                    isLiveStreamHint = true,
+                    explicitTargetIp = cleanIp,
+                    explicitTargetName = targetName
+                )
+            } else {
+                WirelessTvCastEngine.sendCommandToActiveTv(
+                    context = appCtx,
+                    command = card.actionCommand.ifBlank { "mở phim ${card.title}" },
+                    explicitTargetIp = cleanIp,
+                    explicitTargetName = targetName
+                )
+            }
+        }
+        false to ""
+    }
+
+    /**
      * Điều hướng D-Pad / OK / Số kênh 0-9 độc lập cho Tivi Phụ (TV #2, #3, #4) khi Remote Bluetooth khóa riêng bấm phím!
      */
     suspend fun handleSecondaryRoomRemoteIntent(
@@ -476,25 +709,13 @@ object DuyBoxTvPresentationEngine {
         }
         when (intent) {
             is BluetoothRemoteEngine.RemoteKeyIntent.Navigate -> {
-                val nextCur = BluetoothRemoteEngine.stepCursorForTv(
-                    tvIp = roomTvIp,
-                    isPrimaryTv = false,
-                    dir = intent.dir,
-                    topNavCount = 3,
-                    filterCount = snap.filterLabels.size,
-                    contentCount = snap.cards.size.coerceAtLeast(1),
-                    gridColumns = 4
-                )
-                val updated = snap.copy(cursor = nextCur, clockStr = nowClockStr())
-                updateDashboardSnapshot(appCtx, updated, triggerZeroAppRefresh = true, explicitTargetIp = roomTvIp)
-                if (nextCur.zone == BluetoothRemoteEngine.ZONE_TOP_NAV) {
-                    when (nextCur.topNavIndex) {
-                        0 -> navigateHeadlessToHomeAndProject(appCtx, explicitTargetIp = roomTvIp)
-                        1 -> navigateHeadlessToLiveTvAndProject(appCtx, explicitTargetIp = roomTvIp)
-                        2 -> navigateHeadlessToMoviesAndProject(appCtx, DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW, explicitTargetIp = roomTvIp)
-                    }
+                val key = when (intent.dir) {
+                    BluetoothRemoteEngine.DpadDir.UP -> "UP"
+                    BluetoothRemoteEngine.DpadDir.DOWN -> "DOWN"
+                    BluetoothRemoteEngine.DpadDir.LEFT -> "LEFT"
+                    BluetoothRemoteEngine.DpadDir.RIGHT -> "RIGHT"
                 }
-                "🎮 [$roomTvName] Di chuyển con trỏ #${nextCur.contentIndex + 1}"
+                navigateProjectedScreenByDpad(appCtx, roomTvIp, roomTvName, key).second
             }
             is BluetoothRemoteEngine.RemoteKeyIntent.ConfirmShort -> {
                 val pendingCh = BluetoothRemoteEngine.consumeDigitBufferForTv(roomTvIp)
@@ -510,31 +731,7 @@ object DuyBoxTvPresentationEngine {
                     )
                     return@withContext msg
                 }
-                val cur = snap.cursor
-                if (cur.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && snap.activeTabIdx == 2) {
-                    val cat = DuyBoxMovieCatalogEngine.MovieCategory.entries.getOrNull(cur.filterIndex)
-                        ?: DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW
-                    return@withContext navigateHeadlessToMoviesAndProject(appCtx, cat, explicitTargetIp = roomTvIp).second
-                }
-                val card = snap.cards.getOrNull(cur.contentIndex) ?: return@withContext "⚠️ [$roomTvName] Chưa có mục chọn"
-                if (card.streamUrl.isNotBlank()) {
-                    WirelessTvCastEngine.castVideoUrlToActiveTv(
-                        context = appCtx,
-                        mediaUrl = card.streamUrl,
-                        title = card.title,
-                        usePhoneProxy = true,
-                        isLiveStreamHint = true,
-                        explicitTargetIp = roomTvIp,
-                        explicitTargetName = roomTvName
-                    ).second
-                } else if (card.actionCommand.isNotBlank()) {
-                    WirelessTvCastEngine.sendCommandToActiveTv(
-                        context = appCtx,
-                        command = card.actionCommand,
-                        explicitTargetIp = roomTvIp,
-                        explicitTargetName = roomTvName
-                    ).second
-                } else "📺 [$roomTvName] ${card.title}"
+                navigateProjectedScreenByDpad(appCtx, roomTvIp, roomTvName, "OK").second
             }
             is BluetoothRemoteEngine.RemoteKeyIntent.ChannelDigit -> {
                 val buf = BluetoothRemoteEngine.appendDigitForTv(roomTvIp, intent.digit)
@@ -667,15 +864,18 @@ object DuyBoxTvPresentationEngine {
             return@withContext false to "⚠️ Hãy chọn Tivi Wi-Fi (SHIELD TV / Tivi SHARP) trước khi chiếu giao diện lên Tivi!"
         }
         ZeroAppTvCasterEngine.ensureServerRunning(context)
+        appContextRef = context.applicationContext
+        ensureScenicDataWarmedAsync(context.applicationContext)
         if (!roomSnapshotsByIp.containsKey(ip)) {
-            roomSnapshotsByIp[ip] = _snapshotFlow.value.copy(tvName = tvName)
+            roomSnapshotsByIp[ip] = _snapshotFlow.value.copy(tvName = tvName, activeTabIdx = 0, homeRow = 0, homeCol = 0)
         }
         val ok = pushDashboardFrameToWifiTv(context, ip, tvName)
         if (ok) {
+            projectedMenuIps.add(ip)
             if (ip == WirelessTvCastEngine.getActiveTargetIp(context)) {
                 _isZeroAppMenuProjectedFlow.value = true
             }
-            true to "📺 Đã truyền nguyên màn hình DUYTV Cinema Glass 16:9 lên $tvName!"
+            true to "📺 Đã truyền màn hình DUYTV gốc (3 kệ Truyền hình · Bóng đá · Ứng dụng) lên $tvName!"
         } else {
             false to "⚠️ Chưa chiếu được lên $tvName — kiểm tra Tivi đã bật cùng mạng Wi-Fi chưa"
         }
@@ -836,261 +1036,1031 @@ object DuyBoxTvPresentationEngine {
         }
     }
 
-    // ==================== BỘ VẼ CANVAS 16:9 HD (1280x720) SIÊU TỐC (<15ms) CHO TIVI ZERO-APP :8009 ====================
+    // ==================== BỘ VẼ MÀN HÌNH TIVI & SHIELD GỐC 16:9 HD (1280x720 ARGB_8888) — 3 KỆ KÍNH NỔI + ẢNH NỀN PHONG CẢNH MÙA/BING + LOGO ĐÀI THẬT ====================
 
-    fun renderZeroAppDashboardJpegForTv(targetTvIp: String): ByteArray {
-        val cleanIp = targetTvIp.trim()
-        val snap = if (cleanIp.isNotEmpty()) (roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value) else _snapshotFlow.value
-        return renderZeroAppDashboardJpeg(snap)
+    @Volatile private var cachedTvChannels: List<YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem> =
+        YouTubeAndLiveTvCatalogEngine.builtInChannels
+    @Volatile private var cachedFeaturedMovies: List<DuyBoxMovieCatalogEngine.MovieSummary> = emptyList()
+    @Volatile private var scenicWarmStarted: Boolean = false
+
+    private val SCENIC_FALLBACK_WALLPAPERS: List<Pair<String, String>> = listOf(
+        "Rừng Thông & Núi Tuyết Mùa Đông" to "",
+        "Cực Quang Đêm Đông 4K" to "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1280&q=82",
+        "Rừng Tuyết Trắng Bình Minh" to "https://images.unsplash.com/photo-1482517967863-00e15c9b44be?auto=format&fit=crop&w=1280&q=82",
+        "Vịnh Hạ Long Sớm Mai" to "https://images.unsplash.com/photo-1528127269322-539801943592?auto=format&fit=crop&w=1280&q=82",
+        "Hoa Anh Đào Xuân Nở Rộ" to "https://images.unsplash.com/photo-1522383225653-ed111181a951?auto=format&fit=crop&w=1280&q=82"
+    )
+
+    private fun ensureScenicDataWarmedAsync(context: Context) {
+        appContextRef = context.applicationContext
+        if (scenicWarmStarted) return
+        scenicWarmStarted = true
+        scope.launch {
+            runCatching {
+                val fullCh = YouTubeAndLiveTvCatalogEngine.loadFullTvChannelCatalog()
+                if (fullCh.isNotEmpty()) cachedTvChannels = fullCh
+            }
+            runCatching { DuyTvLiveSyncEngine.fetchLiveHub(context.applicationContext, forceRefresh = false) }
+            runCatching {
+                val movies = DuyBoxMovieCatalogEngine.fetchMoviesByCategory(DuyBoxMovieCatalogEngine.MovieCategory.THEATER)
+                if (movies.isNotEmpty()) {
+                    cachedFeaturedMovies = movies.take(8)
+                    DuyBoxMovieCatalogEngine.preloadTopPostersForTv(cachedFeaturedMovies, limit = 4)
+                }
+            }
+            if (!bingWallpaperFetched) {
+                bingWallpaperFetched = true
+                runCatching {
+                    val conn = (java.net.URL("https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=5&mkt=en-US")
+                        .openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 2800
+                        readTimeout = 3200
+                    }
+                    if (conn.responseCode == 200) {
+                        val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        val arr = JSONObject(raw).optJSONArray("images")
+                        val list = mutableListOf<Pair<String, String>>()
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val o = arr.optJSONObject(i) ?: continue
+                                val ub = o.optString("urlbase", "").trim()
+                                val full = if (ub.startsWith("/")) "https://www.bing.com${ub}_1920x1080.jpg" else ""
+                                val title = o.optString("title", "").trim().ifBlank { "Ảnh Đẹp Hôm Nay" }
+                                if (full.isNotEmpty()) list.add("Bing Hôm Nay · $title" to full)
+                            }
+                        }
+                        if (list.isNotEmpty()) {
+                            cachedBingUrls = list
+                            downloadAndApplyScenicWallpaper(context.applicationContext, list[0].first, list[0].second)
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    fun renderZeroAppDashboardJpeg(snapshot: TvDashboardSnapshot = _snapshotFlow.value): ByteArray = synchronized(renderLock) {
-        val width = 1280
-        val height = 720
-        val bmp = reusableRgb565Bitmap?.takeIf { !it.isRecycled && it.width == width && it.height == height }
-            ?: Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565).also { reusableRgb565Bitmap = it }
-        val canvas = Canvas(bmp)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+    private fun downloadAndApplyScenicWallpaper(context: Context, title: String, url: String): Boolean {
+        if (url.isBlank()) {
+            val def = decodeDefaultScenicBackdrop(context)
+            if (def != null) {
+                cachedScenicBackdrop = def
+                activeWallpaperTitle = title
+                return true
+            }
+            return false
+        }
+        return try {
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 4000
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            if (conn.responseCode != 200) return false
+            val bytes = conn.inputStream.use { it.readBytes() }
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
+            val composited = buildCompositedScenicBackdrop(raw)
+            if (raw != composited) raw.recycle()
+            cachedScenicBackdrop = composited
+            activeWallpaperTitle = title
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
 
-        val (seasonBadge, seasonColors) = resolveSeasonalHeaderBadge()
-        val cards = snapshot.cards
-        val focusedIdx = snapshot.cursor.contentIndex.coerceIn(0, (cards.size - 1).coerceAtLeast(0))
-        val heroCard = cards.getOrNull(focusedIdx) ?: cards.firstOrNull()
+    suspend fun rotateScenicWallpaper(context: Context, targetTvIp: String = ""): String = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val pool = cachedBingUrls + SCENIC_FALLBACK_WALLPAPERS
+        activeWallpaperIdx = (activeWallpaperIdx + 1) % pool.size
+        val (title, url) = pool[activeWallpaperIdx]
+        downloadAndApplyScenicWallpaper(appCtx, title, url)
+        val ip = targetTvIp.trim().ifEmpty { WirelessTvCastEngine.getActiveTargetIp(appCtx) }
+        if (ip.isNotEmpty() && ip != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            scheduleDebouncedZeroAppRefresh(appCtx, ip)
+        }
+        "🖼️ Đã đổi cảnh nền Tivi: $title"
+    }
 
-        // 1. Nền DUYTV Cinema-Glass Theo Mùa (y hệt DuyLauncher trên Tivi & SHIELD TV!)
-        paint.shader = LinearGradient(
-            0f, 0f, width.toFloat(), height.toFloat(),
-            seasonColors,
-            null,
+    private fun buildCompositedScenicBackdrop(src: Bitmap): Bitmap {
+        val w = 1280
+        val h = 720
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        // Center-crop 16:9 chuẩn điện ảnh
+        val scale = kotlin.math.max(w.toFloat() / src.width.toFloat(), h.toFloat() / src.height.toFloat())
+        val dw = src.width * scale
+        val dh = src.height * scale
+        val dx = (w - dw) / 2f
+        val dy = (h - dh) / 2f
+        c.drawBitmap(src, null, RectF(dx, dy, dx + dw, dy + dh), p)
+
+        // Lớp phủ kính mờ Cinema Glass đúng chuẩn HomeScreen.kt trên Tivi & SHIELD (để lộ rõ rừng thông/núi tuyết ở giữa!)
+        p.shader = LinearGradient(
+            0f, 0f, 0f, h.toFloat(),
+            intArrayOf(
+                0xA6060B16.toInt(),
+                0x38060B16.toInt(),
+                0x78060B16.toInt(),
+                0xDC060B16.toInt(),
+                0xF4050914.toInt()
+            ),
+            floatArrayOf(0f, 0.24f, 0.45f, 0.72f, 1f),
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-        // Hào quang Ambient Spotlight bên trái giống hệt DuyLauncher Cinema Glass
-        paint.shader = LinearGradient(
-            0f, 0f, width * 0.65f, height * 0.55f,
-            (heroCard?.accentArgb ?: 0xFF1D4ED8.toInt()) and 0x55FFFFFF,
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = LinearGradient(
+            0f, 0f, w * 0.62f, 0f,
+            0x66060B16,
             0x00000000,
             Shader.TileMode.CLAMP
         )
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-        paint.shader = null
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = null
+        return out
+    }
 
-        // 2. Thanh Đỉnh Chuẩn DUYTV / SHIELD: DUYTV + Mùa + Đồng hồ lớn + Tivi & Remote Đang Khóa
-        textPaint.textSize = 32f
-        textPaint.color = 0xFFE50914.toInt()
-        canvas.drawText("DUY", 44f, 54f, textPaint)
-        val duyW = textPaint.measureText("DUY")
-        textPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText("TV", 44f + duyW, 54f, textPaint)
-
-        drawPill(canvas, paint, textPaint, 168f, 23f, seasonBadge, 0x660F172A, 0x8838BDF8.toInt(), 15f, 0xFF7DD3FC.toInt())
-
-        textPaint.textSize = 34f
-        textPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(snapshot.clockStr, 468f, 55f, textPaint)
-        textPaint.textSize = 14.5f
-        textPaint.color = 0xFFCBD5E1.toInt()
-        canvas.drawText(nowDateStr(), 570f, 50f, textPaint)
-
-        // Góc phải: Viên thuốc Kính Lỏng (Tivi đang khóa + Remote đang khóa + Hẹn giờ)
-        var rightX = 710f
-        rightX += drawPill(canvas, paint, textPaint, rightX, 23f, "🟢 ${snapshot.tvName.take(16)}", 0xCC14532D.toInt(), 0xFF4ADE80.toInt(), 15.5f) + 10f
-        drawPill(canvas, paint, textPaint, rightX, 23f, "🎮 ${snapshot.remoteLabel.take(22)}", 0xCC0F2942.toInt(), 0xFF38BDF8.toInt(), 15f)
-
-        // 3. Cinema Spotlight Hero (y hệt màn hình Tivi & SHIELD đã làm: Tên kênh/phim nổi bật + [▶ XEM TRỰC TIẾP] + Danh mục)
-        val eyebrow = when (snapshot.activeTabIdx) {
-            2 -> "🎬 RẠP PHIM 4K · CINEMA GLASS"
-            1 -> "📡 BẢNG KÊNH TRUYỀN HÌNH HD"
-            else -> "🔴 TRUYỀN HÌNH TRỰC TIẾP · CINEMA GLASS"
+    private fun decodeDefaultScenicBackdrop(context: Context?): Bitmap? {
+        val ctx = context ?: appContextRef ?: return null
+        return try {
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            val raw = BitmapFactory.decodeResource(ctx.resources, com.duytv.duybox.R.drawable.wallpaper_default, opts)
+                ?: return null
+            val out = buildCompositedScenicBackdrop(raw)
+            if (raw != out) raw.recycle()
+            out
+        } catch (_: Exception) {
+            null
         }
-        drawPill(canvas, paint, textPaint, 44f, 76f, eyebrow, 0x44E50914, 0xFFE50914.toInt(), 13.5f, 0xFFFECACA.toInt())
+    }
 
-        textPaint.textSize = 34f
-        textPaint.color = 0xFFFFFFFF.toInt()
-        val heroTitle = heroCard?.title ?: "VTV1 HD"
-        canvas.drawText(ellipsizeText(heroTitle, textPaint, 780f), 44f, 144f, textPaint)
-
-        var ctaX = 44f
-        ctaX += drawPill(canvas, paint, textPaint, ctaX, 158f, "▶ BẤM OK XEM NGAY", 0xFFE50914.toInt(), 0xFFFFFFFF.toInt(), 15f) + 12f
-        val navPills = if (snapshot.filterLabels.isNotEmpty()) snapshot.filterLabels.take(4)
-        else listOf("🏠 Trang chủ", "📡 Truyền hình", "🎬 Kho Phim", "▶️ YouTube TV")
-        navPills.forEachIndexed { idx, lbl ->
-            val sel = (snapshot.filterLabels.isNotEmpty() && idx == snapshot.selectedFilterIdx) ||
-                (snapshot.filterLabels.isEmpty() && idx == snapshot.activeTabIdx)
-            val foc = (snapshot.cursor.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && snapshot.cursor.filterIndex == idx) ||
-                (snapshot.cursor.zone == BluetoothRemoteEngine.ZONE_TOP_NAV && snapshot.cursor.topNavIndex == idx)
-            ctaX += drawPill(
-                canvas = canvas,
-                paint = paint,
-                textPaint = textPaint,
-                x = ctaX,
-                y = 158f,
-                label = lbl,
-                bgColor = if (sel) 0xCC0284C7.toInt() else 0x88162033.toInt(),
-                borderColor = if (foc) 0xFF00E5FF.toInt() else if (sel) 0xFF7DD3FC.toInt() else 0x55FFFFFF,
-                fontPx = 14.5f,
-                borderWidth = if (foc) 3.5f else 1.2f
-            ) + 10f
+    private fun resolveChannelLogoSlug(idOrTitle: String): String {
+        val s = DuyAiBrainEngine.foldVietnamese(idOrTitle).replace(" ", "")
+        return when {
+            s.contains("sctvphim") || s.contains("sctvpth") -> "sctvpth"
+            s.contains("sctv16") -> "sctv16"
+            s.contains("sctv14") -> "sctv14"
+            s.contains("sctv9") -> "sctv9"
+            s.contains("sctv6") -> "sctv6"
+            s.contains("sctv4") -> "sctv4"
+            s.contains("sctv2") -> "sctv2"
+            s.contains("vtv1") -> "vtv1"
+            s.contains("vtv2") -> "vtv2"
+            s.contains("vtv3") -> "vtv3"
+            s.contains("vtv4") -> "vtv4"
+            s.contains("vtv5") -> "vtv5"
+            s.contains("vtv7") -> "vtv7"
+            s.contains("vtv8") -> "vtv8"
+            s.contains("vtv9") -> "vtv9"
+            s.contains("htv1") -> "htv1"
+            s.contains("htv2") -> "htv2"
+            s.contains("htv3") -> "htv3"
+            s.contains("htv7") -> "htv7"
+            s.contains("htv9") -> "htv9"
+            s.contains("thvl1") || s.contains("vinhlong1") -> "thvl1"
+            s.contains("thvl2") || s.contains("vinhlong2") -> "thvl2"
+            s.contains("thvl3") || s.contains("vinhlong3") -> "thvl3"
+            s.contains("thvl4") || s.contains("vinhlong4") -> "thvl4"
+            s.contains("antv") -> "antv"
+            s.contains("qpvn") -> "qpvn"
+            s.contains("hanoi1") -> "hanoi1"
+            s.contains("danang") -> "danang1"
+            s.contains("cantho") -> "cantho"
+            s.contains("dongthap") -> "dongthap"
+            s.contains("nghean") -> "nghean"
+            else -> ""
         }
+    }
 
-        // 4. Kệ Thẻ Kính Nổi Không Khung Hộp (4 cột x 2 hàng) chuẩn DuyLauncher SHIELD / Tivi Sharp
-        val gridTopY = 212f
-        val cols = 4
-        val pageSize = 8
-        val pageStart = (focusedIdx / pageSize) * pageSize
-        val pageItems = cards.drop(pageStart).take(pageSize)
-
-        val gapX = 18f
-        val gapY = 18f
-        val cardW = (width - 88f - gapX * (cols - 1)) / cols
-        val gridAvailH = (height - 68f) - gridTopY
-        val cardH = (gridAvailH - gapY) / 2f
-
-        if (pageItems.isEmpty()) {
-            textPaint.color = 0xFF94A3B8.toInt()
-            textPaint.textSize = 22f
-            canvas.drawText("Đang tải dữ liệu danh mục...", 48f, gridTopY + 60f, textPaint)
-        } else {
-            pageItems.forEachIndexed { localIdx, item ->
-                val globalIdx = pageStart + localIdx
-                val col = localIdx % cols
-                val row = localIdx / cols
-                val left = 44f + col * (cardW + gapX)
-                val top = gridTopY + row * (cardH + gapY)
-                val rect = RectF(left, top, left + cardW, top + cardH)
-                val isCardFocused = snapshot.cursor.zone == BluetoothRemoteEngine.ZONE_CONTENT && globalIdx == focusedIdx
-
-                // Nền thẻ hoặc Poster phim đã cache
-                paint.style = Paint.Style.FILL
-                val cachedPoster = DuyBoxMovieCatalogEngine.peekCachedPosterAndroidBitmap(item.posterUrl)
-                if (cachedPoster != null && !cachedPoster.isRecycled) {
-                    paint.color = 0xFF111827.toInt()
-                    canvas.drawRoundRect(rect, 18f, 18f, paint)
-                    val save = canvas.save()
-                    val clipRect = Rect(left.toInt(), top.toInt(), (left + cardW).toInt(), (top + cardH).toInt())
-                    canvas.clipRect(clipRect)
-                    val srcRect = Rect(0, 0, cachedPoster.width, cachedPoster.height)
-                    canvas.drawBitmap(cachedPoster, srcRect, clipRect, null)
-                    // Lớp phủ tối phần đáy để chữ nổi sắc nét trên TV 55-65 inch
-                    paint.shader = LinearGradient(
-                        left, top + cardH * 0.35f, left, top + cardH,
-                        0x10000000, 0xEE040812.toInt(), Shader.TileMode.CLAMP
-                    )
-                    canvas.drawRect(rect, paint)
-                    paint.shader = null
-                    canvas.restoreToCount(save)
-                } else {
-                    paint.shader = LinearGradient(
-                        left, top, left + cardW, top + cardH,
-                        item.accentArgb, 0xFF0F172A.toInt(), Shader.TileMode.CLAMP
-                    )
-                    canvas.drawRoundRect(rect, 18f, 18f, paint)
-                    paint.shader = null
+    private fun loadChannelLogoBitmap(context: Context?, idOrTitle: String): Bitmap? {
+        val slug = resolveChannelLogoSlug(idOrTitle)
+        if (slug.isEmpty()) return null
+        channelLogoCache[slug]?.takeIf { !it.isRecycled }?.let { return it }
+        val ctx = context ?: appContextRef ?: return null
+        return try {
+            ctx.assets.open("logos/$slug.png").use { inp ->
+                BitmapFactory.decodeStream(inp)?.also { bmp ->
+                    channelLogoCache[slug] = bmp
                 }
-
-                // Viền thẻ (Sáng rực Neon Cyan 4.5px khi Remote Bluetooth trỏ tới)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = if (isCardFocused) 4.8f else 1.5f
-                paint.color = if (isCardFocused) 0xFF00E5FF.toInt() else 0x5594A3B8
-                canvas.drawRoundRect(rect, 18f, 18f, paint)
-                paint.style = Paint.Style.FILL
-
-                // Badge góc trái (Số kênh 01..31 / FHD Vietsub)
-                if (item.badge.isNotBlank()) {
-                    drawPill(
-                        canvas = canvas,
-                        paint = paint,
-                        textPaint = textPaint,
-                        x = left + 12f,
-                        y = top + 12f,
-                        label = item.badge.take(18),
-                        bgColor = 0xCC090D16.toInt(),
-                        borderColor = if (isCardFocused) 0xFF00E5FF.toInt() else 0x6638BDF8,
-                        fontPx = 14.5f
-                    )
-                }
-
-                if (isCardFocused) {
-                    drawPill(
-                        canvas = canvas,
-                        paint = paint,
-                        textPaint = textPaint,
-                        x = left + cardW - 108f,
-                        y = top + 12f,
-                        label = "▶ OK MỞ",
-                        bgColor = 0xFF00E5FF.toInt(),
-                        borderColor = 0xFFFFFFFF.toInt(),
-                        fontPx = 13.5f,
-                        textColor = 0xFF020617.toInt()
-                    )
-                }
-
-                // Tên kênh / tên phim & phụ đề
-                textPaint.color = 0xFFFFFFFF.toInt()
-                textPaint.textSize = 20f
-                val cleanTitle = ellipsizeText(item.title, textPaint, cardW - 24f)
-                canvas.drawText(cleanTitle, left + 12f, top + cardH - 34f, textPaint)
-
-                textPaint.color = if (isCardFocused) 0xFF67E8F9.toInt() else 0xFFCBD5E1.toInt()
-                textPaint.textSize = 14.5f
-                val cleanSub = ellipsizeText(item.subtitle, textPaint, cardW - 24f)
-                canvas.drawText(cleanSub, left + 12f, top + cardH - 13f, textPaint)
             }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // --- Lịch Âm Dương & Mùa Việt Nam Chuẩn DuyLauncher (Tivi & SHIELD Gốc) ---
+    private fun jdFromDate(d: Int, m: Int, y: Int): Int {
+        val a = (14 - m) / 12
+        val y2 = y + 4800 - a
+        val m2 = m + 12 * a - 3
+        return d + (153 * m2 + 2) / 5 + 365 * y2 + y2 / 4 - y2 / 100 + y2 / 400 - 32045
+    }
+
+    private fun getNewMoonDay(k: Int, tz: Double = 7.0): Int {
+        val pi = 3.141592653589793
+        val dr = pi / 180.0
+        val t = k / 1236.85
+        val t2 = t * t
+        val t3 = t2 * t
+        var jd1 = 2415020.75933 + 29.53058868 * k + 0.0001178 * t2 - 0.000000155 * t3
+        jd1 += 0.00033 * kotlin.math.sin((166.56 + 132.87 * t - 0.009173 * t2) * dr)
+        val m = 359.2242 + 29.10535608 * k - 0.0000333 * t2 - 0.00000347 * t3
+        val mpr = 306.0253 + 385.81691806 * k + 0.0107306 * t2 + 0.00001236 * t3
+        val f = 21.2964 + 390.67050646 * k - 0.0016528 * t2 - 0.00000239 * t3
+        var c1 = (0.1734 - 0.000393 * t) * kotlin.math.sin(m * dr) + 0.0021 * kotlin.math.sin(2.0 * dr * m)
+        c1 -= 0.4068 * kotlin.math.sin(mpr * dr) - 0.0161 * kotlin.math.sin(2.0 * dr * mpr)
+        c1 -= 0.0004 * kotlin.math.sin(3.0 * dr * mpr)
+        c1 += 0.0104 * kotlin.math.sin(2.0 * dr * f) - 0.0051 * kotlin.math.sin((m + mpr) * dr)
+        c1 -= 0.0074 * kotlin.math.sin((m - mpr) * dr) + 0.0004 * kotlin.math.sin((2.0 * f + m) * dr)
+        c1 -= 0.0004 * kotlin.math.sin((2.0 * f - m) * dr) - 0.0006 * kotlin.math.sin((2.0 * f + mpr) * dr)
+        c1 += 0.0010 * kotlin.math.sin((2.0 * f - mpr) * dr) + 0.0005 * kotlin.math.sin((2.0 * mpr + m) * dr)
+        val deltat = if (t < -11) 0.001 + 0.000839 * t + 0.0002261 * t2 else -0.000078 + 0.000014 * t
+        return kotlin.math.floor(jd1 + c1 - deltat + 0.5 + tz / 24.0).toInt()
+    }
+
+    private fun getSunLongitude(jdn: Int, tz: Double = 7.0): Int {
+        val pi = 3.141592653589793
+        val dr = pi / 180.0
+        val t = (jdn - 2451545.0 + 0.5 - tz / 24.0) / 36525.0
+        val l0 = 280.46645 + 36000.76983 * t + 0.0003032 * t * t
+        val m = 357.52910 + 35999.05030 * t - 0.0001559 * t * t
+        val c = (1.914600 - 0.004817 * t) * kotlin.math.sin(m * dr) +
+            0.019993 * kotlin.math.sin(2.0 * m * dr) + 0.000290 * kotlin.math.sin(3.0 * m * dr)
+        var theta = l0 + c
+        theta -= 360.0 * kotlin.math.floor(theta / 360.0)
+        return kotlin.math.floor(theta / 30.0).toInt()
+    }
+
+    private fun getLunarMonth11(yy: Int, tz: Double = 7.0): Int {
+        val off = jdFromDate(31, 12, yy) - 2415021
+        val k = kotlin.math.floor(off / 29.530588853).toInt()
+        var nm = getNewMoonDay(k, tz)
+        if (getSunLongitude(nm, tz) >= 9) nm = getNewMoonDay(k - 1, tz)
+        return nm
+    }
+
+    private fun todaySolarAndLunarVi(): Triple<String, String, Pair<String, String>> {
+        val cal = java.util.Calendar.getInstance(TimeZone.getTimeZone("GMT+7"))
+        val dd = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        val mm = cal.get(java.util.Calendar.MONTH) + 1
+        val yy = cal.get(java.util.Calendar.YEAR)
+        val hr = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val dow = when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+            java.util.Calendar.MONDAY -> "THỨ HAI"
+            java.util.Calendar.TUESDAY -> "THỨ BA"
+            java.util.Calendar.WEDNESDAY -> "THỨ TƯ"
+            java.util.Calendar.THURSDAY -> "THỨ NĂM"
+            java.util.Calendar.FRIDAY -> "THỨ SÁU"
+            java.util.Calendar.SATURDAY -> "THỨ BẢY"
+            else -> "CHỦ NHẬT"
+        }
+        val solar = "$dow, NGÀY $dd THÁNG $mm"
+
+        val dayNumber = jdFromDate(dd, mm, yy)
+        val k = kotlin.math.floor((dayNumber - 2415021.0769986) / 29.530588853).toInt()
+        var monthStart = getNewMoonDay(k + 1)
+        if (monthStart > dayNumber) monthStart = getNewMoonDay(k)
+        var a11 = getLunarMonth11(yy)
+        if (a11 >= monthStart) a11 = getLunarMonth11(yy - 1)
+        val lDay = dayNumber - monthStart + 1
+        var lMonth = kotlin.math.floor((monthStart - a11) / 29.0).toInt() + 11
+        if (lMonth > 12) lMonth -= 12
+        val lunar = "Âm lịch · Ngày $lDay Tháng $lMonth"
+
+        val greetPrefix = when (hr) {
+            in 4..11 -> "Chào buổi sáng"
+            in 12..17 -> "Chào buổi chiều"
+            in 18..23 -> "Chào buổi tối"
+            else -> "Chào đêm muộn"
+        }
+        val (badge, wish) = when (mm) {
+            1, 2 -> "XUÂN TẾT" to "$greetPrefix · An Khang Thịnh Vượng"
+            3, 4, 5 -> "MÙA XUÂN" to "$greetPrefix · Ngày Mới Tốt Lành"
+            6, 7, 8 -> "MÙA HẠ" to "$greetPrefix · Thư Giãn Bên Gia Đình"
+            9, 10 -> "MÙA THU" to "$greetPrefix · Đoàn Viên Ấm Áp"
+            else -> "GIÁNG SINH" to "$greetPrefix · Giáng Sinh An Lành"
+        }
+        return Triple(solar, lunar, badge to wish)
+    }
+
+    fun renderZeroAppDashboardJpegForTv(targetTvIp: String, context: Context? = null): ByteArray {
+        if (context != null) {
+            appContextRef = context.applicationContext
+            ensureScenicDataWarmedAsync(context.applicationContext)
+        }
+        val cleanIp = targetTvIp.trim()
+        val snap = if (cleanIp.isNotEmpty()) (roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value) else _snapshotFlow.value
+        return renderZeroAppDashboardJpeg(snap, context ?: appContextRef)
+    }
+
+    fun renderZeroAppDashboardJpeg(
+        snapshot: TvDashboardSnapshot = _snapshotFlow.value,
+        context: Context? = appContextRef
+    ): ByteArray = synchronized(renderLock) {
+        val width = 1280
+        val height = 720
+        val bmp = reusableArgbBitmap?.takeIf { !it.isRecycled && it.width == width && it.height == height }
+            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { reusableArgbBitmap = it }
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+        val regPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
+
+        // 1. NỀN PHONG CẢNH THẬT THEO MÙA & BING DAILY + PHỦ KÍNH MỜ CINEMA GLASS (Y HỆT TIVI & SHIELD GỐC!)
+        val scenic = cachedScenicBackdrop?.takeIf { !it.isRecycled }
+            ?: decodeDefaultScenicBackdrop(context)?.also { cachedScenicBackdrop = it }
+        if (scenic != null) {
+            canvas.drawBitmap(scenic, 0f, 0f, paint)
+        } else {
+            val (_, seasonColors) = resolveSeasonalHeaderBadge()
+            paint.shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), seasonColors, null, Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+            paint.shader = null
         }
 
-        // 6. OSD Phím Số 0-9 Chuẩn Tivi SHARP / SHIELD (góc phải trên)
+        // 2. HEADER GỐC TIVI & SHIELD: DUYTV + MÙA + CÂU CHÀO + ĐỒNG HỒ LỚN + NGÀY DƯƠNG & ÂM LỊCH + THANH KÍNH GÓC PHẢI
+        val (solarStr, lunarStr, seasonPair) = todaySolarAndLunarVi()
+        val (seasonBadgeShort, seasonGreeting) = seasonPair
+
+        boldPaint.textSize = 27f
+        boldPaint.color = 0xFFE50914.toInt()
+        canvas.drawText("DUY", 44f, 43f, boldPaint)
+        val duyW = boldPaint.measureText("DUY")
+        boldPaint.color = 0xFF38BDF8.toInt()
+        canvas.drawText("TV", 44f + duyW, 43f, boldPaint)
+        val tvW = boldPaint.measureText("TV")
+
+        drawPill(
+            canvas, paint, boldPaint,
+            x = 44f + duyW + tvW + 10f, y = 20f,
+            label = seasonBadgeShort,
+            bgColor = 0x557F1D1D,
+            borderColor = 0xCCF87171.toInt(),
+            fontPx = 11.5f,
+            textColor = 0xFFFCA5A5.toInt()
+        )
+        regPaint.textSize = 13f
+        regPaint.color = 0xFFE2E8F0.toInt()
+        canvas.drawText(seasonGreeting, 44f, 64f, regPaint)
+
+        // Đồng hồ lớn + Thứ/Ngày dương + Âm lịch vàng kim (đúng chuẩn hình chụp Tivi & SHIELD gốc!)
+        val clockX = 294f
+        boldPaint.textSize = 46f
+        boldPaint.color = 0xFFFFFFFF.toInt()
+        val clk = snapshot.clockStr.ifBlank { nowClockStr() }
+        canvas.drawText(clk, clockX, 57f, boldPaint)
+        val clkW = boldPaint.measureText(clk)
+
+        boldPaint.textSize = 14f
+        boldPaint.color = 0xFFF8FAFC.toInt()
+        canvas.drawText(solarStr, clockX + clkW + 14f, 38f, boldPaint)
+
+        boldPaint.textSize = 13.5f
+        boldPaint.color = 0xFFFBBF24.toInt()
+        canvas.drawText(lunarStr, clockX + clkW + 14f, 58f, boldPaint)
+
+        // Thanh Kính Liquid-Glass Góc Phải Trên (vẽ bằng Vector hình học sắc nét 100%, 0 bao giờ vỡ ô vuông emoji!)
+        drawOriginalTopRightGlassBar(canvas, paint, boldPaint, width, snapshot)
+
+        // 3. NỘI DUNG CHÍNH:
+        //    - activeTabIdx == 0 (MẶC ĐỊNH KHI NỐI ĐIỆN THOẠI LÊN TIVI): MÀN HÌNH 3 KỆ KÍNH NỔI Y HỆT TIVI & SHIELD GỐC!
+        //    - activeTabIdx != 0: Màn hình phụ Kho Phim Poster 4K / Bảng 47 Kênh đầy đủ trên cùng nền phong cảnh Cinema Glass
+        if (snapshot.activeTabIdx == 0) {
+            drawOriginalThreeRowTvHome(canvas, paint, boldPaint, regPaint, width, height, snapshot, context)
+        } else {
+            drawSubGridScreen(canvas, paint, boldPaint, width, height, snapshot)
+        }
+
+        // 4. OSD Phím Số 0-9 Chuẩn Tivi SHARP / SHIELD
         if (snapshot.digitBuffer.isNotEmpty()) {
             val osdText = if (snapshot.digitPreviewTitle.isNotBlank()) {
-                "📺 KÊNH #${snapshot.digitBuffer} · ${snapshot.digitPreviewTitle}"
+                "KÊNH SỐ ${snapshot.digitBuffer} · ${snapshot.digitPreviewTitle}"
             } else {
-                "📺 KÊNH #${snapshot.digitBuffer}"
+                "KÊNH SỐ ${snapshot.digitBuffer}"
             }
             drawPill(
                 canvas = canvas,
                 paint = paint,
-                textPaint = textPaint,
-                x = width - 440f,
-                y = 84f,
+                textPaint = boldPaint,
+                x = width / 2f - 180f,
+                y = 20f,
                 label = osdText,
-                bgColor = 0xF0020617.toInt(),
-                borderColor = 0xFF00E676.toInt(),
-                fontPx = 22f,
-                textColor = 0xFF00E676.toInt(),
-                borderWidth = 3f
+                bgColor = 0xF00F172A.toInt(),
+                borderColor = 0xFF38BDF8.toInt(),
+                fontPx = 19f,
+                textColor = 0xFFFDE047.toInt(),
+                borderWidth = 2.5f
             )
         }
 
-        // 6B. Thanh OSD Trợ Lý Giọng Nói "Lâm ơi" Hiện Trực Tiếp Trên Màn Hình Tivi (kể cả khi tắt màn hình điện thoại!)
+        // 5. Thanh HUD Giọng Nói "Lâm ơi" Nổi Trực Tiếp Trên Tivi (kể cả khi tắt màn hình điện thoại!)
         if (snapshot.voiceHudBanner.isNotBlank()) {
             drawPill(
                 canvas = canvas,
                 paint = paint,
-                textPaint = textPaint,
+                textPaint = boldPaint,
                 x = 44f,
-                y = height - 104f,
-                label = ellipsizeText(snapshot.voiceHudBanner, textPaint, width - 130f),
-                bgColor = 0xF2042F2E.toInt(),
+                y = height - 52f,
+                label = ellipsizeText(snapshot.voiceHudBanner, boldPaint.apply { textSize = 16.5f }, width - 120f),
+                bgColor = 0xEB042F2E.toInt(),
                 borderColor = 0xFF2DD4BF.toInt(),
-                fontPx = 20f,
+                fontPx = 16.5f,
                 textColor = 0xFFCCFBF1.toInt(),
-                borderWidth = 3f
+                borderWidth = 2.2f
             )
         }
 
-        // 7. Thanh Hướng Dẫn Đáy Màn Hình Tivi
-        paint.color = 0xCC050811.toInt()
-        canvas.drawRect(0f, height - 48f, width.toFloat(), height.toFloat(), paint)
-        textPaint.color = 0xFF93C5FD.toInt()
-        textPaint.textSize = 16f
-        val pageInfo = if (cards.size > pageSize) " [Trang ${(focusedIdx / pageSize) + 1}/${((cards.size - 1) / pageSize) + 1}]" else ""
-        val footer = "🎙️ Tắt màn hình ĐT vẫn gọi 'Lâm ơi' · 🎮 Remote BT: D-Pad / OK / Phím 0-9 / CH±$pageInfo"
-        canvas.drawText(ellipsizeText(footer, textPaint, width - 88f), 44f, height - 18f, textPaint)
-
-        val baos = ByteArrayOutputStream(88 * 1024)
-        bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+        val baos = ByteArrayOutputStream(120 * 1024)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 86, baos)
         return baos.toByteArray()
     }
+
+    private fun drawOriginalTopRightGlassBar(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        width: Int,
+        snapshot: TvDashboardSnapshot
+    ) {
+        // Viên nang kính trên cùng bên phải (7 icon vector đồng bộ HomeScreen.kt)
+        val capW = 278f
+        val capH = 38f
+        val capLeft = width - 44f - capW
+        val capTop = 18f
+        val capRect = RectF(capLeft, capTop, capLeft + capW, capTop + capH)
+        paint.style = Paint.Style.FILL
+        paint.color = 0x580B1324
+        canvas.drawRoundRect(capRect, 20f, 20f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.1f
+        paint.color = 0x77FFFFFF
+        canvas.drawRoundRect(capRect, 20f, 20f, paint)
+
+        val iconColors = intArrayOf(
+            0xFF38BDF8.toInt(), 0xFF34D399.toInt(), 0xFFFFFFFF.toInt(),
+            0xFFF87171.toInt(), 0xFFFFFFFF.toInt(), 0xFF4ADE80.toInt(), 0xFFE2E8F0.toInt()
+        )
+        val step = capW / 7f
+        for (i in 0 until 7) {
+            val cx = capLeft + step * (i + 0.5f)
+            val cy = capTop + capH / 2f
+            paint.color = iconColors[i]
+            paint.strokeWidth = 1.8f
+            when (i) {
+                0 -> { // Grid layout icon
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawRoundRect(RectF(cx - 6f, cy - 6f, cx - 1f, cy - 1f), 1.5f, 1.5f, paint)
+                    canvas.drawRoundRect(RectF(cx + 1f, cy - 6f, cx + 6f, cy - 1f), 1.5f, 1.5f, paint)
+                    canvas.drawRoundRect(RectF(cx - 6f, cy + 1f, cx + 6f, cy + 6f), 1.5f, 1.5f, paint)
+                }
+                1 -> { // Eye visibility icon
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawOval(RectF(cx - 7f, cy - 4.5f, cx + 7f, cy + 4.5f), paint)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(cx, cy, 2.2f, paint)
+                }
+                2 -> { // Refresh arc
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawArc(RectF(cx - 6f, cy - 6f, cx + 6f, cy + 6f), 35f, 285f, false, paint)
+                }
+                3 -> { // Seasonal sparkle star
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawLine(cx - 6f, cy, cx + 6f, cy, paint)
+                    canvas.drawLine(cx, cy - 6f, cx, cy + 6f, paint)
+                    canvas.drawLine(cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f, paint)
+                }
+                4 -> { // Mountain picture frame
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawRoundRect(RectF(cx - 6.5f, cy - 5.5f, cx + 6.5f, cy + 5.5f), 2f, 2f, paint)
+                    canvas.drawLine(cx - 5f, cy + 4f, cx - 1f, cy - 1f, paint)
+                    canvas.drawLine(cx - 1f, cy - 1f, cx + 4.5f, cy + 4f, paint)
+                }
+                5 -> { // Connected Phone -> TV badge
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawRoundRect(RectF(cx - 4.5f, cy - 6.5f, cx + 4.5f, cy + 6.5f), 2f, 2f, paint)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(cx, cy + 4f, 1.2f, paint)
+                }
+                else -> { // Settings gear circle
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawCircle(cx, cy, 5.2f, paint)
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(cx, cy, 1.8f, paint)
+                }
+            }
+        }
+        paint.style = Paint.Style.FILL
+
+        // 2 viên thuốc kính mờ bên dưới thanh icon (y hệt HomeScreen.kt: Nguồn ảnh Mùa + Bing Hôm Nay & Tivi đang nối!)
+        val tvTag = snapshot.tvName.take(16)
+        val wpShort = ellipsizeText(activeWallpaperTitle, boldPaint.apply { textSize = 11f }, 220f)
+        val pill2Text = "$wpShort · $tvTag"
+        boldPaint.textSize = 11f
+        val p2W = boldPaint.measureText(pill2Text) + 22f
+        val p1Text = "Mùa + Đẹp mỗi ngày"
+        val p1W = boldPaint.measureText(p1Text) + 22f
+        val p2X = width - 44f - p2W
+        val p1X = p2X - 8f - p1W
+        drawPill(canvas, paint, boldPaint, p1X, 63f, p1Text, 0x660B1324, 0x557DD3FC, 11f, 0xFF7DD3FC.toInt(), 1f)
+        drawPill(canvas, paint, boldPaint, p2X, 63f, pill2Text, 0x660B1324, 0x664ADE80, 11f, 0xFFF8FAFC.toInt(), 1f)
+    }
+
+    private fun drawOriginalThreeRowTvHome(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        regPaint: Paint,
+        width: Int,
+        height: Int,
+        snapshot: TvDashboardSnapshot,
+        context: Context?
+    ) {
+        val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
+        val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+        val movies = cachedFeaturedMovies
+        val focRow = snapshot.homeRow.coerceIn(0, 2)
+        val focCol = snapshot.homeCol.coerceAtLeast(0)
+
+        // --- A. TOP-SHELF CINEMA SPOTLIGHT (Y HỆT TIVI & SHIELD GỐC!) ---
+        val (eyebrow, accentArgb, headline, ctaText, subInfo) = when (focRow) {
+            0 -> {
+                val idx = focCol.coerceIn(0, (channels.size - 1).coerceAtLeast(0))
+                val ch = channels.getOrNull(idx)
+                Quintuple(
+                    "TRUYỀN HÌNH TRỰC TIẾP · KÊNH #${idx + 1} · ${(ch?.group ?: "VTV QUỐC GIA").uppercase(Locale.ROOT)}",
+                    0xFFF87171.toInt(),
+                    ch?.title ?: "VTV1 HD",
+                    "▶ XEM TRỰC TIẾP",
+                    "2 luồng HD dự phòng tự đổi · Bấm phím số ${idx + 1} trên remote để mở tức thì"
+                )
+            }
+            1 -> {
+                if (matches.isNotEmpty()) {
+                    val m = matches.getOrNull(focCol.coerceIn(0, matches.size - 1)) ?: matches.first()
+                    Quintuple(
+                        "LỊCH BÓNG ĐÁ TRỰC TIẾP · ${m.tournament.ifBlank { " CẦU ĐỈNH CAO" }.uppercase(Locale.ROOT)}",
+                        0xFFFBBF24.toInt(),
+                        "${m.homeTeam} vs ${m.awayTeam}",
+                        "▶ XEM TRỰC TIẾP",
+                        "${m.kickoffTime} · BLV ${m.commentator.ifBlank { "Tiếng Việt HD" }}"
+                    )
+                } else {
+                    val mv = movies.getOrNull(focCol.coerceIn(0, (movies.size - 1).coerceAtLeast(0)))
+                    Quintuple(
+                        "KHO PHIM CHIẾU RẠP 4K · VIETSUB FHD",
+                        0xFFFBBF24.toInt(),
+                        mv?.title ?: "Rạp Phim Chiếu Rạp 4K",
+                        "▶ BẤM OK XEM PHIM",
+                        mv?.metaBadge()?.ifBlank { "Phim lẻ & Phim bộ tuyển chọn cập nhật mới mỗi ngày" }
+                            ?: "Phim lẻ & Phim bộ tuyển chọn cập nhật mới mỗi ngày"
+                    )
+                }
+            }
+            else -> {
+                val app = LIVING_ROOM_APPS.getOrNull(focCol.coerceIn(0, LIVING_ROOM_APPS.size - 1)) ?: LIVING_ROOM_APPS.first()
+                Quintuple(
+                    "ỨNG DỤNG PHÒNG KHÁCH · ${snapshot.tvName.uppercase(Locale.ROOT)}",
+                    0xFF34D399.toInt(),
+                    if (app.id == "youtube") "YouTube TV 4K" else "${app.title} · ${app.subtitle}",
+                    "▶ BẤM OK MỞ NGAY",
+                    "Truyền & phát trực tiếp toàn màn hình trên ${snapshot.tvName} · Hỗ trợ gọi giọng nói 'Lâm ơi'"
+                )
+            }
+        }
+
+        val ebW = drawPill(
+            canvas, paint, boldPaint,
+            x = 46f, y = 92f,
+            label = eyebrow,
+            bgColor = (accentArgb and 0x00FFFFFF) or 0x38000000,
+            borderColor = accentArgb,
+            fontPx = 11f,
+            textColor = accentArgb,
+            borderWidth = 1.1f
+        )
+        regPaint.textSize = 11.5f
+        regPaint.color = 0xAAFFFFFF.toInt()
+        canvas.drawText("· Cinema Glass", 46f + ebW + 8f, 111f, regPaint)
+
+        boldPaint.textSize = 33f
+        boldPaint.color = 0xFFFFFFFF.toInt()
+        canvas.drawText(ellipsizeText(headline, boldPaint, 780f), 46f, 152f, boldPaint)
+
+        val ctaW = drawPill(
+            canvas, paint, boldPaint,
+            x = 46f, y = 166f,
+            label = ctaText,
+            bgColor = 0x30FFFFFF,
+            borderColor = 0xAAFFFFFF.toInt(),
+            fontPx = 11.5f,
+            textColor = 0xFFFFFFFF.toInt(),
+            borderWidth = 1.1f
+        )
+        regPaint.textSize = 13f
+        regPaint.color = 0xD8FFFFFF.toInt()
+        canvas.drawText(ellipsizeText(subInfo, regPaint, 820f), 46f + ctaW + 14f, 185f, regPaint)
+
+        // --- B. HÀNG 1: TRUYỀN HÌNH TRỰC TIẾP · 47 KÊNH HD (6 THẺ KÍNH NỔI CÓ LOGO ĐÀI THẬT!) ---
+        val marginX = 44f
+        val contentW = width - marginX * 2f
+
+        val row1TitleY = 230f
+        paint.style = Paint.Style.FILL
+        paint.color = 0xFF38BDF8.toInt()
+        canvas.drawCircle(marginX + 5f, row1TitleY - 4f, 4f, paint)
+        boldPaint.textSize = 11.5f
+        boldPaint.color = 0xE0FFFFFF.toInt()
+        canvas.drawText("TRUYỀN HÌNH TRỰC TIẾP · ${channels.size} KÊNH HD", marginX + 16f, row1TitleY, boldPaint)
+
+        val chCols = 6
+        val chGap = 12f
+        val chW = (contentW - chGap * (chCols - 1)) / chCols
+        val chH = 88f
+        val chTop = 240f
+        val activeChCol = if (focRow == 0) focCol.coerceIn(0, (channels.size - 1).coerceAtLeast(0)) else 0
+        val chPageStart = (activeChCol / chCols) * chCols
+        val visibleChannels = channels.drop(chPageStart).take(chCols)
+
+        visibleChannels.forEachIndexed { idx, ch ->
+            val globalIdx = chPageStart + idx
+            val isFocused = (focRow == 0 && globalIdx == activeChCol)
+            val left = marginX + idx * (chW + chGap)
+            val rect = RectF(left, chTop, left + chW, chTop + chH)
+
+            paint.style = Paint.Style.FILL
+            paint.shader = LinearGradient(
+                left, chTop, left, chTop + chH,
+                if (isFocused) 0xEE1E3254.toInt() else 0xC40E1628.toInt(),
+                if (isFocused) 0xEA0E1A30.toInt() else 0xBC090E1B.toInt(),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(rect, 16f, 16f, paint)
+            paint.shader = null
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (isFocused) 2.8f else if (globalIdx == 0) 1.5f else 1.1f
+            paint.color = when {
+                isFocused -> 0xFF7DD3FC.toInt()
+                globalIdx == 0 -> 0xAAFDE047.toInt()
+                else -> 0x44FFFFFF
+            }
+            canvas.drawRoundRect(rect, 16f, 16f, paint)
+            paint.style = Paint.Style.FILL
+
+            // Vẽ Logo Đài Chính Thức (VTV1, VTV2, VTV3, VTV5, HTV7, HTV9, THVL1, SCTV...)
+            val logoBmp = loadChannelLogoBitmap(context, ch.id.ifBlank { ch.title })
+                ?: loadChannelLogoBitmap(context, ch.title)
+            if (logoBmp != null && !logoBmp.isRecycled) {
+                val maxLW = chW * 0.68f
+                val maxLH = 42f
+                val sc = kotlin.math.min(maxLW / logoBmp.width.toFloat(), maxLH / logoBmp.height.toFloat())
+                val lw = logoBmp.width * sc
+                val lh = logoBmp.height * sc
+                val lx = left + (chW - lw) / 2f
+                val ly = chTop + 11f + (maxLH - lh) / 2f
+                canvas.drawBitmap(logoBmp, null, RectF(lx, ly, lx + lw, ly + lh), paint)
+            } else {
+                val callSign = ch.title.replace(" HD", "", true).take(8)
+                val badgeRect = RectF(left + 20f, chTop + 13f, left + chW - 20f, chTop + 50f)
+                paint.color = if (callSign.startsWith("VTV", true)) 0xFF991B1B.toInt() else 0xFF0F766E.toInt()
+                canvas.drawRoundRect(badgeRect, 9f, 9f, paint)
+                boldPaint.textSize = 15.5f
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                val tw = boldPaint.measureText(callSign)
+                canvas.drawText(callSign, left + (chW - tw) / 2f, chTop + 37f, boldPaint)
+            }
+
+            // Tên kênh góc dưới trái + chấm Live góc dưới phải (y hệt TvChannelCard trong HomeScreen.kt!)
+            val labelText = if (globalIdx == 0) "★ ${ch.title}" else "${globalIdx + 1}. ${ch.title}"
+            boldPaint.textSize = 11.5f
+            boldPaint.color = if (globalIdx == 0) 0xFFFDE047.toInt() else 0xEEFFFFFF.toInt()
+            canvas.drawText(ellipsizeText(labelText, boldPaint, chW - 30f), left + 11f, chTop + chH - 12f, boldPaint)
+
+            paint.color = if (isFocused) 0xFF00E676.toInt() else 0xFFEF4444.toInt()
+            canvas.drawCircle(left + chW - 13f, chTop + chH - 16f, 4f, paint)
+        }
+
+        // --- C. HÀNG 2: LỊCH BÓNG ĐÁ TRỰC TIẾP (HOẶC PHIM CHIẾU RẠP 4K KHI CHƯA CÓ TRẬN) ---
+        val row2TitleY = 356f
+        paint.color = 0xFFF59E0B.toInt()
+        canvas.drawCircle(marginX + 5f, row2TitleY - 4f, 4f, paint)
+        boldPaint.textSize = 11.5f
+        boldPaint.color = 0xFFFDE68A.toInt()
+        val row2Header = if (matches.isNotEmpty()) {
+            "LỊCH BÓNG ĐÁ TRỰC TIẾP · ${matches.size} TRẬN"
+        } else {
+            "PHIM CHIẾU RẠP & ĐỀ XUẤT 4K MỚI NHẤT"
+        }
+        canvas.drawText(row2Header, marginX + 16f, row2TitleY, boldPaint)
+
+        val mCols = 4
+        val mGap = 14f
+        val mW = (contentW - mGap * (mCols - 1)) / mCols
+        val mH = 92f
+        val mTop = 366f
+
+        if (matches.isNotEmpty()) {
+            val activeMCol = if (focRow == 1) focCol.coerceIn(0, matches.size - 1) else 0
+            val mPageStart = (activeMCol / mCols) * mCols
+            matches.drop(mPageStart).take(mCols).forEachIndexed { idx, match ->
+                val globalIdx = mPageStart + idx
+                val isFocused = (focRow == 1 && globalIdx == activeMCol)
+                val left = marginX + idx * (mW + mGap)
+                val rect = RectF(left, mTop, left + mW, mTop + mH)
+
+                paint.style = Paint.Style.FILL
+                paint.shader = LinearGradient(
+                    left, mTop, left, mTop + mH,
+                    when {
+                        isFocused -> 0xEE1E3A8A.toInt()
+                        match.isLive -> 0xD23B1117.toInt()
+                        else -> 0xC4111D33.toInt()
+                    },
+                    0xC2090F1D.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                paint.shader = null
+
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = if (isFocused) 2.8f else 1.1f
+                paint.color = when {
+                    isFocused -> 0xFFFBBF24.toInt()
+                    match.isLive -> 0xAAEF4444.toInt()
+                    else -> 0x44FFFFFF
+                }
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                paint.style = Paint.Style.FILL
+
+                // Badge LIVE HH:mm + BLV
+                val badgeBg = if (match.isLive) 0xFFEF4444.toInt() else 0xFF0284C7.toInt()
+                val badgeLbl = if (match.isLive) "● LIVE ${match.kickoffTime}" else match.kickoffTime.ifBlank { "HÔM NAY" }
+                val bRect = RectF(left + 11f, mTop + 10f, left + 11f + boldPaint.apply { textSize = 10f }.measureText(badgeLbl) + 14f, mTop + 27f)
+                paint.color = badgeBg
+                canvas.drawRoundRect(bRect, 6f, 6f, paint)
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawText(badgeLbl, left + 18f, mTop + 22f, boldPaint)
+
+                val blv = match.commentator.ifBlank { "Kho Gà TV" }.take(16)
+                boldPaint.textSize = 10f
+                boldPaint.color = 0xFFFBBF24.toInt()
+                val blvW = boldPaint.measureText(blv)
+                canvas.drawText(blv, left + mW - 12f - blvW, mTop + 22f, boldPaint)
+
+                // Đội chủ nhà vs Đội khách + XEM ► (y hệt FootballMatchCardItem trong HomeScreen.kt!)
+                boldPaint.textSize = 14f
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawText(ellipsizeText(match.homeTeam, boldPaint, mW - 24f), left + 12f, mTop + 53f, boldPaint)
+
+                boldPaint.textSize = 12.5f
+                boldPaint.color = 0xFFBAE6FD.toInt()
+                canvas.drawText(ellipsizeText("vs ${match.awayTeam}", boldPaint, mW - 76f), left + 12f, mTop + 78f, boldPaint)
+
+                boldPaint.textSize = 10.5f
+                boldPaint.color = if (isFocused) 0xFF00E676.toInt() else 0xAAFFFFFF.toInt()
+                canvas.drawText("XEM ►", left + mW - 52f, mTop + 78f, boldPaint)
+            }
+        } else {
+            val fallbackMovies = if (movies.isNotEmpty()) movies else listOf(
+                DuyBoxMovieCatalogEngine.MovieSummary("avengers", "Avengers: Ngày Tận Thế", "Avengers", "", "", 2026, "FHD", "Vietsub", "Full", false, "KKPhim"),
+                DuyBoxMovieCatalogEngine.MovieSummary("endgame", "Bức Họa Ác Mộng", "Nightmare", "", "", 2026, "FHD", "Vietsub", "Full", false, "KKPhim"),
+                DuyBoxMovieCatalogEngine.MovieSummary("tau", "Tàu Buôn Người", "Cargo", "", "", 2026, "FHD", "Vietsub", "Full", false, "KKPhim"),
+                DuyBoxMovieCatalogEngine.MovieSummary("hope", "Hope: Vùng Tử Địa", "Hope", "", "", 2026, "FHD", "Vietsub", "Full", false, "KKPhim")
+            )
+            val activeMCol = if (focRow == 1) focCol.coerceIn(0, fallbackMovies.size - 1) else 0
+            val mPageStart = (activeMCol / mCols) * mCols
+            fallbackMovies.drop(mPageStart).take(mCols).forEachIndexed { idx, mv ->
+                val globalIdx = mPageStart + idx
+                val isFocused = (focRow == 1 && globalIdx == activeMCol)
+                val left = marginX + idx * (mW + mGap)
+                val rect = RectF(left, mTop, left + mW, mTop + mH)
+
+                paint.style = Paint.Style.FILL
+                val cachedPoster = DuyBoxMovieCatalogEngine.peekCachedPosterAndroidBitmap(mv.posterUrl)
+                if (cachedPoster != null && !cachedPoster.isRecycled) {
+                    val save = canvas.save()
+                    val clip = Rect(left.toInt(), mTop.toInt(), (left + mW).toInt(), (mTop + mH).toInt())
+                    canvas.clipRect(clip)
+                    canvas.drawBitmap(cachedPoster, null, rect, paint)
+                    paint.shader = LinearGradient(left, mTop, left, mTop + mH, 0x77090F1D, 0xEE060B14.toInt(), Shader.TileMode.CLAMP)
+                    canvas.drawRect(rect, paint)
+                    paint.shader = null
+                    canvas.restoreToCount(save)
+                } else {
+                    paint.shader = LinearGradient(left, mTop, left, mTop + mH, 0xCC1E293B.toInt(), 0xCC090F1D.toInt(), Shader.TileMode.CLAMP)
+                    canvas.drawRoundRect(rect, 16f, 16f, paint)
+                    paint.shader = null
+                }
+
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = if (isFocused) 2.8f else 1.1f
+                paint.color = if (isFocused) 0xFFFBBF24.toInt() else 0x44FFFFFF
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                paint.style = Paint.Style.FILL
+
+                val qLbl = mv.quality.ifBlank { "FHD 4K" }
+                val bRect = RectF(left + 11f, mTop + 10f, left + 11f + boldPaint.apply { textSize = 10f }.measureText(qLbl) + 14f, mTop + 27f)
+                paint.color = 0xFFD97706.toInt()
+                canvas.drawRoundRect(bRect, 6f, 6f, paint)
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawText(qLbl, left + 18f, mTop + 22f, boldPaint)
+
+                boldPaint.textSize = 14f
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                canvas.drawText(ellipsizeText(mv.title, boldPaint, mW - 24f), left + 12f, mTop + 55f, boldPaint)
+
+                boldPaint.textSize = 11.5f
+                boldPaint.color = 0xFFFDE68A.toInt()
+                val yrStr = if (mv.year > 1900) mv.year.toString() else "2026"
+                canvas.drawText("Vietsub · $yrStr", left + 12f, mTop + 78f, boldPaint)
+
+                boldPaint.textSize = 10.5f
+                boldPaint.color = if (isFocused) 0xFF00E676.toInt() else 0xAAFFFFFF.toInt()
+                canvas.drawText("XEM ►", left + mW - 52f, mTop + 78f, boldPaint)
+            }
+        }
+
+        // --- D. HÀNG 3: ỨNG DỤNG PHÒNG KHÁCH (THẺ ĐẦU TIÊN LÀ YOUTUBE TRẮNG ĐỎ Y HỆT TIVI & SHIELD GỐC!) ---
+        val row3TitleY = 486f
+        paint.color = 0xFF34D399.toInt()
+        canvas.drawCircle(marginX + 5f, row3TitleY - 4f, 4f, paint)
+        boldPaint.textSize = 11.5f
+        boldPaint.color = 0xFFA7F3D0.toInt()
+        canvas.drawText("ỨNG DỤNG PHÒNG KHÁCH · GIỮ OK ĐỂ ẨN/QUẢN LÝ", marginX + 16f, row3TitleY, boldPaint)
+
+        val aCols = 6
+        val aGap = 12f
+        val aW = (contentW - aGap * (aCols - 1)) / aCols
+        val aH = 84f
+        val aTop = 496f
+
+        LIVING_ROOM_APPS.take(aCols).forEachIndexed { idx, app ->
+            val isFocused = (focRow == 2 && focCol == idx)
+            val left = marginX + idx * (aW + aGap)
+            val rect = RectF(left, aTop, left + aW, aTop + aH)
+
+            paint.style = Paint.Style.FILL
+            if (app.id == "youtube") {
+                // Thẻ YouTube nền trắng sứ + nút Play đỏ tươi + chữ YouTube đậm đúng 100% ảnh chụp Tivi & SHIELD gốc!
+                paint.color = if (isFocused) 0xFFFFFFFF.toInt() else 0xEAFFFFFF.toInt()
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                val iconLeft = left + 26f
+                val iconTop = aTop + (aH - 26f) / 2f
+                paint.color = 0xFFFF0000.toInt()
+                canvas.drawRoundRect(RectF(iconLeft, iconTop, iconLeft + 36f, iconTop + 26f), 7f, 7f, paint)
+                val tri = Path().apply {
+                    moveTo(iconLeft + 14f, iconTop + 7f)
+                    lineTo(iconLeft + 14f, iconTop + 19f)
+                    lineTo(iconLeft + 25f, iconTop + 13f)
+                    close()
+                }
+                paint.color = 0xFFFFFFFF.toInt()
+                canvas.drawPath(tri, paint)
+                boldPaint.textSize = 18.5f
+                boldPaint.color = 0xFF1E293B.toInt()
+                canvas.drawText("YouTube", iconLeft + 44f, aTop + aH / 2f + 6.5f, boldPaint)
+            } else if (app.id == "duytv_cinema") {
+                paint.color = if (isFocused) 0xEE172554.toInt() else 0xC80F172A.toInt()
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                boldPaint.textSize = 21f
+                val dW = boldPaint.measureText("DUY")
+                val tW = boldPaint.measureText("TV")
+                val startX = left + (aW - (dW + tW)) / 2f
+                boldPaint.color = 0xFFE50914.toInt()
+                canvas.drawText("DUY", startX, aTop + 40f, boldPaint)
+                boldPaint.color = 0xFF38BDF8.toInt()
+                canvas.drawText("TV", startX + dW, aTop + 40f, boldPaint)
+                drawPill(
+                    canvas, paint, boldPaint,
+                    x = left + (aW - 84f) / 2f, y = aTop + 48f,
+                    label = "4K CINEMA",
+                    bgColor = 0x3338BDF8,
+                    borderColor = 0xFF38BDF8.toInt(),
+                    fontPx = 9.5f,
+                    textColor = 0xFF38BDF8.toInt(),
+                    borderWidth = 1f
+                )
+            } else {
+                val bg = when (app.id) {
+                    "theater" -> 0xC82E1035.toInt()
+                    "series" -> 0xC80F2942.toInt()
+                    "bolero" -> 0xC8331B0B.toInt()
+                    else -> 0xC8162033.toInt()
+                }
+                paint.color = if (isFocused) (bg or 0xEE000000.toInt()) else bg
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                boldPaint.textSize = 15.5f
+                boldPaint.color = 0xFFFFFFFF.toInt()
+                val tw = boldPaint.measureText(app.title)
+                canvas.drawText(app.title, left + (aW - tw) / 2f, aTop + 40f, boldPaint)
+                regPaint.textSize = 11f
+                regPaint.color = 0xFF93C5FD.toInt()
+                val sw = regPaint.measureText(app.subtitle)
+                canvas.drawText(app.subtitle, left + (aW - sw) / 2f, aTop + 61f, regPaint)
+            }
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (isFocused) 3f else 1.1f
+            paint.color = if (isFocused) 0xFF7DD3FC.toInt() else 0x44FFFFFF
+            canvas.drawRoundRect(rect, 16f, 16f, paint)
+            paint.style = Paint.Style.FILL
+        }
+
+        // Dòng chân trang mỏng tinh tế chuẩn phòng khách (không dùng thanh đen dày thô)
+        regPaint.textSize = 12f
+        regPaint.color = 0xAA93C5FD.toInt()
+        val lockInfo = "Đang kết nối: ${snapshot.tvName} · ${snapshot.remoteLabel} · Phím 1-9 mở kênh tức thì · Gọi 'Lâm ơi' kể cả khi tắt màn hình ĐT"
+        canvas.drawText(ellipsizeText(lockInfo, regPaint, contentW), marginX, height - 16f, regPaint)
+    }
+
+    private fun drawSubGridScreen(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        width: Int,
+        height: Int,
+        snapshot: TvDashboardSnapshot
+    ) {
+        val cards = snapshot.cards
+        val focusedIdx = snapshot.cursor.contentIndex.coerceIn(0, (cards.size - 1).coerceAtLeast(0))
+        val heroCard = cards.getOrNull(focusedIdx) ?: cards.firstOrNull()
+
+        val eyebrow = if (snapshot.activeTabIdx == 2) "KHO PHIM 4K · BẤM BACK ĐỂ VỀ MÀN HÌNH CHÍNH 3 KỆ" else "BẢNG KÊNH TRUYỀN HÌNH HD"
+        drawPill(canvas, paint, boldPaint, 44f, 84f, eyebrow, 0x44E50914, 0xFFF87171.toInt(), 11.5f, 0xFFFECACA.toInt())
+
+        boldPaint.textSize = 30f
+        boldPaint.color = 0xFFFFFFFF.toInt()
+        canvas.drawText(ellipsizeText(heroCard?.title ?: "DUYTV 4K", boldPaint, 780f), 44f, 138f, boldPaint)
+
+        var ctaX = 44f
+        ctaX += drawPill(canvas, paint, boldPaint, ctaX, 150f, "▶ BẤM OK PHÁT NGAY", 0xFFE50914.toInt(), 0xFFFFFFFF.toInt(), 12.5f) + 10f
+        snapshot.filterLabels.take(5).forEachIndexed { idx, lbl ->
+            val sel = idx == snapshot.selectedFilterIdx
+            val foc = snapshot.cursor.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && snapshot.cursor.filterIndex == idx
+            ctaX += drawPill(
+                canvas, paint, boldPaint, ctaX, 150f, lbl,
+                if (sel) 0xCC0284C7.toInt() else 0x88162033.toInt(),
+                if (foc) 0xFF00E5FF.toInt() else if (sel) 0xFF7DD3FC.toInt() else 0x55FFFFFF,
+                12f, borderWidth = if (foc) 2.8f else 1.1f
+            ) + 8f
+        }
+
+        val gridTopY = 198f
+        val cols = 4
+        val pageSize = 8
+        val pageStart = (focusedIdx / pageSize) * pageSize
+        val pageItems = cards.drop(pageStart).take(pageSize)
+        val gapX = 16f
+        val gapY = 16f
+        val cardW = (width - 88f - gapX * (cols - 1)) / cols
+        val cardH = ((height - 44f - gridTopY) - gapY) / 2f
+
+        pageItems.forEachIndexed { localIdx, item ->
+            val globalIdx = pageStart + localIdx
+            val col = localIdx % cols
+            val row = localIdx / cols
+            val left = 44f + col * (cardW + gapX)
+            val top = gridTopY + row * (cardH + gapY)
+            val rect = RectF(left, top, left + cardW, top + cardH)
+            val isCardFocused = snapshot.cursor.zone == BluetoothRemoteEngine.ZONE_CONTENT && globalIdx == focusedIdx
+
+            paint.style = Paint.Style.FILL
+            val cachedPoster = DuyBoxMovieCatalogEngine.peekCachedPosterAndroidBitmap(item.posterUrl)
+            if (cachedPoster != null && !cachedPoster.isRecycled) {
+                val save = canvas.save()
+                val clipRect = Rect(left.toInt(), top.toInt(), (left + cardW).toInt(), (top + cardH).toInt())
+                canvas.clipRect(clipRect)
+                canvas.drawBitmap(cachedPoster, null, rect, paint)
+                paint.shader = LinearGradient(left, top + cardH * 0.35f, left, top + cardH, 0x10000000, 0xEE040812.toInt(), Shader.TileMode.CLAMP)
+                canvas.drawRect(rect, paint)
+                paint.shader = null
+                canvas.restoreToCount(save)
+            } else {
+                paint.shader = LinearGradient(left, top, left + cardW, top + cardH, item.accentArgb, 0xDD0F172A.toInt(), Shader.TileMode.CLAMP)
+                canvas.drawRoundRect(rect, 16f, 16f, paint)
+                paint.shader = null
+            }
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (isCardFocused) 3.8f else 1.2f
+            paint.color = if (isCardFocused) 0xFF00E5FF.toInt() else 0x55FFFFFF
+            canvas.drawRoundRect(rect, 16f, 16f, paint)
+            paint.style = Paint.Style.FILL
+
+            if (item.badge.isNotBlank()) {
+                drawPill(canvas, paint, boldPaint, left + 10f, top + 10f, item.badge.take(16), 0xCC090D16.toInt(), 0x6638BDF8, 12f)
+            }
+            boldPaint.color = 0xFFFFFFFF.toInt()
+            boldPaint.textSize = 17.5f
+            canvas.drawText(ellipsizeText(item.title, boldPaint, cardW - 20f), left + 10f, top + cardH - 30f, boldPaint)
+            boldPaint.color = 0xFFCBD5E1.toInt()
+            boldPaint.textSize = 13f
+            canvas.drawText(ellipsizeText(item.subtitle, boldPaint, cardW - 20f), left + 10f, top + cardH - 11f, boldPaint)
+        }
+    }
+
+    private data class Quintuple<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
 
     private fun drawPill(
         canvas: Canvas,

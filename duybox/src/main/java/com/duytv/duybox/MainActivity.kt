@@ -1224,26 +1224,34 @@ internal fun DuyBoxUltraHome(
             val selectTvTarget: (String, String) -> Unit = { ip, friendly ->
                 val cleanName = WirelessTvCastEngine.friendlyTvName(ip, friendly)
                 WirelessTvCastEngine.setActiveTarget(context, ip, cleanName, lockCurrentSession = true)
-                activeTargetIp = ip
+                val normIp = WirelessTvCastEngine.getActiveTargetIp(context)
+                activeTargetIp = normIp
                 activeTargetName = cleanName
                 sessionLocked = true
                 scope.launch {
                     knownTvsStatus = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
                     activeTvLive = WirelessTvCastEngine.pollActiveTvStatus(context)
-                    // Khi bấm kết nối tới Tivi hoặc TV Box bất kỳ -> tự động truyền nguyên màn hình DUYTV Cinema Glass 16:9 lên Tivi đó ngay!
-                    if (ip != WirelessTvCastEngine.LOCAL_HOST_IP && !activeTvLive.playing) {
-                        val (_, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
-                            context = context,
-                            silentIfBusy = true,
-                            explicitTargetIp = ip
-                        )
-                        if (projMsg.isNotBlank()) statusBanner = projMsg
+                    // Khi bấm kết nối tới Tivi hoặc TV Box bất kỳ -> tự động truyền nguyên màn hình Tivi/SHIELD gốc (3 kệ + ảnh nền mùa) lên Tivi đó ngay!
+                    if (normIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val liveTarget = withContext(Dispatchers.IO) {
+                            com.duytv.duybox.engine.GoogleCastV2Client.queryLiveStatusViaCastV2(normIp)
+                        }
+                        val isPlayingRealVideo = (liveTarget?.playerState == "PLAYING" || liveTarget?.playerState == "BUFFERING") &&
+                            !liveTarget.contentId.contains("/tvbox-screen.jpg")
+                        if (!isPlayingRealVideo) {
+                            val (_, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                                context = context,
+                                silentIfBusy = false,
+                                explicitTargetIp = normIp
+                            )
+                            if (projMsg.isNotBlank()) statusBanner = projMsg
+                        }
                     }
                 }
-                statusBanner = if (ip == WirelessTvCastEngine.LOCAL_HOST_IP) {
+                statusBanner = if (normIp == WirelessTvCastEngine.LOCAL_HOST_IP) {
                     "📱 Đã chọn phát trực tiếp trên máy này"
                 } else {
-                    "🟢 Đã khóa kết nối $cleanName ($ip) & đang truyền màn hình DUYTV Cinema Glass lên Tivi!"
+                    "🟢 Đã kết nối $cleanName ($normIp) & tự truyền màn hình DUYTV gốc lên Tivi!"
                 }
             }
 
@@ -2702,113 +2710,13 @@ private fun TvBoxLauncherContent(
     onOpenLiveTab: () -> Unit,
     onSelectChannel: (QuickChannelCard) -> Unit
 ) {
-    val isLocal = activeTargetIp == WirelessTvCastEngine.LOCAL_HOST_IP
-    val hasHdmi = externalTv != null
-    val heroTitle = activeTvLive.title.ifBlank { "Siêu TV Box · Truyền Hình HD · Kho Phim & YouTube" }
-    val heroSub = when {
-        hasHdmi && isLocal ->
-            "Đang xuất thẳng 16:9 qua cáp USB-C to HDMI (${externalTv!!.resolutionLabel()} · $platformBadge)"
-        !isLocal && activeTvLive.playing ->
-            "Đang phát trực tiếp trên $activeTargetName (${activeTvLive.wifiHealthBadge().ifBlank { activeTargetIp }})"
-        !isLocal && isTargetReachable ->
-            "Đã kết nối $activeTargetName ($activeTargetIp) · Bấm Kênh, Phim hoặc Mở YouTube mặc định bên dưới"
-        !isLocal ->
-            "$activeTargetName ($activeTargetIp) đang chờ bật — bấm kênh hoặc phim bất kỳ để tự đánh thức Tivi"
-        else ->
-            "Chọn Tivi Wi-Fi hoặc cắm cáp USB-C to HDMI để phát Truyền hình, Kho Phim & YouTube!"
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. BANNER CHÍNH GỌN RÕ RÀNG: 3 NÚT TRỌNG TÂM (TRUYỀN HÌNH · KHO PHIM · YOUTUBE MẶC ĐỊNH)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF1E1B4B), Color(0xFF172554), Color(0xFF0F172A))
-                    )
-                )
-                .border(1.dp, Color(0x4460A5FA), RoundedCornerShape(16.dp))
-                .padding(horizontal = 14.dp, vertical = 11.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0x330284C7))
-                            .border(1.dp, Color(0x7738BDF8), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "⚡ 120FPS · DUYTV CINEMA GLASS",
-                            color = Color(0xFF7DD3FC),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-                Text(
-                    text = heroTitle,
-                    color = Color.White,
-                    fontSize = if (uiFormTier == UiFormTier.LARGE_TABLET) 20.sp else 17.sp,
-                    fontWeight = FontWeight.Black,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = heroSub,
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 11.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
-                ) {
-                    HeroPillButton(
-                        label = "📡 Xem Truyền Hình",
-                        bgColor = Color(0xFF0284C7),
-                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 0,
-                        onClick = onOpenLiveTab
-                    )
-                    HeroPillButton(
-                        label = "🎬 Vào Kho Phim",
-                        bgColor = Color(0xFFD97706),
-                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 1,
-                        onClick = { onOpenMovieCategory(com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW) }
-                    )
-                    HeroPillButton(
-                        label = "▶️ Mở YouTube",
-                        bgColor = Color(0xFFDC2626),
-                        borderColor = Color(0x88FCA5A5),
-                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 2,
-                        onClick = onOpenRealYouTube
-                    )
-                    HeroPillButton(
-                        label = if (isProjectingToTv) "🟢 Đang Chiếu Lên TV" else "📺 Chiếu Lên Tivi",
-                        bgColor = if (isProjectingToTv) Color(0xFF059669) else Color(0xFF4F46E5),
-                        isRemoteFocused = cursorState.cursorVisible && cursorState.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && cursorState.filterIndex == 3,
-                        onClick = onOpenProjectionPanel
-                    )
-                }
-            }
-        }
-
-        // 1B. MA TRẬN ĐA TIVI ĐỘC LẬP (1 ĐIỆN THOẠI -> 2..4 TIVI SONG SONG) & KHÓA RIÊNG REMOTE BLUETOOTH CHO TỪNG TIVI!
+        // 1. MA TRẬN ĐA TIVI ĐỘC LẬP (1 ĐIỆN THOẠI -> 2..4 TIVI SONG SONG) & KHÓA RIÊNG REMOTE BLUETOOTH CHO TỪNG TIVI!
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         val lockedRooms by BluetoothRemoteEngine.lockedRoomsFlow.collectAsState()
@@ -2871,6 +2779,28 @@ private fun TvBoxLauncherContent(
                             maxLines = 1,
                             modifier = Modifier.clickable { onSelectTvQuick(tv.ip, tv.friendlyName) }
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF065F46))
+                                .clickable {
+                                    scope.launch {
+                                        DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                                            context = context,
+                                            silentIfBusy = false,
+                                            explicitTargetIp = tv.ip
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "📺 Chiếu",
+                                color = Color.White,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
