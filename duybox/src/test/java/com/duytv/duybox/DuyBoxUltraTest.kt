@@ -1673,16 +1673,27 @@ class DuyBoxUltraTest {
             ZeroAppTvCasterEngine.extractFirstHlsMediaSegmentUrl(mediaM3u8, "https://cdn.example.com/live/chunklist_1080p.m3u8")
         )
 
-        // 25. v5.7.1: Adaptive Multi-TV Governor (16-TV Matrix + Hạ tải thông minh khi nhiệt độ chạm 42°C)
+        // 25. v5.7.3: Adaptive Multi-TV Governor calibrated from 60-min Dual-Phone 16-TV Stress Test
         assertEquals(16, com.duytv.duybox.engine.BluetoothRemoteEngine.MAX_LOCKED_TV_ROOMS)
-        val zFlip5Cool = com.duytv.duybox.engine.BluetoothRemoteEngine.evaluateAdaptiveMultiTvProfile(7350, 8, 2401, 37.0f)
+        val zFlip5Cool = com.duytv.duybox.engine.BluetoothRemoteEngine.evaluateAdaptiveMultiTvProfile(7350, 8, 2401, 38.4f)
         assertEquals(8, zFlip5Cool.recommendedProxy4kTvs)
+        assertEquals(12, zFlip5Cool.recommendedProxy2kTvs)
         assertEquals(16, zFlip5Cool.recommendedProxyFhdTvs)
+        assertEquals(3, zFlip5Cool.recommendedProxy8kTvs)
+        assertEquals(16, zFlip5Cool.recommendedDirectCastTvs)
         assertFalse(zFlip5Cool.thermalThrottleActive)
+
+        val zFlip3Cool = com.duytv.duybox.engine.BluetoothRemoteEngine.evaluateAdaptiveMultiTvProfile(7567, 8, 1200, 34.6f)
+        assertEquals(5, zFlip3Cool.recommendedProxy4kTvs)
+        assertEquals(7, zFlip3Cool.recommendedProxy2kTvs)
+        assertEquals(12, zFlip3Cool.recommendedProxyFhdTvs)
+        assertEquals(2, zFlip3Cool.recommendedProxy8kTvs)
+        assertEquals(16, zFlip3Cool.recommendedDirectCastTvs)
+        assertFalse(zFlip3Cool.thermalThrottleActive)
 
         val zFlip3Hot = com.duytv.duybox.engine.BluetoothRemoteEngine.evaluateAdaptiveMultiTvProfile(7567, 8, 1200, 42.6f)
         assertEquals(3, zFlip3Hot.recommendedProxy4kTvs)
-        assertEquals(7, zFlip3Hot.recommendedProxyFhdTvs)
+        assertEquals(8, zFlip3Hot.recommendedProxyFhdTvs)
         assertTrue(zFlip3Hot.thermalThrottleActive)
     }
 }

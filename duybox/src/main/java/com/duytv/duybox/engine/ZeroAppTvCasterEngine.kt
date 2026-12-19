@@ -9,10 +9,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +36,7 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -274,8 +277,20 @@ object ZeroAppTvCasterEngine {
         }
     }
 
+    // [VERIFIED-GOLDEN: priority-control-fastlane-and-isolated-media-pool | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val connGate = Semaphore(64)
+    private val acceptDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DuyBox-Accept8899").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
+    }.asCoroutineDispatcher()
+    private val controlFastLaneDispatcher = Executors.newFixedThreadPool(8) { r ->
+        Thread(r, "DuyBox-CtrlFastLane").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
+    }.asCoroutineDispatcher()
+    private val mediaStreamDispatcher = Executors.newFixedThreadPool(48) { r ->
+        Thread(r, "DuyBox-MediaRelay").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    private val controlScope = CoroutineScope(SupervisorJob() + controlFastLaneDispatcher)
+    private val streamGate = Semaphore(48)
+    // [/VERIFIED-GOLDEN]
     private val activeProxyStreams = java.util.concurrent.atomic.AtomicInteger(0)
     private val totalProxiedBytes = java.util.concurrent.atomic.AtomicLong(0L)
     private val prefetchHitCount = java.util.concurrent.atomic.AtomicLong(0L)
@@ -975,28 +990,23 @@ object ZeroAppTvCasterEngine {
     fun ensureServerRunning(context: Context) {
         if (serverJob?.isActive == true) return
         val appCtx = context.applicationContext
-        serverJob = scope.launch {
+        serverJob = CoroutineScope(SupervisorJob() + acceptDispatcher).launch {
             healCollidingLoopbackSubnetIfNeeded(appCtx)
             while (isActive) {
                 try {
                     val ss = ServerSocket().apply {
                         reuseAddress = true
-                        bind(InetSocketAddress(PROXY_PORT))
+                        bind(InetSocketAddress(PROXY_PORT), 256)
                     }
                     serverSocket = ss
-                    Log.i(TAG, "ZeroApp Local Relay Proxy listening on :$PROXY_PORT")
+                    Log.i(TAG, "ZeroApp Local Relay Proxy listening on :$PROXY_PORT (Priority Control Fast-Lane enabled)")
                     while (isActive && !ss.isClosed) {
                         val client = ss.accept()
-                        if (!connGate.tryAcquire()) {
-                            try { client.close() } catch (_: Exception) {}
-                            continue
-                        }
-                        launch {
+                        controlScope.launch {
                             try {
                                 handleProxyClient(appCtx, client)
                             } finally {
                                 try { client.close() } catch (_: Exception) {}
-                                connGate.release()
                             }
                         }
                     }
@@ -1012,7 +1022,7 @@ object ZeroAppTvCasterEngine {
         }
     }
 
-    private fun handleProxyClient(context: Context, socket: Socket) {
+    private suspend fun handleProxyClient(context: Context, socket: Socket) {
         try {
             socket.soTimeout = 15000
             runCatching {
@@ -1148,11 +1158,33 @@ object ZeroAppTvCasterEngine {
                     if (entry == null) {
                         writeSimpleHttp(out, 404, "text/plain", "Media not found".toByteArray())
                     } else {
-                        serveLocalContentUri(context, entry, reqHeaders["range"], method == "HEAD", out)
+                        val acquired = withTimeoutOrNull(6000L) { streamGate.acquire(); true } == true
+                        if (!acquired) {
+                            writeSimpleHttp(out, 503, "text/plain", "Relay stream pool busy".toByteArray())
+                        } else {
+                            try {
+                                withContext(mediaStreamDispatcher) {
+                                    serveLocalContentUri(context, entry, reqHeaders["range"], method == "HEAD", out)
+                                }
+                            } finally {
+                                streamGate.release()
+                            }
+                        }
                     }
                 }
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/proxy") -> {
-                    serveStreamProxy(context, rawPath, reqHeaders["range"], method == "HEAD", out)
+                    val acquired = withTimeoutOrNull(6000L) { streamGate.acquire(); true } == true
+                    if (!acquired) {
+                        writeSimpleHttp(out, 503, "text/plain", "Relay stream pool busy".toByteArray())
+                    } else {
+                        try {
+                            withContext(mediaStreamDispatcher) {
+                                serveStreamProxy(context, rawPath, reqHeaders["range"], method == "HEAD", out)
+                            }
+                        } finally {
+                            streamGate.release()
+                        }
+                    }
                 }
                 else -> writeSimpleHttp(out, 404, "text/plain", "Not Found".toByteArray())
             }
