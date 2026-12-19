@@ -147,9 +147,28 @@ object WirelessTvCastEngine {
         }
     }
 
-    fun getActiveTargetIp(context: Context): String =
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_TARGET_IP, LOCAL_HOST_IP).orEmpty().ifBlank { LOCAL_HOST_IP }
+    private val IPV4_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+
+    internal fun isValidIpv4OrLocal(raw: String?): Boolean {
+        val clean = raw?.trim().orEmpty()
+        return clean == LOCAL_HOST_IP || IPV4_REGEX.matches(clean)
+    }
+
+    fun getActiveTargetIp(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val rawIp = prefs.getString(KEY_TARGET_IP, LOCAL_HOST_IP).orEmpty().trim().ifBlank { LOCAL_HOST_IP }
+        if (isValidIpv4OrLocal(rawIp)) return rawIp
+        // Tự khử địa chỉ IPv6 thô (vd: fddb:fa74:...) do NsdManager Android 14/15 từng lưu nhầm và ánh xạ về IPv4 chuẩn!
+        val savedName = prefs.getString(KEY_TARGET_NAME, "").orEmpty()
+        val mappedIpv4 = when {
+            savedName.contains("SHARP", true) || savedName.contains("AQUOS", true) ->
+                CecAndTvControlBridge.getSharpTvIp(context).trim().takeIf { isValidIpv4OrLocal(it) } ?: "192.168.1.169"
+            savedName.contains("SHIELD", true) -> "192.168.1.218"
+            else -> LOCAL_HOST_IP
+        }
+        prefs.edit().putString(KEY_TARGET_IP, mappedIpv4).apply()
+        return mappedIpv4
+    }
 
     fun getActiveTargetName(context: Context): String {
         val ip = getActiveTargetIp(context)
@@ -278,10 +297,19 @@ object WirelessTvCastEngine {
         dialAppBaseUrl: String? = null,
         lockCurrentSession: Boolean = true
     ) {
-        val cleanIp = ip.trim().ifBlank { LOCAL_HOST_IP }
+        val rawClean = ip.trim().ifBlank { LOCAL_HOST_IP }
+        val cleanIp = if (isValidIpv4OrLocal(rawClean)) {
+            rawClean
+        } else if (name.contains("SHARP", true) || name.contains("AQUOS", true)) {
+            CecAndTvControlBridge.getSharpTvIp(context).trim().takeIf { isValidIpv4OrLocal(it) } ?: "192.168.1.169"
+        } else if (name.contains("SHIELD", true)) {
+            "192.168.1.218"
+        } else {
+            LOCAL_HOST_IP
+        }
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val remembered = getRememberedIps(context).toMutableSet()
-        if (cleanIp != LOCAL_HOST_IP) remembered.add(cleanIp)
+        if (cleanIp != LOCAL_HOST_IP && isValidIpv4OrLocal(cleanIp)) remembered.add(cleanIp)
         val cached = cachedProfilesByIp[cleanIp]
         val effDlna = dlnaControlUrl ?: cached?.dlnaControlUrl
         val effUdn = udn ?: cached?.udn?.takeIf { it.isNotBlank() }
@@ -667,11 +695,13 @@ object WirelessTvCastEngine {
     fun getRememberedIps(context: Context): Set<String> {
         val saved = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_REMEMBERED_IPS, emptySet()).orEmpty()
-        return saved + setOf("192.168.1.218", "192.168.1.169")
+            .map { it.trim() }
+            .filter { isValidIpv4OrLocal(it) && it != LOCAL_HOST_IP }
+        return saved.toSet() + setOf("192.168.1.218", "192.168.1.169")
     }
 
     fun rememberDiscoveredIps(context: Context, ips: Collection<String>) {
-        val valid = ips.map { it.trim() }.filter { it.isNotEmpty() && it != LOCAL_HOST_IP }
+        val valid = ips.map { it.trim() }.filter { isValidIpv4OrLocal(it) && it != LOCAL_HOST_IP }
         if (valid.isEmpty()) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val merged = getRememberedIps(context).toMutableSet().apply { addAll(valid) }
@@ -879,9 +909,29 @@ object WirelessTvCastEngine {
                             nsd.resolveService(service, object : NsdManager.ResolveListener {
                                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                                 override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                                    // Android 14/15 (API 34+): hostAddresses trả về [Inet6Address, Inet4Address] -> BẮT BUỘC lọc lấy Inet4Address chuẩn!
+                                    val ipv4FromList = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                        runCatching {
+                                            serviceInfo.hostAddresses
+                                                .filterIsInstance<Inet4Address>()
+                                                .firstOrNull { !it.isLoopbackAddress }
+                                                ?.hostAddress
+                                        }.getOrNull()
+                                    } else null
                                     @Suppress("DEPRECATION")
-                                    val host = serviceInfo.host?.hostAddress
-                                    if (!host.isNullOrBlank()) {
+                                    val legacyHost = serviceInfo.host
+                                    val ipv4Direct = ipv4FromList
+                                        ?: (legacyHost as? Inet4Address)?.takeIf { !it.isLoopbackAddress }?.hostAddress
+                                        ?: legacyHost?.hostName?.takeIf { it.isNotBlank() && !it.contains(":") }?.let { hn ->
+                                            runCatching {
+                                                java.net.InetAddress.getAllByName(hn)
+                                                    .filterIsInstance<Inet4Address>()
+                                                    .firstOrNull { !it.isLoopbackAddress }
+                                                    ?.hostAddress
+                                            }.getOrNull()
+                                        }
+                                    val host = ipv4Direct?.trim().orEmpty()
+                                    if (isValidIpv4OrLocal(host) && host != LOCAL_HOST_IP && host != phoneIp) {
                                         discoveredIps.add(host)
                                         val fn = serviceInfo.attributes["fn"]?.let { String(it, Charsets.UTF_8).trim() }.orEmpty()
                                         val md = serviceInfo.attributes["md"]?.let { String(it, Charsets.UTF_8).trim() }.orEmpty()
@@ -1173,13 +1223,17 @@ object WirelessTvCastEngine {
         //    Ưu tiên AtvRemoteV2 (:6466) mở thẳng Leanback Home -> DIAL -> Tự phát ngay Video YouTube 4K nổi bật qua Lounge MDX!
         if (isYouTubeApp) {
             if (AtvRemoteV2Client.launchAppLink(context, ip, "https://www.youtube.com")) {
+                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
                 DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (:6466) trên $tvName!"
             }
             val topYt = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos("tin tức giải trí nhạc việt nổi bật hôm nay").firstOrNull()
-            if (topYt != null && GoogleCastV2Client.playYouTubeVideoViaCastV2AndLounge(ip, topYt.watchUrl)) {
-                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, topYt.title, isYouTubeOrNonHls = true)
-                return@withContext true to "▶️ Đã truyền & phát trực tiếp YouTube 4K \"${topYt.title}\" lên $tvName!"
+            val fallbackWatchUrl = topYt?.watchUrl ?: "https://www.youtube.com/watch?v=KmVYiWCX-2k"
+            val fallbackYtTitle = topYt?.title ?: "YouTube Giải Trí & Nhạc Việt 4K"
+            if (GoogleCastV2Client.playYouTubeVideoViaCastV2AndLounge(ip, fallbackWatchUrl)) {
+                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, fallbackYtTitle, isYouTubeOrNonHls = true)
+                return@withContext true to "▶️ Đã truyền & phát trực tiếp YouTube 4K \"$fallbackYtTitle\" lên $tvName!"
             }
             if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
                 DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
@@ -1373,6 +1427,13 @@ object WirelessTvCastEngine {
                     }
                 } catch (_: Exception) {}
 
+                // Nếu Tivi Zero-App đang hiển thị Màn Hình Chính DUYTV 3 Kệ (chiếu từ điện thoại) -> D-Pad điều hướng trực tiếp con trỏ trên màn hình Tivi đó!
+                if (DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(ip) &&
+                    norm in setOf("UP", "DOWN", "LEFT", "RIGHT", "CENTER", "OK", "ENTER", "BACK", "HOME")
+                ) {
+                    return@withContext DuyBoxTvPresentationEngine.navigateProjectedScreenByDpad(context, ip, tvName, norm)
+                }
+
                 val hwKeyCode = AdbLanPowerClient.mapDpadNameToKeyCode(norm)
                 if (hwKeyCode != null && AtvRemoteV2Client.sendKeyEvent(context, ip, hwKeyCode)) {
                     return@withContext true to "🎮 Đã điều khiển Google TV [:6466 $norm] trên $tvName"
@@ -1462,6 +1523,40 @@ object WirelessTvCastEngine {
             }
 
             val lowerCmd = command.trim().lowercase()
+            if (lowerCmd == "về trang chủ" || lowerCmd == "trang chủ" || lowerCmd == "màn hình chính" || lowerCmd == "home") {
+                return@withContext DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
+                    context = context,
+                    silentIfBusy = false,
+                    explicitTargetIp = ip
+                )
+            }
+            // Hỗ trợ mở & phát thẳng YouTube 4K qua Lounge MDX độc lập cho từng Tivi (`explicitTargetIp`) không bao giờ kẹt "Ready to cast"!
+            if (lowerCmd.contains("youtube") || lowerCmd.contains("you tube")) {
+                val ytQuery = command
+                    .replace(Regex("(?i)^\\s*(?:lâm\\s+ơi|ơi)?\\s*(?:mở|mo|phát|phat|bật|bat|xem|tìm|tim)?\\s*(?:ứng\\s+dụng\\s+|app\\s+)?(?:youtube|you\\s+tube)\\s*"), "")
+                    .trim()
+                if (ytQuery.isEmpty() || ytQuery.equals("mặc định", true) || ytQuery.equals("trang chủ", true)) {
+                    return@withContext openAppOnActiveTv(
+                        context = context,
+                        targetPkgOrName = "youtube",
+                        appLabel = "YouTube TV",
+                        explicitTargetIp = ip,
+                        explicitTargetName = name
+                    )
+                } else {
+                    val foundYt = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(ytQuery).firstOrNull()
+                    val watchUrl = foundYt?.watchUrl ?: "https://www.youtube.com/watch?v=KmVYiWCX-2k"
+                    val ytTitle = foundYt?.title ?: "YouTube 4K: $ytQuery"
+                    return@withContext castVideoUrlToActiveTv(
+                        context = context,
+                        mediaUrl = watchUrl,
+                        title = "▶️ $ytTitle",
+                        usePhoneProxy = false,
+                        explicitTargetIp = ip,
+                        explicitTargetName = name
+                    )
+                }
+            }
             if (lowerCmd.contains("âm lượng") || lowerCmd.contains("am luong") ||
                 lowerCmd.contains("tiếng") || lowerCmd.contains("tieng") || lowerCmd.contains("mute")
             ) {
@@ -1742,10 +1837,10 @@ object WirelessTvCastEngine {
         if (!isYt) {
             ZeroAppTvCasterEngine.updateWebReceiverMedia(effectiveUrl, isPhoto = false, title = title, targetTvIp = ip)
             if (!cleanUrl.contains("/tvbox-screen.jpg")) {
-                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2()
+                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
             }
         } else {
-            DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2()
+            DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
         }
 
         if (ip == LOCAL_HOST_IP && isYt) {

@@ -890,7 +890,7 @@ object ZeroAppTvCasterEngine {
                 }
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/tvbox-screen.jpg") -> {
                     val roomTvIp = parseQueryParams(rawPath)["tv"].orEmpty().trim()
-                    val jpegBytes = DuyBoxTvPresentationEngine.renderZeroAppDashboardJpegForTv(roomTvIp)
+                    val jpegBytes = DuyBoxTvPresentationEngine.renderZeroAppDashboardJpegForTv(roomTvIp, context)
                     val hdr = "HTTP/1.1 200 OK\r\n" +
                         "Content-Type: image/jpeg\r\n" +
                         "Content-Length: ${jpegBytes.size}\r\n" +
@@ -1202,10 +1202,19 @@ object ZeroAppTvCasterEngine {
                         }
                     }
                 }
-                "dpad" -> {
-                    val key = payload.optString("key", "").trim()
+                "dpad", "nav" -> {
+                    val key = payload.optString("key", payload.optString("dir", "")).trim()
                     if (key.isNotEmpty()) {
-                        WirelessTvCastEngine.sendDpadToActiveTv(appCtx, key, explicitTargetIp = explicitTvIp)
+                        if (type == "nav" && explicitTvIp != null) {
+                            DuyBoxTvPresentationEngine.navigateProjectedScreenByDpad(
+                                context = appCtx,
+                                targetIp = explicitTvIp,
+                                targetName = WirelessTvCastEngine.friendlyTvName(explicitTvIp, explicitTvIp),
+                                dpadKey = key
+                            )
+                        } else {
+                            WirelessTvCastEngine.sendDpadToActiveTv(appCtx, key, explicitTargetIp = explicitTvIp)
+                        }
                     }
                 }
             }
