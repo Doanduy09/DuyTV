@@ -355,15 +355,6 @@ object DuyBoxTvPresentationEngine {
         val lastAuto = lastAutoBootIpMap[ip] ?: 0L
         if (now - lastAuto < 45_000L) return@withContext
 
-        // Nếu Tivi CÓ cài DuyTV (:8888): tự đánh thức thẳng giao diện DuyTV 4K gốc 60fps trên Tivi!
-        if (!WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(ip)) {
-            val (ok8888, _) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K")
-            if (ok8888) {
-                lastAutoBootIpMap[ip] = now
-                return@withContext
-            }
-        }
-
         val live = GoogleCastV2Client.queryLiveStatusViaCastV2(ip) ?: return@withContext
         if (live.isStandBy) return@withContext
         val canAutoShow = shouldAutoProjectBootHomeToTv(
@@ -374,6 +365,15 @@ object DuyBoxTvPresentationEngine {
             activeMediaTitle = live.mediaTitle
         )
         if (!canAutoShow) return@withContext
+
+        // Nếu Tivi rảnh và CÓ cài DuyTV (:8888): tự đánh thức thẳng giao diện DuyTV 4K gốc 60fps trên Tivi!
+        if (!WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(ip)) {
+            val (ok8888, _) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K")
+            if (ok8888) {
+                lastAutoBootIpMap[ip] = now
+                return@withContext
+            }
+        }
         lastAutoBootIpMap[ip] = now
         navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = true)
     }
