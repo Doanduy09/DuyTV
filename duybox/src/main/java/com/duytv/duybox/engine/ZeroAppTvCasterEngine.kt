@@ -58,8 +58,90 @@ object ZeroAppTvCasterEngine {
         maxRequestsPerHost = 32
     }
 
+    private data class CachedDohRecord(val addresses: List<InetAddress>, val expiresAtMs: Long)
+    private val dohCache = ConcurrentHashMap<String, CachedDohRecord>()
+
+    private val dohBootstrapClient = OkHttpClient.Builder()
+        .connectTimeout(2000, TimeUnit.MILLISECONDS)
+        .readTimeout(2500, TimeUnit.MILLISECONDS)
+        .build()
+
+    internal fun parseDohJsonPublicIpv4s(hostname: String, rawJson: String): List<InetAddress> {
+        if (rawJson.isBlank()) return emptyList()
+        return try {
+            val ans = JSONObject(rawJson).optJSONArray("Answer") ?: return emptyList()
+            val out = mutableListOf<InetAddress>()
+            for (i in 0 until ans.length()) {
+                val rec = ans.optJSONObject(i) ?: continue
+                if (rec.optInt("type") != 1) continue
+                val ipStr = rec.optString("data").trim()
+                if (ipStr.isEmpty() || isPrivateOrLoopbackHost(ipStr)) continue
+                val parts = ipStr.split(".")
+                if (parts.size != 4) continue
+                val raw4 = ByteArray(4)
+                var valid = true
+                for (k in 0..3) {
+                    val v = parts[k].toIntOrNull()
+                    if (v == null || v !in 0..255) { valid = false; break }
+                    raw4[k] = v.toByte()
+                }
+                if (valid) out.add(InetAddress.getByAddress(hostname, raw4))
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /**
+     * DNS thông minh chống DNS-Sinkhole (127.0.0.1 / ::1 đối với BunnyCDN b-cdn.net / cdnfastter.xyz) & chống DNS-Rebinding SSRF:
+     * 1) Ưu tiên Dns.SYSTEM (0ms) nếu trả về IP public hợp lệ.
+     * 2) Nếu router/nhà mạng bẻ hướng CNAME về 127.0.0.1 / ::1 hoặc chặn NXDOMAIN, tự phân giải qua Cloudflare DoH IP trực tiếp (1.1.1.1 / 1.0.0.1).
+     */
+    val smartPublicDns: okhttp3.Dns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val cleanHost = hostname.trim()
+            if (isPrivateOrLoopbackHost(cleanHost)) {
+                throw java.net.UnknownHostException("Blocked private/loopback upstream host: $cleanHost")
+            }
+            val sysPublic = try {
+                okhttp3.Dns.SYSTEM.lookup(cleanHost).filter { addr ->
+                    !addr.isLoopbackAddress && !addr.isAnyLocalAddress &&
+                        !addr.isSiteLocalAddress && !addr.isLinkLocalAddress &&
+                        !isPrivateOrLoopbackHost(addr.hostAddress)
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (sysPublic.isNotEmpty()) return sysPublic
+
+            val cacheKey = cleanHost.lowercase(Locale.ROOT)
+            val now = System.currentTimeMillis()
+            val cached = dohCache[cacheKey]
+            if (cached != null && now < cached.expiresAtMs && cached.addresses.isNotEmpty()) {
+                return cached.addresses
+            }
+            val enc = URLEncoder.encode(cleanHost, "UTF-8")
+            for (ep in listOf("https://1.1.1.1/dns-query?name=$enc&type=A", "https://1.0.0.1/dns-query?name=$enc&type=A")) {
+                try {
+                    val req = Request.Builder().url(ep).header("Accept", "application/dns-json").get().build()
+                    val resolved = dohBootstrapClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) emptyList()
+                        else parseDohJsonPublicIpv4s(cleanHost, res.body?.string().orEmpty())
+                    }
+                    if (resolved.isNotEmpty()) {
+                        dohCache[cacheKey] = CachedDohRecord(resolved, now + 300_000L)
+                        return resolved
+                    }
+                } catch (_: Exception) {}
+            }
+            throw java.net.UnknownHostException("Unable to resolve public IP for $cleanHost")
+        }
+    }
+
     private val httpClient = OkHttpClient.Builder()
         .dispatcher(highConcurrencyDispatcher)
+        .dns(smartPublicDns)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .readTimeout(12000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
@@ -67,6 +149,7 @@ object ZeroAppTvCasterEngine {
 
     private val noRedirectProxyClient = OkHttpClient.Builder()
         .dispatcher(highConcurrencyDispatcher)
+        .dns(smartPublicDns)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
         .readTimeout(12000, TimeUnit.MILLISECONDS)
         .followRedirects(false)
@@ -368,6 +451,7 @@ object ZeroAppTvCasterEngine {
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isAllowedPublicUpstreamUrl(upstreamUrl)) return@withContext false
         val fastClient = soapClient.newBuilder()
+            .dns(smartPublicDns)
             .connectTimeout(1600, TimeUnit.MILLISECONDS)
             .readTimeout(2000, TimeUnit.MILLISECONDS)
             .followRedirects(true)
@@ -964,7 +1048,7 @@ object ZeroAppTvCasterEngine {
                 val reqBuilder = Request.Builder()
                     .url(currentUrl)
                     .header("User-Agent", ua)
-                if (ref.isNotBlank() && hop == 0) reqBuilder.header("Referer", ref)
+                if (ref.isNotBlank()) reqBuilder.header("Referer", ref)
                 if (!rangeHeader.isNullOrBlank()) {
                     reqBuilder.header("Range", rangeHeader)
                     reqBuilder.header("Accept-Encoding", "identity")
@@ -1190,6 +1274,16 @@ object ZeroAppTvCasterEngine {
                     val idx = payload.optInt("idx", 0)
                     DuyBoxMovieCatalogEngine.MovieCategory.entries.getOrNull(idx)?.let { cat ->
                         DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(appCtx, cat, explicitTargetIp = explicitTvIp)
+                    }
+                }
+                "voice" -> {
+                    val utterance = payload.optString("cmd", "").trim()
+                    if (utterance.isNotEmpty()) {
+                        VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
+                            appCtx,
+                            utterance,
+                            requireWakeWord = payload.optBoolean("requireWake", true)
+                        )
                     }
                 }
                 "cmd" -> {

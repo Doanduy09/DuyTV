@@ -1620,6 +1620,7 @@ internal fun DuyBoxUltraHome(
                         }
                     )
                 }
+                val prevSnap = DuyBoxTvPresentationEngine.snapshotFlow.value
                 val snap = DuyBoxTvPresentationEngine.TvDashboardSnapshot(
                     tvName = activeTargetName,
                     remoteLabel = connectedRemotes.firstOrNull() ?: "Remote Bluetooth Sẵn Sàng",
@@ -1632,12 +1633,15 @@ internal fun DuyBoxUltraHome(
                     cursor = tvCursor,
                     digitBuffer = digitBuffer,
                     digitPreviewTitle = digitPreviewCh,
-                    statusBanner = statusBanner
+                    statusBanner = statusBanner,
+                    homeRow = prevSnap.homeRow,
+                    homeCol = prevSnap.homeCol
                 )
+                // TUYỆT ĐỐI triggerZeroAppRefresh = false trong LaunchedEffect đồng hồ/bộ đếm thụ động để Tivi 0 bao giờ bị chớp màn hình!
                 DuyBoxTvPresentationEngine.updateDashboardSnapshot(
                     context = context,
                     snapshot = snap,
-                    triggerZeroAppRefresh = isZeroAppMenuOnTv
+                    triggerZeroAppRefresh = false
                 )
             }
 

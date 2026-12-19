@@ -109,7 +109,7 @@ object BluetoothRemoteEngine {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val ip = o.optString("ip").trim()
-                if (ip.isEmpty() || ip == WirelessTvCastEngine.LOCAL_HOST_IP) continue
+                if (ip.isEmpty() || ip == WirelessTvCastEngine.LOCAL_HOST_IP || !WirelessTvCastEngine.isValidIpv4OrLocal(ip)) continue
                 val descs = mutableSetOf<String>()
                 val dArr = o.optJSONArray("descriptors")
                 if (dArr != null) {
@@ -153,7 +153,7 @@ object BluetoothRemoteEngine {
 
     fun lockOrAddTvRoom(context: Context, tvIp: String, tvName: String) {
         val cleanIp = tvIp.trim()
-        if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return
+        if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP || !WirelessTvCastEngine.isValidIpv4OrLocal(cleanIp)) return
         val appCtx = context.applicationContext
         ensureMatrixLoaded(appCtx)
         val friendly = WirelessTvCastEngine.friendlyTvName(cleanIp, tvName)

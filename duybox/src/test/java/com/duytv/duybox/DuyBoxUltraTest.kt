@@ -1467,5 +1467,36 @@ class DuyBoxUltraTest {
         assertFalse(WirelessTvCastEngine.isValidIpv4OrLocal("fddb:fa74:1e23:0:2ac1:3cff:fe3a:70ae"))
         assertFalse(WirelessTvCastEngine.isValidIpv4OrLocal("fe80::1%wlan0"))
         assertEquals("youtube", com.duytv.duybox.engine.DuyBoxTvPresentationEngine.LIVING_ROOM_APPS.first().id)
+
+        // 15. v5.3.0: Chống chớp màn hình Tivi 100% khi đã hiển thị /tvbox-screen.jpg + Parser thật KhoGà API (home_team_name & commentator_streams)
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "IDLE",
+                activeAppId = "CC1AD845",
+                activeContentId = "http://192.168.1.114:8899/tvbox-screen.jpg?tv=192.168.1.218&v=3",
+                elapsedSinceLastMediaCastMs = 120_000L
+            )
+        )
+        val snapA = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvDashboardSnapshot(clockStr = "12:50", statusBanner = "A")
+        val snapB = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvDashboardSnapshot(clockStr = "12:51", statusBanner = "B")
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snapA, 0, 12),
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snapB, 0, 12)
+        )
+        val realKhoGaJson = """
+            {"results":[{"id":99757,"status":"live","start_time":"2026-12-19T13:00:00+07:00","home_team_name":"Brisbane Roar","away_team_name":"WS Wanderers","tournament_name":"A-League Men","commentator_streams":[{"commentator":{"name":"BLV Khô Cay"},"stream_url":"https://livecdn321.cdnfastter.xyz/live/brisbane/index.m3u8","flv_stream_url":"rtmp://rtmp.cdnfastter.xyz/live/brisbane"},{"commentator_name":"Cà Khịa","stream_url":"https://bak.example-cdn.net/brisbane/index.m3u8"}]}]}
+        """.trimIndent()
+        val parsedMatches = com.duytv.duybox.engine.DuyTvLiveSyncEngine.parseKhoGaApiJson(realKhoGaJson)
+        assertEquals(1, parsedMatches.size)
+        assertEquals("Brisbane Roar", parsedMatches[0].homeTeam)
+        assertEquals("WS Wanderers", parsedMatches[0].awayTeam)
+        assertEquals("BLV Khô Cay", parsedMatches[0].commentator)
+        assertEquals(2, parsedMatches[0].serverCount)
+
+        val dohSample = """{"Status":0,"Answer":[{"name":"livecdn321.cdnfastter.xyz","type":5,"data":"live-stream-zone-241.b-cdn.net."},{"name":"live-stream-zone-241.b-cdn.net","type":1,"data":"169.150.207.215"},{"name":"sinkhole","type":1,"data":"127.0.0.1"}]}"""
+        val dohIps = ZeroAppTvCasterEngine.parseDohJsonPublicIpv4s("livecdn321.cdnfastter.xyz", dohSample)
+        assertEquals(1, dohIps.size)
+        assertEquals("169.150.207.215", dohIps[0].hostAddress)
+        assertEquals("livecdn321.cdnfastter.xyz", dohIps[0].hostName)
     }
 }
