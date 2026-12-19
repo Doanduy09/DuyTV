@@ -1091,8 +1091,9 @@ internal fun DuyBoxUltraHome(
                         context = context,
                         mediaUrl = m3u8Url,
                         title = movieTitle,
-                        usePhoneProxy = true,
-                        isLiveStreamHint = false
+                        usePhoneProxy = !WirelessTvCastEngine.isYouTubeUrl(m3u8Url),
+                        isLiveStreamHint = false,
+                        explicitTargetIp = ip
                     )
                     msg
                 }

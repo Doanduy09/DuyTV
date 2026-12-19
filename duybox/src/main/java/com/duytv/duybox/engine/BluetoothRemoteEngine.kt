@@ -224,11 +224,15 @@ object BluetoothRemoteEngine {
     fun findTvRoomBySpokenName(context: Context, rawToken: String): LockedTvRoom? {
         val appCtx = context.applicationContext
         ensureMatrixLoaded(appCtx)
+        val rooms = _lockedRoomsFlow.value
+        Regex("""(\d{1,3}(?:\.\d{1,3}){3})""").find(rawToken)?.groupValues?.getOrNull(1)?.let { rawIp ->
+            return rooms.firstOrNull { it.tvIp == rawIp }
+                ?: LockedTvRoom(rawIp, getCustomTvAlias(rawIp).ifBlank { "Tivi ($rawIp)" })
+        }
         val folded = DuyAiBrainEngine.foldVietnamese(rawToken.trim())
             .replace(Regex("""^(?:tivi|tv|may|man\s+hinh|box)\s+"""), "")
             .trim()
         if (folded.isEmpty()) return null
-        val rooms = _lockedRoomsFlow.value
 
         // 1. Ưu tiên khớp chính xác hoặc chứa tên Tivi người dùng đã đặt (Phòng Khách, Phòng Ngủ, Phòng Ăn, Phòng Làm Việc...)
         for ((ip, alias) in customAliasesByIp) {

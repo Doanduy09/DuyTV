@@ -302,6 +302,54 @@ internal fun GoogleTvNativeMoviesTab(
                 }
             }
 
+            // 1.5. Thanh Chọn Nhanh Phim Chuẩn Phân Giải Cao (Full HD · 2K QHD · 4K HDR · 8K FUHD) bấm trực tiếp từ màn hình điện thoại lên Tivi đang chọn!
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MovieSmallActionBtn("🎞️ Phim Full HD", bg = Color(0xFF0F766E)) {
+                    scope.launch {
+                        onStatusMessage("🎞️ Đang mở Phim Chiếu Rạp Full HD 1080p...")
+                        val pool = movies.filter { !it.isSeries }.ifEmpty {
+                            DuyBoxMovieCatalogEngine.fetchMoviesByCategory(DuyBoxMovieCatalogEngine.MovieCategory.THEATER)
+                        }
+                        var played = false
+                        for (cand in pool.take(5)) {
+                            val detail = DuyBoxMovieCatalogEngine.fetchMovieDetail(cand.slug, cand.source)
+                            val firstEp = detail?.firstPlayableEpisode()
+                            if (detail != null && firstEp != null) {
+                                DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
+                                onCastMovieStream("🎬 [Full HD 1080p] ${detail.summary.title}", firstEp.second.m3u8Url)
+                                played = true
+                                break
+                            }
+                        }
+                        if (!played) {
+                            movies.firstOrNull()?.let { openOrPlayMovie(it, false) }
+                        }
+                    }
+                }
+                MovieSmallActionBtn("🎞️ Phim 2K QHD", bg = Color(0xFF0369A1)) {
+                    onCastMovieStream(
+                        "🎞️ [2K QHD 1440p60] Swiss Alps Cinema Film",
+                        "https://www.youtube.com/watch?v=sdheM2I3Rgg"
+                    )
+                }
+                MovieSmallActionBtn("🎞️ Phim 4K HDR", bg = Color(0xFF1D4ED8)) {
+                    onCastMovieStream(
+                        "🎞️ [4K UHD 2160p60 HDR] Amazing Colors of Nature 4K",
+                        "https://www.youtube.com/watch?v=NNS5Piu-EII"
+                    )
+                }
+                MovieSmallActionBtn("🎞️ Phim 8K Ultra", bg = Color(0xFF6D28D9)) {
+                    onCastMovieStream(
+                        "🎞️ [8K FUHD 4320p60 HDR] Wild World Dolby Vision 8K",
+                        "https://www.youtube.com/watch?v=Rwe5Aw3KPHY"
+                    )
+                }
+            }
+
             // 2. Ô tìm kiếm 1 dòng siêu gọn CHỈ mở ra khi người dùng chủ động bấm "🔍 Tìm"
             if (showSearchBar) {
                 Row(
