@@ -1858,7 +1858,8 @@ object WirelessTvCastEngine {
                 upstreamUrl = cleanUrl,
                 effectiveReferer = effectiveReferer,
                 needsProxyFeatures = needsRelayProxy,
-                phoneIp = phoneIp
+                phoneIp = phoneIp,
+                isLiveStreamHint = isLiveStreamHint
             )
         } else null
         val effectiveUrl = routeDecision?.effectiveMediaUrl ?: cleanUrl
