@@ -363,6 +363,7 @@ object DuyBoxTvPresentationEngine {
         }
 
         val live = GoogleCastV2Client.queryLiveStatusViaCastV2(ip) ?: return@withContext
+        if (live.isStandBy) return@withContext
         val canAutoShow = shouldAutoProjectBootHomeToTv(
             playerState = live.playerState,
             activeAppId = live.activeAppId,
