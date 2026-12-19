@@ -1135,39 +1135,52 @@ object DuyBoxSmartFeaturesEngine {
 
     suspend fun patrolPlaybackForResumeAndAutoNext(context: Context): Boolean = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
-        val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
-        if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip.isBlank()) return@withContext false
-        val snap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip)
-        VoiceAntiNoiseBridge.noteTvOnlineObservation(snap != null)
-        if (snap == null) return@withContext false
+        val primaryIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val roomIps = (listOf(primaryIp) + BluetoothRemoteEngine.lockedRoomsFlow.value.map { it.tvIp })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != WirelessTvCastEngine.LOCAL_HOST_IP && WirelessTvCastEngine.isValidIpv4OrLocal(it) }
+            .distinct()
+        if (roomIps.isEmpty()) return@withContext false
 
-        if (snap.durationSec >= 90.0 && snap.contentId.isNotBlank() && !snap.contentId.contains("/tvbox-screen.jpg")) {
-            saveResumePosition(
-                context = appCtx,
-                mediaKey = snap.contentId,
-                positionSec = snap.currentTimeSec,
-                durationSec = snap.durationSec,
-                playerState = snap.playerState
-            )
-        }
-
-        val queue = activeSeriesQueue
-        if (queue != null) {
-            if (snap.playerState.equals("PLAYING", ignoreCase = true) && snap.currentTimeSec >= 6.0) {
-                activeSeriesConfirmedPlayback = true
+        var anyOnline = false
+        for (ip in roomIps) {
+            val snap = GoogleCastV2Client.queryLiveStatusViaCastV2(ip) ?: continue
+            anyOnline = true
+            if (ip == primaryIp) {
+                VoiceAntiNoiseBridge.noteTvOnlineObservation(true)
             }
-            val shouldAdvance = shouldAutoAdvanceNextEpisode(
-                hasNextEpisode = queue.currentIndex + 1 < queue.episodes.size,
-                confirmedPlayback = activeSeriesConfirmedPlayback,
-                playerState = snap.playerState,
-                idleReason = snap.idleReason,
-                elapsedSinceLastTransitionMs = (System.currentTimeMillis() - lastAutoNextTransitionMs).coerceAtLeast(0L)
-            )
-            if (shouldAdvance) {
-                stepSeriesEpisode(appCtx, delta = +1)
+            if (snap.durationSec >= 90.0 && snap.contentId.isNotBlank() && !snap.contentId.contains("/tvbox-screen.jpg")) {
+                saveResumePosition(
+                    context = appCtx,
+                    mediaKey = snap.contentId,
+                    positionSec = snap.currentTimeSec,
+                    durationSec = snap.durationSec,
+                    playerState = snap.playerState
+                )
+            }
+            if (ip == primaryIp) {
+                val queue = activeSeriesQueue
+                if (queue != null) {
+                    if (snap.playerState.equals("PLAYING", ignoreCase = true) && snap.currentTimeSec >= 6.0) {
+                        activeSeriesConfirmedPlayback = true
+                    }
+                    val shouldAdvance = shouldAutoAdvanceNextEpisode(
+                        hasNextEpisode = queue.currentIndex + 1 < queue.episodes.size,
+                        confirmedPlayback = activeSeriesConfirmedPlayback,
+                        playerState = snap.playerState,
+                        idleReason = snap.idleReason,
+                        elapsedSinceLastTransitionMs = (System.currentTimeMillis() - lastAutoNextTransitionMs).coerceAtLeast(0L)
+                    )
+                    if (shouldAdvance) {
+                        stepSeriesEpisode(appCtx, delta = +1)
+                    }
+                }
             }
         }
-        true
+        if (!anyOnline) {
+            VoiceAntiNoiseBridge.noteTvOnlineObservation(false)
+        }
+        anyOnline
     }
 }
 

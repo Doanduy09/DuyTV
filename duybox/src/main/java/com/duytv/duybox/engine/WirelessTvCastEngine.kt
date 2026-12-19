@@ -199,6 +199,7 @@ object WirelessTvCastEngine {
             return "SHIELD TV"
         }
         val isGenericName = cleanRaw.isEmpty() ||
+            cleanRaw == cleanIp ||
             cleanRaw.startsWith("DuyTV (", ignoreCase = true) ||
             cleanRaw.startsWith("Tivi (", ignoreCase = true)
         if (isGenericName) {
@@ -1818,7 +1819,9 @@ object WirelessTvCastEngine {
         val isYt = isYouTubeUrl(cleanUrl)
         val effectiveReferer = when {
             referer.isNotBlank() -> referer
-            cleanUrl.contains("khoga", ignoreCase = true) -> "https://khoga1.live/"
+            cleanUrl.contains("khoga", ignoreCase = true) ||
+                cleanUrl.contains("cdnfastter", ignoreCase = true) ||
+                cleanUrl.contains("b-cdn.net", ignoreCase = true) -> "https://khoga1.live/"
             else -> ""
         }
         ZeroAppTvCasterEngine.ensureServerRunning(context)

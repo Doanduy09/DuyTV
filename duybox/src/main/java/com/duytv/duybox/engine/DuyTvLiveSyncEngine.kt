@@ -21,13 +21,24 @@ import java.util.concurrent.TimeUnit
  */
 object DuyTvLiveSyncEngine {
 
-    private const val KHOGA_PRIMARY = "https://khoga1.live/api/matches/?has_commentator=true&page_size=24&ordering=smart"
-    private const val KHOGA_MIRROR = "https://khoga.live/api/matches/?has_commentator=true&page_size=24&ordering=smart"
+    private const val KHOGA_PRIMARY = "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+    private const val KHOGA_LIVE_ALL = "https://khoga1.live/api/matches/?status=live&page_size=40"
+    private const val KHOGA_MIRROR = "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+    private const val REMOTE_SOURCES_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/sources.json"
+    private const val FALLBACK_SPORTS_M3U = "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(2800, TimeUnit.MILLISECONDS)
         .readTimeout(3800, TimeUnit.MILLISECONDS)
         .callTimeout(5000, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val publicApiClient = OkHttpClient.Builder()
+        .dns(ZeroAppTvCasterEngine.smartPublicDns)
+        .connectTimeout(2800, TimeUnit.MILLISECONDS)
+        .readTimeout(3800, TimeUnit.MILLISECONDS)
+        .callTimeout(5500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -63,7 +74,8 @@ object DuyTvLiveSyncEngine {
         val statusLabel: String,
         val isLive: Boolean,
         val commentator: String,
-        val streamUrl: String
+        val streamUrl: String,
+        val serverCount: Int = 1
     )
 
     data class LiveHubSnapshot(
@@ -174,20 +186,108 @@ object DuyTvLiveSyncEngine {
     }
 
     private fun fetchDirectKhoGaMatches(): List<LiveFootballEntry> {
-        for (apiUrl in listOf(KHOGA_PRIMARY, KHOGA_MIRROR)) {
+        val dynamicJsonUrls = mutableListOf<String>()
+        val dynamicM3uUrls = mutableListOf<String>()
+        try {
+            val cfgReq = Request.Builder().url(REMOTE_SOURCES_URL).header("User-Agent", "DuyBoxUltra/5.3").build()
+            publicApiClient.newCall(cfgReq).execute().use { res ->
+                if (res.isSuccessful) {
+                    val arr = JSONObject(res.body?.string().orEmpty()).optJSONArray("sports_sources")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val u = o.optString("url", "").trim()
+                            if (!u.startsWith("http", true)) continue
+                            if (o.optString("type", "").equals("json", true)) dynamicJsonUrls.add(u) else dynamicM3uUrls.add(u)
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        val jsonApis = (listOf(KHOGA_PRIMARY, KHOGA_LIVE_ALL) + dynamicJsonUrls + listOf(KHOGA_MIRROR)).distinct()
+        val combined = mutableListOf<LiveFootballEntry>()
+        for (apiUrl in jsonApis) {
             try {
                 val req = Request.Builder()
                     .url(apiUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                    .header("Referer", "https://khoga1.live/")
+                    .header("Accept", "application/json")
                     .build()
-                val list = client.newCall(req).execute().use { res ->
+                val list = publicApiClient.newCall(req).execute().use { res ->
                     if (!res.isSuccessful) emptyList()
                     else parseKhoGaApiJson(res.body?.string().orEmpty())
                 }
-                if (list.isNotEmpty()) return list
+                combined.addAll(list)
+                if (combined.size >= 18) break
             } catch (_: Exception) {}
         }
-        return emptyList()
+
+        if (combined.isEmpty()) {
+            for (m3uUrl in (dynamicM3uUrls + FALLBACK_SPORTS_M3U).distinct()) {
+                try {
+                    val req = Request.Builder().url(m3uUrl).header("User-Agent", "Mozilla/5.0").build()
+                    val parsed = publicApiClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) emptyList()
+                        else parseSportsMatchesFromM3u(res.body?.string().orEmpty())
+                    }
+                    combined.addAll(parsed)
+                    if (combined.isNotEmpty()) break
+                } catch (_: Exception) {}
+            }
+        }
+
+        return combined
+            .distinctBy { "${it.homeTeam.lowercase(Locale.ROOT)}_${it.awayTeam.lowercase(Locale.ROOT)}_${it.kickoffTime}" }
+            .sortedByDescending { it.isLive }
+            .take(24)
+    }
+
+    internal fun parseSportsMatchesFromM3u(m3uContent: String): List<LiveFootballEntry> {
+        val out = mutableListOf<LiveFootballEntry>()
+        var curTitle = ""
+        var curGroup = ""
+        val groupRx = Regex("""group-title="([^"]*)"""")
+        val timeRx = Regex("""\[(\d{1,2}:\d{2})\]|(?:vào|lúc)\s+(\d{1,2}:\d{2})""", RegexOption.IGNORE_CASE)
+        for (rawLine in m3uContent.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF:")) {
+                curGroup = groupRx.find(line)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val cIdx = line.lastIndexOf(',')
+                curTitle = if (cIdx in 0 until line.length - 1) line.substring(cIdx + 1).trim() else ""
+            } else if (!line.startsWith("#") && (line.startsWith("http://", true) || line.startsWith("https://", true))) {
+                val url = line.substringBefore("|").trim()
+                val tm = timeRx.find(curTitle)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } }
+                val isVs = curTitle.contains(" vs ", true) ||
+                    (curTitle.contains(" - ") && curGroup.contains("Trực Tiếp", true))
+                if (isVs && !tm.isNullOrBlank()) {
+                    val clean = curTitle.replace(Regex("""\[.*?\]"""), "").trim()
+                    val parts = clean.split(Regex("""\s+vs\s+""", RegexOption.IGNORE_CASE), limit = 2)
+                    val home = parts.getOrNull(0)?.trim().orEmpty().ifBlank { clean }
+                    val away = parts.getOrNull(1)?.trim().orEmpty().ifBlank { "Trực Tiếp" }
+                    out.add(
+                        LiveFootballEntry(
+                            id = "m3u_${out.size}",
+                            homeTeam = home,
+                            awayTeam = away,
+                            kickoffTime = tm,
+                            tournament = curGroup.ifBlank { "Trực Tiếp Bóng Đá" },
+                            statusLabel = "🕒 $tm",
+                            isLive = false,
+                            commentator = "BLV Tiếng Việt",
+                            streamUrl = url,
+                            serverCount = 1
+                        )
+                    )
+                    if (out.size >= 16) break
+                }
+                curTitle = ""
+                curGroup = ""
+            }
+        }
+        return out
     }
 
     internal fun parseKhoGaApiJson(rawJson: String): List<LiveFootballEntry> {
@@ -202,21 +302,46 @@ object DuyTvLiveSyncEngine {
             val out = mutableListOf<LiveFootballEntry>()
             for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
-                val home = m.optJSONObject("home_team")?.optString("name")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: m.optString("home_name", m.optString("home")).trim()
-                val away = m.optJSONObject("away_team")?.optString("name")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: m.optString("away_name", m.optString("away")).trim()
+                val home = m.optString("home_team_name").trim()
+                    .ifBlank { m.optJSONObject("home_team")?.optString("name")?.trim().orEmpty() }
+                    .ifBlank { m.optString("home_name", m.optString("home")).trim() }
+                val away = m.optString("away_team_name").trim()
+                    .ifBlank { m.optJSONObject("away_team")?.optString("name")?.trim().orEmpty() }
+                    .ifBlank { m.optString("away_name", m.optString("away")).trim() }
                 if (home.isBlank() || away.isBlank()) continue
 
                 val statusStr = m.optString("status").lowercase()
-                if (statusStr == "finished" || statusStr == "ended") continue
+                if (statusStr == "finished" || statusStr == "ended" || statusStr == "canceled" || statusStr == "postponed") continue
                 val isLive = statusStr == "live" || statusStr == "inplay" || m.optBoolean("is_live", false)
 
-                var streamUrl = m.optString("stream_url").ifBlank { m.optString("m3u8_url") }.trim()
+                val allUrls = mutableListOf<String>()
                 var commentator = m.optString("commentator_name").trim()
-                if (streamUrl.isEmpty()) {
+
+                // Cấu trúc chuẩn thực tế của KhoGà API (commentator_streams + nested commentator.name + primary_stream_url + backup_stream_url)
+                val commStreams = m.optJSONArray("commentator_streams")
+                if (commStreams != null) {
+                    for (j in 0 until commStreams.length()) {
+                        val cObj = commStreams.optJSONObject(j) ?: continue
+                        val cName = cObj.optString("commentator_name").trim()
+                            .ifBlank { cObj.optJSONObject("commentator")?.optString("name")?.trim().orEmpty() }
+                        if (cName.isNotEmpty() && commentator.isEmpty()) {
+                            commentator = if (cName.startsWith("BLV", ignoreCase = true)) cName else "BLV $cName"
+                        }
+                        val hls = cObj.optString("stream_url").trim()
+                        val flv = cObj.optString("flv_stream_url").trim()
+                        if ((hls.startsWith("http://", true) || hls.startsWith("https://", true)) && !hls.contains("example.com")) allUrls.add(hls)
+                        if ((flv.startsWith("http://", true) || flv.startsWith("https://", true)) && !flv.contains("example.com")) allUrls.add(flv)
+                    }
+                }
+                val pri = m.optString("primary_stream_url").trim()
+                val bak = m.optString("backup_stream_url").trim()
+                if ((pri.startsWith("http://", true) || pri.startsWith("https://", true)) && !pri.contains("example.com")) allUrls.add(pri)
+                if ((bak.startsWith("http://", true) || bak.startsWith("https://", true)) && !bak.contains("example.com")) allUrls.add(bak)
+
+                val directSingle = m.optString("stream_url").ifBlank { m.optString("m3u8_url") }.trim()
+                if (directSingle.startsWith("http://", true) || directSingle.startsWith("https://", true)) allUrls.add(directSingle)
+
+                if (allUrls.isEmpty()) {
                     val links = m.optJSONArray("streams") ?: m.optJSONArray("play_urls") ?: m.optJSONArray("links")
                     if (links != null) {
                         for (k in 0 until links.length()) {
@@ -224,19 +349,19 @@ object DuyTvLiveSyncEngine {
                             val candidate = lk?.optString("url")?.ifBlank { lk.optString("m3u8") }?.trim()
                                 ?: links.optString(k).trim()
                             if (candidate.startsWith("http", ignoreCase = true)) {
-                                streamUrl = candidate
+                                allUrls.add(candidate)
                                 if (commentator.isBlank()) commentator = lk?.optString("commentator").orEmpty().trim()
-                                break
                             }
                         }
                     }
                 }
-                if (!streamUrl.startsWith("http", ignoreCase = true)) continue
+                val distinctUrls = allUrls.distinct()
+                if (distinctUrls.isEmpty()) continue
 
-                val tournament = m.optJSONObject("league")?.optString("name")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: m.optString("league_name", "Trực Tiếp Bóng Đá")
-                val rawTime = m.optString("kickoff_time").ifBlank { m.optString("start_time") }
+                val tournament = m.optString("tournament_name").trim()
+                    .ifBlank { m.optJSONObject("league")?.optString("name")?.trim().orEmpty() }
+                    .ifBlank { m.optString("league_name", "Trực Tiếp Bóng Đá") }
+                val rawTime = m.optString("start_time").ifBlank { m.optString("kickoff_time") }
                 val hhmm = Regex("""(\d{2}:\d{2})""").find(rawTime)?.groupValues?.getOrNull(1).orEmpty()
                 val badge = if (isLive) "🔴 ĐANG ĐÁ" else if (hhmm.isNotEmpty()) "⏰ $hhmm" else "⚽ TRỰC TIẾP"
 
@@ -249,11 +374,12 @@ object DuyTvLiveSyncEngine {
                         tournament = tournament,
                         statusLabel = badge,
                         isLive = isLive,
-                        commentator = commentator,
-                        streamUrl = streamUrl
+                        commentator = commentator.ifBlank { "Kho Gà TV" },
+                        streamUrl = distinctUrls.first(),
+                        serverCount = distinctUrls.size
                     )
                 )
-                if (out.size >= 14) break
+                if (out.size >= 24) break
             }
             out
         } catch (_: Exception) {
