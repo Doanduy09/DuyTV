@@ -58,6 +58,7 @@ object ZeroAppTvCasterEngine {
         maxRequestsPerHost = 32
     }
 
+    // [VERIFIED-GOLDEN: anti-sinkhole-doh-public-dns | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
     private data class CachedDohRecord(val addresses: List<InetAddress>, val expiresAtMs: Long)
     private val dohCache = ConcurrentHashMap<String, CachedDohRecord>()
 
@@ -138,6 +139,7 @@ object ZeroAppTvCasterEngine {
             throw java.net.UnknownHostException("Unable to resolve public IP for $cleanHost")
         }
     }
+    // [/VERIFIED-GOLDEN]
 
     private val httpClient = OkHttpClient.Builder()
         .dispatcher(highConcurrencyDispatcher)

@@ -698,10 +698,43 @@ object DuyBoxTvPresentationEngine {
                     mediaUrl = card.streamUrl,
                     title = card.title,
                     usePhoneProxy = true,
-                    isLiveStreamHint = true,
+                    isLiveStreamHint = (snap.activeTabIdx != 2),
                     explicitTargetIp = cleanIp,
                     explicitTargetName = targetName
                 )
+            } else if (card.movieSlug.isNotBlank()) {
+                val detail = DuyBoxMovieCatalogEngine.fetchMovieDetail(
+                    card.movieSlug,
+                    card.movieSource.ifBlank { "KKPhim" }
+                )
+                val first = detail?.firstPlayableEpisode()
+                if (detail != null && first != null) {
+                    val (srvName, ep) = first
+                    val srvEps = detail.servers.firstOrNull { it.serverName == srvName }?.episodes
+                        ?: detail.servers.firstOrNull()?.episodes.orEmpty()
+                    if (detail.summary.isSeries || srvEps.size > 1) {
+                        DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(detail.summary.title, srvEps, 0, cleanIp)
+                    } else {
+                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia(cleanIp)
+                    }
+                    val epLabel = if (detail.summary.isSeries || srvEps.size > 1) " - ${ep.name}" else ""
+                    WirelessTvCastEngine.castVideoUrlToActiveTv(
+                        context = appCtx,
+                        mediaUrl = ep.m3u8Url,
+                        title = "🎬 ${detail.summary.title}$epLabel",
+                        usePhoneProxy = true,
+                        isLiveStreamHint = false,
+                        explicitTargetIp = cleanIp,
+                        explicitTargetName = targetName
+                    )
+                } else {
+                    WirelessTvCastEngine.sendCommandToActiveTv(
+                        context = appCtx,
+                        command = card.actionCommand.ifBlank { "mở phim ${card.title}" },
+                        explicitTargetIp = cleanIp,
+                        explicitTargetName = targetName
+                    )
+                }
             } else {
                 WirelessTvCastEngine.sendCommandToActiveTv(
                     context = appCtx,

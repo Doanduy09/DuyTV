@@ -1055,36 +1055,51 @@ object DuyBoxSmartFeaturesEngine {
         val currentIndex: Int
     )
 
-    private val seriesLock = Any()
-    @Volatile private var activeSeriesQueue: ActiveSeriesQueue? = null
-    @Volatile private var activeSeriesConfirmedPlayback: Boolean = false
-    @Volatile private var lastAutoNextTransitionMs: Long = 0L
+    private data class RoomSeriesRuntime(
+        var queue: ActiveSeriesQueue? = null,
+        var confirmedPlayback: Boolean = false,
+        var lastAutoNextMs: Long = 0L
+    )
 
-    fun getActiveSeriesQueue(): ActiveSeriesQueue? = activeSeriesQueue
+    private val seriesLock = Any()
+    private val seriesByTvIp = java.util.concurrent.ConcurrentHashMap<String, RoomSeriesRuntime>()
+    private const val DEFAULT_SERIES_ROOM = "_primary_"
+
+    private fun seriesRoomKey(targetTvIp: String?): String =
+        targetTvIp?.trim()?.takeIf { it.isNotEmpty() && it != WirelessTvCastEngine.LOCAL_HOST_IP } ?: DEFAULT_SERIES_ROOM
+
+    fun getActiveSeriesQueue(targetTvIp: String? = null): ActiveSeriesQueue? = synchronized(seriesLock) {
+        seriesByTvIp[seriesRoomKey(targetTvIp)]?.queue ?: seriesByTvIp[DEFAULT_SERIES_ROOM]?.queue
+    }
 
     fun registerSeriesEpisodePlayback(
         movieTitle: String,
         episodes: List<DuyBoxMovieCatalogEngine.MovieEpisode>,
-        currentIndex: Int
+        currentIndex: Int,
+        targetTvIp: String? = null
     ) {
+        val key = seriesRoomKey(targetTvIp)
         if (episodes.size <= 1) {
-            clearSeriesQueueOnNonSeriesMedia()
+            clearSeriesQueueOnNonSeriesMedia(targetTvIp)
             return
         }
         synchronized(seriesLock) {
-            activeSeriesQueue = ActiveSeriesQueue(
+            val q = ActiveSeriesQueue(
                 movieTitle = movieTitle.trim(),
                 episodes = episodes,
                 currentIndex = currentIndex.coerceIn(0, episodes.lastIndex)
             )
-            activeSeriesConfirmedPlayback = false
+            seriesByTvIp[key] = RoomSeriesRuntime(queue = q, confirmedPlayback = false, lastAutoNextMs = 0L)
+            if (key != DEFAULT_SERIES_ROOM) {
+                seriesByTvIp.putIfAbsent(DEFAULT_SERIES_ROOM, RoomSeriesRuntime(queue = q))
+            }
         }
     }
 
-    fun clearSeriesQueueOnNonSeriesMedia() {
+    fun clearSeriesQueueOnNonSeriesMedia(targetTvIp: String? = null) {
         synchronized(seriesLock) {
-            activeSeriesQueue = null
-            activeSeriesConfirmedPlayback = false
+            seriesByTvIp.remove(seriesRoomKey(targetTvIp))
+            if (targetTvIp == null) seriesByTvIp.remove(DEFAULT_SERIES_ROOM)
         }
     }
 
@@ -1101,16 +1116,23 @@ object DuyBoxSmartFeaturesEngine {
             idleReason.equals("FINISHED", ignoreCase = true)
     }
 
-    suspend fun stepSeriesEpisode(context: Context, delta: Int): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun stepSeriesEpisode(
+        context: Context,
+        delta: Int,
+        explicitTargetIp: String? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
+        val effectiveIp = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val key = seriesRoomKey(effectiveIp)
         val nextPair = synchronized(seriesLock) {
-            val q = activeSeriesQueue ?: return@synchronized null
+            val rt = seriesByTvIp[key] ?: seriesByTvIp[DEFAULT_SERIES_ROOM] ?: return@synchronized null
+            val q = rt.queue ?: return@synchronized null
             val targetIdx = q.currentIndex + delta
             if (targetIdx !in q.episodes.indices) return@synchronized q to null
             val updated = q.copy(currentIndex = targetIdx)
-            activeSeriesQueue = updated
-            activeSeriesConfirmedPlayback = false
-            lastAutoNextTransitionMs = System.currentTimeMillis()
+            rt.queue = updated
+            rt.confirmedPlayback = false
+            rt.lastAutoNextMs = System.currentTimeMillis()
             updated to q.episodes[targetIdx]
         } ?: return@withContext false to "⚠️ Hiện chưa có bộ phim nhiều tập nào đang phát để chuyển tập."
 
@@ -1125,7 +1147,8 @@ object DuyBoxSmartFeaturesEngine {
             mediaUrl = nextEp.m3u8Url,
             title = fullTitle,
             usePhoneProxy = true,
-            isLiveStreamHint = false
+            isLiveStreamHint = false,
+            explicitTargetIp = effectiveIp
         )
         if (ok) {
             DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, "⏭️ Đang phát: $fullTitle", autoClearMs = 4500L)
@@ -1158,23 +1181,25 @@ object DuyBoxSmartFeaturesEngine {
                     playerState = snap.playerState
                 )
             }
-            if (ip == primaryIp) {
-                val queue = activeSeriesQueue
-                if (queue != null) {
+            val shouldStep = synchronized(seriesLock) {
+                val rt = seriesByTvIp[seriesRoomKey(ip)]
+                    ?: (if (ip == primaryIp) seriesByTvIp[DEFAULT_SERIES_ROOM] else null)
+                val queue = rt?.queue
+                if (rt != null && queue != null) {
                     if (snap.playerState.equals("PLAYING", ignoreCase = true) && snap.currentTimeSec >= 6.0) {
-                        activeSeriesConfirmedPlayback = true
+                        rt.confirmedPlayback = true
                     }
-                    val shouldAdvance = shouldAutoAdvanceNextEpisode(
+                    shouldAutoAdvanceNextEpisode(
                         hasNextEpisode = queue.currentIndex + 1 < queue.episodes.size,
-                        confirmedPlayback = activeSeriesConfirmedPlayback,
+                        confirmedPlayback = rt.confirmedPlayback,
                         playerState = snap.playerState,
                         idleReason = snap.idleReason,
-                        elapsedSinceLastTransitionMs = (System.currentTimeMillis() - lastAutoNextTransitionMs).coerceAtLeast(0L)
+                        elapsedSinceLastTransitionMs = (System.currentTimeMillis() - rt.lastAutoNextMs).coerceAtLeast(0L)
                     )
-                    if (shouldAdvance) {
-                        stepSeriesEpisode(appCtx, delta = +1)
-                    }
-                }
+                } else false
+            }
+            if (shouldStep) {
+                stepSeriesEpisode(appCtx, delta = +1, explicitTargetIp = ip)
             }
         }
         if (!anyOnline) {

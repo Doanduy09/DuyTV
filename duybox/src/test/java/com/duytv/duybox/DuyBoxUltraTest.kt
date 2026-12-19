@@ -1498,5 +1498,14 @@ class DuyBoxUltraTest {
         assertEquals(1, dohIps.size)
         assertEquals("169.150.207.215", dohIps[0].hostAddress)
         assertEquals("livecdn321.cdnfastter.xyz", dohIps[0].hostName)
+
+        // 16. v5.3.1: Cô lập độc lập hàng đợi chuyển tập Phim Bộ (Auto-Next Episode) theo từng IP Tivi
+        val epsShield = listOf(
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieEpisode("Tập 1", "https://cdn.example.com/s1.m3u8"),
+            com.duytv.duybox.engine.DuyBoxMovieCatalogEngine.MovieEpisode("Tập 2", "https://cdn.example.com/s2.m3u8")
+        )
+        com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback("Tân Liêu Trai", epsShield, 0, "192.168.1.218")
+        com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia("192.168.1.169")
+        assertEquals("Tân Liêu Trai", com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.getActiveSeriesQueue("192.168.1.218")?.movieTitle)
     }
 }
