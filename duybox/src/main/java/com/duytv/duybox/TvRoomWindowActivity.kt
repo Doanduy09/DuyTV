@@ -68,6 +68,16 @@ class TvRoomWindowActivity : ComponentActivity() {
         resolvePinnedTvFromIntent(intent)
     }
 
+    override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+        if (BluetoothRemoteEngine.interceptExternalMouseForProjectedTv(this, ev, pinnedIp)) return true
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (BluetoothRemoteEngine.interceptExternalMouseForProjectedTv(this, ev, pinnedIp)) return true
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun resolvePinnedTvFromIntent(incoming: Intent?) {
         val fromUri = PerTvWorkspaceEngine.parseTvIpFromWindowUriPure(incoming?.dataString)
         val ip = fromUri ?: incoming?.getStringExtra(PerTvWorkspaceEngine.EXTRA_PINNED_TV_IP)?.trim().orEmpty()

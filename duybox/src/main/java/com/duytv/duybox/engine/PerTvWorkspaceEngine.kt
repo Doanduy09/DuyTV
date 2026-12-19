@@ -201,11 +201,13 @@ object PerTvWorkspaceEngine {
         polled.forEach { st ->
             val ip = st.ip.trim()
             if (!DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(ip) || ip == phoneIp) return@forEach
+            if (st.friendlyName.contains("DuyBox Ultra", ignoreCase = true)) return@forEach
             val alias = BluetoothRemoteEngine.getCustomTvAlias(ip).trim()
             val hwModel = when {
                 ip == "192.168.1.218" -> "SHIELD TV"
                 ip == "192.168.1.169" -> "Tivi SHARP"
                 ip == "192.168.1.139" -> "Mi Box"
+                ip == "192.168.1.215" || st.friendlyName.contains("FPT", ignoreCase = true) -> "FPT Play Box"
                 else -> st.friendlyName
             }
             val bestName = when {
@@ -378,7 +380,9 @@ internal fun PerTvWorkspaceDockBar(
     onSelectTvFullWorkspace: (ip: String, name: String) -> Unit,
     onToggleMultiGrid: () -> Unit,
     onSpawnDedicatedWindow: (ip: String, name: String) -> Unit,
-    onSpawnAllMultiAppWindows: () -> Unit
+    onSpawnAllMultiAppWindows: () -> Unit,
+    onPowerOffActiveTvOnly: (ip: String, name: String) -> Unit = { _, _ -> },
+    onPowerOnActiveTvOnly: (ip: String, name: String) -> Unit = { _, _ -> }
 ) {
     val activeWs = workspaces.firstOrNull { it.tvIp == activeTargetIp }
     val activeAccent = Color((activeWs?.accentArgb ?: 0xFF10B981L).toInt())
@@ -491,25 +495,39 @@ internal fun PerTvWorkspaceDockBar(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xFFB91C1C))
+                        .border(1.dp, Color(0xFFFCA5A5), RoundedCornerShape(7.dp))
+                        .clickable { onPowerOffActiveTvOnly(activeTargetIp, activeTargetName) }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text("🔴 Tắt Tivi", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                }
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xFF15803D))
+                        .border(1.dp, Color(0xFF86EFAC), RoundedCornerShape(7.dp))
+                        .clickable { onPowerOnActiveTvOnly(activeTargetIp, activeTargetName) }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text("🟢 Bật", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Black)
+                }
                 if (pinnedWindowTvIp == null) {
+                    Spacer(Modifier.width(4.dp))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(7.dp))
                             .background(Color(0xFF1E293B))
                             .border(1.dp, activeAccent, RoundedCornerShape(7.dp))
                             .clickable { onSpawnDedicatedWindow(activeTargetIp, activeTargetName) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
                     ) {
-                        Text("↗ Cửa sổ riêng", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        Text("↗ Tách", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                     }
-                } else if (!phoneLanIp.isNullOrBlank()) {
-                    Text(
-                        text = "📶 Remote Lầu Xa: $phoneLanIp:8899/remote?tv=$activeTargetIp",
-                        color = Color(0xFF7DD3FC),
-                        fontSize = 9.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1
-                    )
                 }
             }
         }
@@ -526,7 +544,9 @@ internal fun MultiTvSplitWindowsGrid(
     onSendExplicitTvCommand: (ip: String, name: String, cmd: String) -> Unit,
     onProjectHomeToTv: (ip: String, name: String) -> Unit,
     onOpenYouTubeOnTv: (ip: String, name: String) -> Unit,
-    onPowerToggleTv: (ip: String, name: String) -> Unit
+    onPowerToggleTv: (ip: String, name: String) -> Unit,
+    onPowerWakeTv: (ip: String, name: String) -> Unit = { _, _ -> },
+    onPlayLiveFootballOnTv: (ip: String, name: String) -> Unit = { _, _ -> }
 ) {
     Column(
         modifier = Modifier
@@ -551,24 +571,58 @@ internal fun MultiTvSplitWindowsGrid(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "📺 CỬA SỔ #${idx + 1}: ${ws.displayName}",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$statusText · IP: ${ws.tvIp}" +
-                            (if (ws.lastNowPlaying.isNotBlank()) " · ▶ ${ws.lastNowPlaying}" else " · Sẵn sàng điều khiển"),
-                        color = Color(0xFFBAE6FD),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "📺 CỬA SỔ #${idx + 1}: ${ws.displayName}",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "$statusText · IP: ${ws.tvIp}" +
+                                (if (ws.lastNowPlaying.isNotBlank()) " · ▶ ${ws.lastNowPlaying}" else " · Sẵn sàng điều khiển"),
+                            color = Color(0xFFBAE6FD),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    // Nút TẮT / BẬT RIÊNG ĐÚNG TIVI NÀY luôn hiển thị cố định góc phải trên (0 bao giờ bị che khuất!)
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFFB91C1C))
+                                .border(1.2.dp, Color(0xFFFCA5A5), RoundedCornerShape(8.dp))
+                                .clickable { onPowerToggleTv(ws.tvIp, ws.displayName) }
+                                .padding(horizontal = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🔴 Tắt Tivi", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF15803D))
+                                .border(1.2.dp, Color(0xFF86EFAC), RoundedCornerShape(8.dp))
+                                .clickable { onPowerWakeTv(ws.tvIp, ws.displayName) }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🟢 Bật", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        }
+                    }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -593,6 +647,7 @@ internal fun MultiTvSplitWindowsGrid(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     MiniWindowActionBtn("🏠 Màn DUYTV", Color(0xFF059669)) { onProjectHomeToTv(ws.tvIp, ws.displayName) }
+                    MiniWindowActionBtn("⚽ Đá Banh Live", Color(0xFFF59E0B)) { onPlayLiveFootballOnTv(ws.tvIp, ws.displayName) }
                     MiniWindowActionBtn("📺 VTV1 Thời Sự", Color(0xFFDC2626)) { onSendExplicitTvCommand(ws.tvIp, ws.displayName, "mở vtv1") }
                     MiniWindowActionBtn("📺 VTV3 HD", Color(0xFF2563EB)) { onSendExplicitTvCommand(ws.tvIp, ws.displayName, "mở vtv3") }
                     MiniWindowActionBtn("📺 HTV7 HD", Color(0xFF0D9488)) { onSendExplicitTvCommand(ws.tvIp, ws.displayName, "mở htv7") }

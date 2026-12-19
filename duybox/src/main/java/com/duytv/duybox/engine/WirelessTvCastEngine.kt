@@ -185,7 +185,8 @@ object WirelessTvCastEngine {
     internal fun isAudioOnlyCastDevice(rawName: String): Boolean {
         val lower = rawName.trim().lowercase()
         return lower.contains("soundbar") || lower.contains("bose") ||
-            lower.contains("nest audio") || lower.contains("home mini") || lower.contains("nest mini")
+            lower.contains("nest audio") || lower.contains("home mini") || lower.contains("nest mini") ||
+            lower.contains("duybox ultra")
     }
 
     /**
@@ -204,6 +205,12 @@ object WirelessTvCastEngine {
         }
         if (cleanRaw.contains("SHIELD", ignoreCase = true)) {
             return "SHIELD TV"
+        }
+        if (cleanRaw.contains("FPT Play", ignoreCase = true) || cleanIp == "192.168.1.215") {
+            return "FPT Play Box"
+        }
+        if (cleanRaw.contains("Mi Box", ignoreCase = true) || cleanIp == "192.168.1.139") {
+            return "Mi Box"
         }
         val isGenericName = cleanRaw.isEmpty() ||
             cleanRaw == cleanIp ||

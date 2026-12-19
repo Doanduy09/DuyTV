@@ -967,12 +967,9 @@ object DuyBoxSmartFeaturesEngine {
                 val snap = DuyTvLiveSyncEngine.fetchLiveHub(appCtx)
                 val match = snap.liveMatches.firstOrNull { it.isLive } ?: snap.liveMatches.firstOrNull()
                 val castMsg = if (match != null) {
-                    WirelessTvCastEngine.castVideoUrlToActiveTv(
+                    DuyTvLiveSyncEngine.castFootballMatchWithFailover(
                         context = appCtx,
-                        mediaUrl = match.streamUrl,
-                        title = "⚽ ${match.homeTeam} vs ${match.awayTeam}",
-                        usePhoneProxy = true,
-                        isLiveStreamHint = true
+                        match = match
                     ).second
                 } else {
                     WirelessTvCastEngine.sendCommandToActiveTv(appCtx, "mở vtv3").second

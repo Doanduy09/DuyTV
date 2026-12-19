@@ -914,13 +914,9 @@ object VoiceAntiNoiseBridge {
             val hub = DuyTvLiveSyncEngine.fetchLiveHub(context)
             val best = hub.liveMatches.firstOrNull { it.isLive } ?: hub.liveMatches.firstOrNull()
             if (best != null) {
-                val (_, castMsg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                val (_, castMsg) = DuyTvLiveSyncEngine.castFootballMatchWithFailover(
                     context = context,
-                    mediaUrl = best.streamUrl,
-                    title = "⚽ ${best.homeTeam} vs ${best.awayTeam}",
-                    referer = "https://khoga1.live/",
-                    usePhoneProxy = true,
-                    isLiveStreamHint = true,
+                    match = best,
                     explicitTargetIp = targetIp,
                     explicitTargetName = targetName
                 )

@@ -1626,6 +1626,51 @@ object ZeroAppTvCasterEngine {
                         Log.i(TAG, "Bose/External Speaker Full Audio on $ip -> enabled=$enabled level=$level")
                     }
                 }
+                "mouse_event" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val evKind = payload.optString("action", "hover").trim().lowercase(Locale.ROOT)
+                    val normX = payload.optDouble("normX", -1.0).takeIf { it in 0.0..1.0 }?.toFloat()
+                    val normY = payload.optDouble("normY", -1.0).takeIf { it in 0.0..1.0 }?.toFloat()
+                    when (evKind) {
+                        "hover" -> if (normX != null && normY != null) {
+                            DuyBoxTvPresentationEngine.onExternalMouseHoverNormalized(appCtx, normX, normY, ip)
+                        }
+                        "delta" -> {
+                            val dx = payload.optDouble("dx", 0.0).toFloat()
+                            val dy = payload.optDouble("dy", 0.0).toFloat()
+                            DuyBoxTvPresentationEngine.onExternalMouseRelativeDelta(appCtx, dx, dy, ip)
+                        }
+                        "click" -> {
+                            val btn = payload.optString("button", "LEFT")
+                            DuyBoxTvPresentationEngine.onExternalMouseClickAsync(appCtx, btn, normX, normY, ip)
+                        }
+                        "scroll" -> {
+                            val v = payload.optDouble("vScroll", 0.0).toFloat()
+                            DuyBoxTvPresentationEngine.onExternalMouseScrollAsync(appCtx, v, ip)
+                        }
+                    }
+                }
+                "play_football" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+                    val hub = DuyTvLiveSyncEngine.fetchLiveHub(appCtx, forceRefresh = payload.optBoolean("forceRefresh", false))
+                    val pickIdx = payload.optInt("idx", -1)
+                    val match = if (pickIdx in hub.liveMatches.indices) {
+                        hub.liveMatches[pickIdx]
+                    } else {
+                        hub.liveMatches.firstOrNull { it.isLive } ?: hub.liveMatches.firstOrNull()
+                    }
+                    if (match != null) {
+                        DuyTvLiveSyncEngine.castFootballMatchWithFailover(appCtx, match, ip, tvName)
+                    }
+                }
+                "power_off_tv_only" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    if (ip.isNotBlank() && ip != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+                        WirelessTvCastEngine.powerOffTargetTvOrBox(appCtx, ip, tvName, cascadeCompanionTvs = false)
+                    }
+                }
                 "refresh_router_probe" -> {
                     DuyBoxRouterRelayEngine.invalidateRouterProbeCache()
                     DuyBoxRouterRelayEngine.clearCorsProbeCache()

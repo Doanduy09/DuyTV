@@ -2015,5 +2015,40 @@ class DuyBoxUltraTest {
         assertTrue(com.duytv.duybox.engine.GoogleCastV2Client.isExternalSpeakerFullAudioEnabled("192.168.1.250"))
         com.duytv.duybox.engine.GoogleCastV2Client.setExternalSpeakerFullAudio("192.168.1.250", false)
         assertFalse(com.duytv.duybox.engine.GoogleCastV2Client.isExternalSpeakerFullAudioEnabled("192.168.1.250"))
+
+        // 32. v6.1.1: Tự chữa lành luồng Bóng Đá KhoGà (BunnyCDN livecdn321 -> HTTPS Origin rtmp.cdnfastter.xyz),
+        // nhận diện FPT Play Box (.215) & loại trừ máy phụ DuyBox Ultra khỏi danh sách TV,
+        // và Hit-Test Chuột Máy Tính 1920x1080 trên Màn Hình Phản Chiếu Tivi!
+        assertEquals(
+            "https://rtmp.cdnfastter.xyz/live/live_062e5de010/index.m3u8?token=abc&expires=1852800615",
+            com.duytv.duybox.engine.DuyTvLiveSyncEngine.healKhoGaFootballStreamUrlPure(
+                rawUrl = "https://livecdn321.cdnfastter.xyz/live/live_062e5de010/index.m3u8?token=abc&expires=1852800615",
+                rtmpBackupHint = "rtmp://rtmp.cdnfastter.xyz/live/live_062e5de010?expire=1852800615&sign=xyz"
+            )
+        )
+        assertEquals(
+            "",
+            com.duytv.duybox.engine.DuyTvLiveSyncEngine.healKhoGaFootballStreamUrlPure("https://live.khoga.space/live/livehub13.flv")
+        )
+        assertEquals("FPT Play Box", WirelessTvCastEngine.friendlyTvName("192.168.1.215", "FPT Play 650"))
+        assertTrue(WirelessTvCastEngine.isAudioOnlyCastDevice("DuyTV (DuyBox Ultra (Z Flip5))"))
+
+        // Kiểm chứng giải mã bù 2 EV_REL hex từ getevent Linux (-1 = ffffffff, +12 = 0000000c) & Hit-Test 3 Kệ 1920x1080
+        assertEquals(-1, com.duytv.duybox.engine.BluetoothRemoteEngine.parseSignedHexEvRelValuePure("ffffffff"))
+        assertEquals(12, com.duytv.duybox.engine.BluetoothRemoteEngine.parseSignedHexEvRelValuePure("0000000c"))
+
+        val baseSnap = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvDashboardSnapshot(activeTabIdx = 0, homeRow = 0, homeCol = 0)
+        // Trỏ chuột vào ô #3 Kệ 1 (Truyền hình Y=620, X=640 -> col=2)
+        val hitCh = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMousePure(baseSnap, 640f, 620f, channelCount = 20, matchCount = 10)
+        assertEquals(0, hitCh.homeRow)
+        assertEquals(2, hitCh.homeCol)
+        // Trỏ chuột xuống ô #1 Kệ 2 (Đá banh trực tiếp Y=790, X=150 -> row=1, col=0)
+        val hitFb = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMousePure(hitCh, 150f, 790f, channelCount = 20, matchCount = 10)
+        assertEquals(1, hitFb.homeRow)
+        assertEquals(0, hitFb.homeCol)
+        // Trỏ chuột xuống ô #1 Kệ 3 (YouTube Y=960, X=150 -> row=2, col=0)
+        val hitApp = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMousePure(hitFb, 150f, 960f, channelCount = 20, matchCount = 10)
+        assertEquals(2, hitApp.homeRow)
+        assertEquals(0, hitApp.homeCol)
     }
 }

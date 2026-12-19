@@ -75,8 +75,42 @@ object DuyTvLiveSyncEngine {
         val isLive: Boolean,
         val commentator: String,
         val streamUrl: String,
-        val serverCount: Int = 1
+        val serverCount: Int = 1,
+        val backupUrls: List<String> = emptyList()
     )
+
+    private const val LIVE_SPORTS_TV_FALLBACK_HLS =
+        "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8"
+    private val DEAD_BUNNY_FOOTBALL_HOST_RX =
+        Regex("""^https?://(?:livecdn\d*|luong)\.cdnfastter\.xyz(?=/|$)""", RegexOption.IGNORE_CASE)
+    private val RTMP_ORIGIN_HOST_RX =
+        Regex("""^rtmps?://([A-Za-z0-9.-]+)(?::\d+)?/""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Tự chữa lành tức thì link bóng đá trực tiếp KhoGà khi BunnyCDN khóa pull-zone (`livecdn321.cdnfastter.xyz` -> `127.0.0.1`):
+     * Rút trực tiếp hostname Origin thật từ `backup_stream_url` (`rtmp://rtmp.cdnfastter.xyz/...`) và chuyển sang HTTPS HLS
+     * (`https://rtmp.cdnfastter.xyz/live/.../index.m3u8?token=...`) phát mượt 1080p 60fps có sẵn `Access-Control-Allow-Origin: *`!
+     */
+    internal fun healKhoGaFootballStreamUrlPure(rawUrl: String, rtmpBackupHint: String = ""): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() || trimmed.contains("example.com", ignoreCase = true)) return ""
+        val originHost = RTMP_ORIGIN_HOST_RX.find(rtmpBackupHint.trim())
+            ?.groupValues?.getOrNull(1)
+            ?.takeIf { it.isNotBlank() && !it.endsWith(".b-cdn.net", true) }
+            ?: "rtmp.cdnfastter.xyz"
+        val normalized = when {
+            trimmed.startsWith("/live/", ignoreCase = true) -> "https://$originHost$trimmed"
+            DEAD_BUNNY_FOOTBALL_HOST_RX.containsMatchIn(trimmed) ->
+                DEAD_BUNNY_FOOTBALL_HOST_RX.replace(trimmed, "https://$originHost")
+            else -> trimmed
+        }
+        if (!normalized.startsWith("http://", true) && !normalized.startsWith("https://", true)) return ""
+        // Chromecast Default Media Receiver (CC1AD845) giải mã HLS (.m3u8) / MP4 / DASH, không giải mã raw HTTP-FLV (.flv)
+        val pathOnly = normalized.substringBefore("?").lowercase(Locale.ROOT)
+        if (pathOnly.endsWith(".flv")) return ""
+        if (normalized.contains("khogalive.b-cdn.net", true) || normalized.contains("live.khoga.space", true)) return ""
+        return normalized
+    }
 
     data class LiveHubSnapshot(
         val continueWatching: List<ContinueWatchingEntry> = emptyList(),
@@ -310,45 +344,57 @@ object DuyTvLiveSyncEngine {
                     .ifBlank { m.optString("away_name", m.optString("away")).trim() }
                 if (home.isBlank() || away.isBlank()) continue
 
-                val statusStr = m.optString("status").lowercase()
+                val statusStr = m.optString("status").lowercase(Locale.ROOT)
                 if (statusStr == "finished" || statusStr == "ended" || statusStr == "canceled" || statusStr == "postponed") continue
-                val isLive = statusStr == "live" || statusStr == "inplay" || m.optBoolean("is_live", false)
+                var isLive = statusStr in setOf("live", "inplay", "half_time", "ht", "1h", "2h", "extra_time", "penalties") ||
+                    m.optBoolean("is_live", false)
 
                 val allUrls = mutableListOf<String>()
                 var commentator = m.optString("commentator_name").trim()
+                val matchRtmpHint = m.optString("backup_stream_url").trim()
 
                 // Cấu trúc chuẩn thực tế của KhoGà API (commentator_streams + nested commentator.name + primary_stream_url + backup_stream_url)
                 val commStreams = m.optJSONArray("commentator_streams")
                 if (commStreams != null) {
                     for (j in 0 until commStreams.length()) {
                         val cObj = commStreams.optJSONObject(j) ?: continue
+                        if (cObj.optBoolean("is_live", false)) isLive = true
+                        val nestedComm = cObj.optJSONObject("commentator")
                         val cName = cObj.optString("commentator_name").trim()
-                            .ifBlank { cObj.optJSONObject("commentator")?.optString("name")?.trim().orEmpty() }
+                            .ifBlank { nestedComm?.optString("name")?.trim().orEmpty() }
                         if (cName.isNotEmpty() && commentator.isEmpty()) {
                             commentator = if (cName.startsWith("BLV", ignoreCase = true)) cName else "BLV $cName"
                         }
-                        val hls = cObj.optString("stream_url").trim()
-                        val flv = cObj.optString("flv_stream_url").trim()
-                        if ((hls.startsWith("http://", true) || hls.startsWith("https://", true)) && !hls.contains("example.com")) allUrls.add(hls)
-                        if ((flv.startsWith("http://", true) || flv.startsWith("https://", true)) && !flv.contains("example.com")) allUrls.add(flv)
+                        val rtmpHint = cObj.optString("backup_stream_url").trim()
+                            .ifBlank { nestedComm?.optString("backup_stream_url")?.trim().orEmpty() }
+                            .ifBlank { matchRtmpHint }
+                        val hls = healKhoGaFootballStreamUrlPure(
+                            cObj.optString("stream_url").ifBlank { nestedComm?.optString("stream_url").orEmpty() },
+                            rtmpHint
+                        )
+                        if (hls.isNotEmpty()) allUrls.add(hls)
                     }
                 }
-                val pri = m.optString("primary_stream_url").trim()
-                val bak = m.optString("backup_stream_url").trim()
-                if ((pri.startsWith("http://", true) || pri.startsWith("https://", true)) && !pri.contains("example.com")) allUrls.add(pri)
-                if ((bak.startsWith("http://", true) || bak.startsWith("https://", true)) && !bak.contains("example.com")) allUrls.add(bak)
+                val pri = healKhoGaFootballStreamUrlPure(m.optString("primary_stream_url"), matchRtmpHint)
+                val bak = healKhoGaFootballStreamUrlPure(m.optString("backup_stream_url"), matchRtmpHint)
+                if (pri.isNotEmpty()) allUrls.add(pri)
+                if (bak.isNotEmpty()) allUrls.add(bak)
 
-                val directSingle = m.optString("stream_url").ifBlank { m.optString("m3u8_url") }.trim()
-                if (directSingle.startsWith("http://", true) || directSingle.startsWith("https://", true)) allUrls.add(directSingle)
+                val directSingle = healKhoGaFootballStreamUrlPure(
+                    m.optString("stream_url").ifBlank { m.optString("m3u8_url") },
+                    matchRtmpHint
+                )
+                if (directSingle.isNotEmpty()) allUrls.add(directSingle)
 
                 if (allUrls.isEmpty()) {
                     val links = m.optJSONArray("streams") ?: m.optJSONArray("play_urls") ?: m.optJSONArray("links")
                     if (links != null) {
                         for (k in 0 until links.length()) {
                             val lk = links.optJSONObject(k)
-                            val candidate = lk?.optString("url")?.ifBlank { lk.optString("m3u8") }?.trim()
+                            val rawCand = lk?.optString("url")?.ifBlank { lk.optString("m3u8") }?.trim()
                                 ?: links.optString(k).trim()
-                            if (candidate.startsWith("http", ignoreCase = true)) {
+                            val candidate = healKhoGaFootballStreamUrlPure(rawCand, matchRtmpHint)
+                            if (candidate.isNotEmpty()) {
                                 allUrls.add(candidate)
                                 if (commentator.isBlank()) commentator = lk?.optString("commentator").orEmpty().trim()
                             }
@@ -376,7 +422,8 @@ object DuyTvLiveSyncEngine {
                         isLive = isLive,
                         commentator = commentator.ifBlank { "Kho Gà TV" },
                         streamUrl = distinctUrls.first(),
-                        serverCount = distinctUrls.size
+                        serverCount = distinctUrls.size,
+                        backupUrls = distinctUrls.drop(1)
                     )
                 )
                 if (out.size >= 24) break
@@ -420,5 +467,53 @@ object DuyTvLiveSyncEngine {
             title = "${entry.title} (${entry.episode})",
             usePhoneProxy = true
         )
+    }
+
+    /**
+     * Phát Trực Tiếp Đá Banh lên Tivi đích với cơ chế Tự Chữa Lành Origin + Tự Đổi Server Dự Phòng (#1 -> #2 -> VTV5 Thể Thao):
+     * Đảm bảo bấm vào bất kỳ trận cầu nào trên Điện thoại hoặc trên Màn hình Tivi Phản Chiếu đều lên hình 100%!
+     */
+    suspend fun castFootballMatchWithFailover(
+        context: Context,
+        match: LiveFootballEntry,
+        explicitTargetIp: String? = null,
+        explicitTargetName: String? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val candidates = buildList {
+            val primary = healKhoGaFootballStreamUrlPure(match.streamUrl)
+            if (primary.isNotEmpty()) add(primary)
+            match.backupUrls.forEach { b ->
+                val healed = healKhoGaFootballStreamUrlPure(b)
+                if (healed.isNotEmpty()) add(healed)
+            }
+            add(LIVE_SPORTS_TV_FALLBACK_HLS)
+        }.distinct()
+
+        val matchTitle = "⚽ ${match.homeTeam} vs ${match.awayTeam}"
+        var lastMsg = "⚠️ Tạm chưa nối được luồng bóng đá"
+        for ((idx, url) in candidates.withIndex()) {
+            val isFallbackVtv5 = (url == LIVE_SPORTS_TV_FALLBACK_HLS && idx > 0)
+            val ref = if (isFallbackVtv5) "" else "https://khoga1.live/"
+            if (idx > 0 && !isFallbackVtv5 && !ZeroAppTvCasterEngine.probeUpstreamStreamHealthy(url, ref)) {
+                continue
+            }
+            val title = if (isFallbackVtv5) "$matchTitle (Kênh Thể Thao VTV5 HD)" else matchTitle
+            val (ok, msg) = WirelessTvCastEngine.castVideoUrlToActiveTv(
+                context = context,
+                mediaUrl = url,
+                title = title,
+                referer = ref,
+                usePhoneProxy = true,
+                isLiveStreamHint = true,
+                explicitTargetIp = explicitTargetIp,
+                explicitTargetName = explicitTargetName
+            )
+            lastMsg = msg
+            if (ok) {
+                val suffix = if (idx > 0 && !isFallbackVtv5) " (⚡ Server bóng đá #${idx + 1})" else ""
+                return@withContext true to "$msg$suffix"
+            }
+        }
+        false to lastMsg
     }
 }

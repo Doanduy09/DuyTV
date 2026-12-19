@@ -1144,7 +1144,10 @@ class MovieRepository {
                             val blv = com.duytv.app.util.HlsAdBlockEngine.cleanBookmakerText(
                                 rawBlv.replace(Regex("^(?:BLV\\s+)+", RegexOption.IGNORE_CASE), "").trim()
                             ).ifBlank { "Kho Gà" }
-                            val hlsUrl = if (cObj.has("stream_url") && !cObj.get("stream_url").isJsonNull) cObj.get("stream_url").asString.trim() else ""
+                            val rawHlsUrl = if (cObj.has("stream_url") && !cObj.get("stream_url").isJsonNull) cObj.get("stream_url").asString.trim() else ""
+                            val hlsUrl = rawHlsUrl
+                                .replace(Regex("""^https?://(?:livecdn\d*|luong)\.cdnfastter\.xyz(?=/|$)""", RegexOption.IGNORE_CASE), "https://rtmp.cdnfastter.xyz")
+                                .let { if (it.startsWith("/live/", true)) "https://rtmp.cdnfastter.xyz$it" else it }
                             val flvUrl = if (cObj.has("flv_stream_url") && !cObj.get("flv_stream_url").isJsonNull) cObj.get("flv_stream_url").asString.trim() else ""
 
                             if (hlsUrl.startsWith("http") && !hlsUrl.contains("example.com") && !com.duytv.app.util.HlsAdBlockEngine.isAdOrBookmakerUrl(hlsUrl)) {
@@ -1168,8 +1171,10 @@ class MovieRepository {
                         }
                     }
 
-                    val primaryUrl = if (obj.has("primary_stream_url") && !obj.get("primary_stream_url").isJsonNull) obj.get("primary_stream_url").asString.trim() else ""
-                    val backupUrl = if (obj.has("backup_stream_url") && !obj.get("backup_stream_url").isJsonNull) obj.get("backup_stream_url").asString.trim() else ""
+                    val primaryUrl = (if (obj.has("primary_stream_url") && !obj.get("primary_stream_url").isJsonNull) obj.get("primary_stream_url").asString.trim() else "")
+                        .replace(Regex("""^https?://(?:livecdn\d*|luong)\.cdnfastter\.xyz(?=/|$)""", RegexOption.IGNORE_CASE), "https://rtmp.cdnfastter.xyz")
+                    val backupUrl = (if (obj.has("backup_stream_url") && !obj.get("backup_stream_url").isJsonNull) obj.get("backup_stream_url").asString.trim() else "")
+                        .replace(Regex("""^https?://(?:livecdn\d*|luong)\.cdnfastter\.xyz(?=/|$)""", RegexOption.IGNORE_CASE), "https://rtmp.cdnfastter.xyz")
                     if (primaryUrl.startsWith("http") && !primaryUrl.contains("example.com") && !com.duytv.app.util.HlsAdBlockEngine.isAdOrBookmakerUrl(primaryUrl)) {
                         streams.add(MatchStreamItem("$homeTeam vs $awayTeam (Luồng Chính)", "🔥 Server VIP #1", primaryUrl))
                     }
