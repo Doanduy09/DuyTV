@@ -151,14 +151,16 @@ object DuyBoxTvPresentationEngine {
     @Volatile private var appContextRef: Context? = null
     internal fun peekAppContext(): Context? = appContextRef
 
+    private const val DEFAULT_WALLPAPER_TITLE = "Bing Hôm Nay · Rừng Thông & Núi Tuyết"
     private data class CachedRoomJpeg(val keyHash: Int, val bytes: ByteArray)
     private data class ScenicBackdropBundle(
+        val title: String,
         val scenic: Bitmap,
         val blurred: Bitmap,
         val buildBlurMicros: Long
     )
     private val encodedJpegCacheByIp = java.util.concurrent.ConcurrentHashMap<String, CachedRoomJpeg>()
-    @Volatile private var cachedBackdropBundle: ScenicBackdropBundle? = null
+    private val cachedBackdropRef = java.util.concurrent.atomic.AtomicReference<ScenicBackdropBundle?>(null)
     @Volatile private var lastBackdropBlurBuildMicros: Long = 0L
     @Volatile private var lastBackdropBlurRenderMicros: Long = 0L
     fun getLastBackdropBlurMicros(): Long = lastBackdropBlurBuildMicros
@@ -175,7 +177,6 @@ object DuyBoxTvPresentationEngine {
             )
         }
     }
-    @Volatile private var activeWallpaperTitle: String = "Bing Hôm Nay · Rừng Thông & Núi Tuyết"
     @Volatile private var activeWallpaperIdx: Int = 0
     @Volatile private var bingWallpaperFetched: Boolean = false
     @Volatile private var cachedBingUrls: List<Pair<String, String>> = emptyList()
@@ -1315,18 +1316,17 @@ object DuyBoxTvPresentationEngine {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 
-    private fun createScenicBackdropBundle(scenic: Bitmap): ScenicBackdropBundle {
+    private fun createScenicBackdropBundle(title: String, scenic: Bitmap): ScenicBackdropBundle {
         val (blurred, blurUs) = buildBlurredBackdrop(scenic)
         lastBackdropBlurBuildMicros = blurUs
-        return ScenicBackdropBundle(scenic = scenic, blurred = blurred, buildBlurMicros = blurUs)
+        return ScenicBackdropBundle(title = title, scenic = scenic, blurred = blurred, buildBlurMicros = blurUs)
     }
 
     private fun downloadAndApplyScenicWallpaper(context: Context, title: String, url: String): Boolean {
         if (url.isBlank()) {
-            val defBundle = decodeDefaultScenicBackdrop(context)
+            val defBundle = decodeDefaultScenicBackdrop(context, title)
             if (defBundle != null) {
-                cachedBackdropBundle = defBundle
-                activeWallpaperTitle = title
+                cachedBackdropRef.set(defBundle)
                 encodedJpegCacheByIp.clear()
                 return true
             }
@@ -1348,8 +1348,7 @@ object DuyBoxTvPresentationEngine {
             val raw = decodeSampledWallpaper(bytes) ?: return false
             val composited = buildCompositedScenicBackdrop(raw)
             if (raw != composited) raw.recycle()
-            cachedBackdropBundle = createScenicBackdropBundle(composited)
-            activeWallpaperTitle = title
+            cachedBackdropRef.set(createScenicBackdropBundle(title, composited))
             encodedJpegCacheByIp.clear()
             true
         } catch (_: Exception) {
@@ -1525,7 +1524,7 @@ object DuyBoxTvPresentationEngine {
         paint.style = Paint.Style.FILL
     }
 
-    private fun decodeDefaultScenicBackdrop(context: Context?): ScenicBackdropBundle? {
+    private fun decodeDefaultScenicBackdrop(context: Context?, title: String = DEFAULT_WALLPAPER_TITLE): ScenicBackdropBundle? {
         val ctx = context ?: appContextRef ?: return null
         return try {
             val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
@@ -1533,7 +1532,7 @@ object DuyBoxTvPresentationEngine {
                 ?: return null
             val out = buildCompositedScenicBackdrop(raw)
             if (raw != out) raw.recycle()
-            createScenicBackdropBundle(out)
+            createScenicBackdropBundle(title, out)
         } catch (_: Exception) {
             null
         }
@@ -2127,10 +2126,11 @@ object DuyBoxTvPresentationEngine {
         val minuteBucket = System.currentTimeMillis() / 60_000L
         val matchCount = DuyTvLiveSyncEngine.peekCachedHub().liveMatches.size
         val chCount = cachedTvChannels.size
+        val curTitle = cachedBackdropRef.get()?.title ?: DEFAULT_WALLPAPER_TITLE
         val keyHash = listOf(
             snap,
             minuteBucket,
-            activeWallpaperTitle,
+            curTitle,
             chCount,
             matchCount,
             if (mcVisible) (mc!!.x.toInt() shl 16) xor mc.y.toInt() else -1
@@ -2189,18 +2189,30 @@ object DuyBoxTvPresentationEngine {
         val weather = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
 
         // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM + PHỦ KÍNH MỜ CINEMA GLASS THOÁNG ĐÃNG
-        val existingBundle = cachedBackdropBundle?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+        val existingBundle = cachedBackdropRef.get()?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
         val backdropBundle = if (existingBundle != null) {
             lastBackdropBlurRenderMicros = 0L
             existingBundle
         } else {
-            decodeDefaultScenicBackdrop(context)?.also {
-                cachedBackdropBundle = it
-                lastBackdropBlurRenderMicros = it.buildBlurMicros
+            val defBundle = decodeDefaultScenicBackdrop(context, DEFAULT_WALLPAPER_TITLE)
+            if (defBundle != null && !cachedBackdropRef.compareAndSet(null, defBundle)) {
+                val winner = cachedBackdropRef.get()?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+                if (winner != null) {
+                    lastBackdropBlurRenderMicros = 0L
+                    winner
+                } else {
+                    cachedBackdropRef.set(defBundle)
+                    lastBackdropBlurRenderMicros = defBundle.buildBlurMicros
+                    defBundle
+                }
+            } else {
+                if (defBundle != null) lastBackdropBlurRenderMicros = defBundle.buildBlurMicros
+                defBundle
             }
         }
         val scenic = backdropBundle?.scenic
         val blurred = backdropBundle?.blurred
+        val wallpaperTitle = backdropBundle?.title ?: DEFAULT_WALLPAPER_TITLE
         if (scenic != null) {
             canvas.drawBitmap(scenic, null, RectF(0f, 0f, width.toFloat(), height.toFloat()), paint)
         } else {
@@ -2239,7 +2251,7 @@ object DuyBoxTvPresentationEngine {
             borderWidth = 1.4f
         )
 
-        drawOriginalTopRightGlassBar(canvas, paint, boldPaint, width, snapshot)
+        drawOriginalTopRightGlassBar(canvas, paint, boldPaint, width, snapshot, wallpaperTitle)
 
         if (snapshot.activeTabIdx == 0) {
             // --- KHỐI TRÁI (X = 68..830, Y = 104..448): KICKER MÙA · ĐỒNG HỒ MẢNH 108PX · DƯƠNG LỊCH · ÂM LỊCH CAN CHI · DANH NGÔN NGÀY ---
@@ -2503,7 +2515,8 @@ object DuyBoxTvPresentationEngine {
         paint: Paint,
         boldPaint: Paint,
         width: Int,
-        snapshot: TvDashboardSnapshot
+        snapshot: TvDashboardSnapshot,
+        wallpaperTitle: String = DEFAULT_WALLPAPER_TITLE
     ) {
         val marginX = 68f
         val capW = 424f
@@ -2587,7 +2600,7 @@ object DuyBoxTvPresentationEngine {
         val tvClean = WirelessTvCastEngine.friendlyTvName(snapshot.tvName, snapshot.tvName).take(16)
         val remoteShort = snapshot.remoteLabel.replace("Giọng nói 'Lâm ơi'", "'Lâm ơi'").take(24)
         boldPaint.textSize = 15f
-        val wpShort = ellipsizeText(activeWallpaperTitle, boldPaint, 290f)
+        val wpShort = ellipsizeText(wallpaperTitle, boldPaint, 290f)
         val pill2Text = "● $tvClean · $remoteShort"
         val p2W = boldPaint.measureText(pill2Text) + 28f
         val pill1Text = "$wpShort · 3 phút"
