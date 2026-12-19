@@ -1250,7 +1250,8 @@ object WirelessTvCastEngine {
             val (projOk, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToHomeAndProject(
                 context = context,
                 silentIfBusy = false,
-                explicitTargetIp = ip
+                explicitTargetIp = ip,
+                skip8888NativeAppCheck = true
             )
             if (projOk) return@withContext true to projMsg
             val (castOk, castMsg) = sendCommandToActiveTv(context, "mở vtv1", explicitTargetIp = ip, explicitTargetName = tvName)

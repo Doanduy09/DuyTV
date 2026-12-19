@@ -377,7 +377,8 @@ object DuyBoxTvPresentationEngine {
     suspend fun navigateHeadlessToHomeAndProject(
         context: Context,
         silentIfBusy: Boolean = false,
-        explicitTargetIp: String? = null
+        explicitTargetIp: String? = null,
+        skip8888NativeAppCheck: Boolean = false
     ): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
@@ -433,7 +434,7 @@ object DuyBoxTvPresentationEngine {
             if (_isPresentationMountedFlow.value && targetIp == WirelessTvCastEngine.getActiveTargetIp(appCtx)) {
                 true to "📺 Đã mở màn hình DUYTV Cinema Glass 120fps trên $tvName!"
             } else {
-                if (!WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(targetIp)) {
+                if (!skip8888NativeAppCheck && !WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(targetIp)) {
                     val (ok8888, msg8888) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K", explicitTargetIp = targetIp, explicitTargetName = tvName)
                     if (ok8888) return@withContext true to msg8888
                 }
