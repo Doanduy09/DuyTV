@@ -245,7 +245,21 @@ object GoogleCastV2Client {
     // ==================== TLS :8009 TRANSPORT ====================
 
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
-    private fun openCastSocket(hostIp: String, port: Int = CAST_PORT, connectTimeoutMs: Int = 2400): SSLSocket {
+    private fun openCastSocket(hostIp: String, port: Int = CAST_PORT, connectTimeoutMs: Int = 2400): SSLSocket =
+        openCastSocketMeasuringTcpRtt(hostIp, port, connectTimeoutMs).first
+
+    /**
+     * Bấm giờ chính xác TCP Connect RTT thuần (4–20ms) trên `Socket()` thô TRƯỚC KHI bọc `SSLSocket` TLS handshake:
+     * - Tránh cộng nhầm 150–260ms giải mã chứng chỉ RSA TLS vào chỉ số sóng Wi-Fi!
+     * - Tiết kiệm 1 vòng kết nối TCP và đóng sạch `rawSocket` trong `catch` (0 rò rỉ File Descriptor).
+     */
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
+    private fun openCastSocketMeasuringTcpRtt(
+        hostIp: String,
+        port: Int = CAST_PORT,
+        connectTimeoutMs: Int = 2400
+    ): Pair<SSLSocket, Int> {
+        val cleanHost = hostIp.trim()
         val trustAll = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
@@ -254,12 +268,22 @@ object GoogleCastV2Client {
         val ctx = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
         }
-        val sock = ctx.socketFactory.createSocket() as SSLSocket
-        sock.connect(InetSocketAddress(hostIp.trim(), port), connectTimeoutMs)
-        sock.soTimeout = 7000
-        sock.tcpNoDelay = true
-        sock.startHandshake()
-        return sock
+        val rawSocket = java.net.Socket()
+        return try {
+            val t0 = System.nanoTime()
+            rawSocket.connect(InetSocketAddress(cleanHost, port), connectTimeoutMs)
+            val pureTcpRttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+            rawSocket.soTimeout = 7000
+            rawSocket.tcpNoDelay = true
+            val sslSock = ctx.socketFactory.createSocket(rawSocket, cleanHost, port, true) as SSLSocket
+            sslSock.soTimeout = 7000
+            sslSock.tcpNoDelay = true
+            sslSock.startHandshake()
+            sslSock to pureTcpRttMs
+        } catch (e: Exception) {
+            runCatching { rawSocket.close() }
+            throw e
+        }
     }
 
     private fun writeCast(out: OutputStream, dst: String, ns: String, json: String) {
@@ -619,8 +643,8 @@ object GoogleCastV2Client {
         if (mutex.isLocked) return@withContext null // nhường luồng điều khiển chính nếu đang bận LOAD/VOLUME
         return@withContext mutex.withLock {
             try {
-                val t0 = System.nanoTime()
-                openCastSocket(cleanIp, port, connectTimeoutMs = 1100).use { sock ->
+                val (sock, pureTcpRttMs) = openCastSocketMeasuringTcpRtt(cleanIp, port, connectTimeoutMs = 1100)
+                sock.use {
                     sock.soTimeout = 1300
                     val out = sock.outputStream
                     val dis = DataInputStream(sock.inputStream)
@@ -629,11 +653,9 @@ object GoogleCastV2Client {
 
                     var receiverJson: String? = null
                     var activeTid: String? = null
-                    var rttMs = -1
                     for (step in 0 until 4) {
                         val env = readNextEnvelope(dis, out) ?: break
                         if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
-                            rttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
                             receiverJson = env.payloadUtf8
                             val app = JSONObject(env.payloadUtf8).optJSONObject("status")
                                 ?.optJSONArray("applications")?.optJSONObject(0)
@@ -655,7 +677,7 @@ object GoogleCastV2Client {
                             }
                         }
                     }
-                    parseLiveSnapshotFromJson(rec, mediaJson, rttMs)
+                    parseLiveSnapshotFromJson(rec, mediaJson, pureTcpRttMs)
                 }
             } catch (_: Exception) {
                 null

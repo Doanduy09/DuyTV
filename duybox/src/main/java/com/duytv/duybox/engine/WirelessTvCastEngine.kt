@@ -63,6 +63,43 @@ object WirelessTvCastEngine {
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
 
     private val cachedProfilesByIp = ConcurrentHashMap<String, WirelessTvDevice>()
+    private val lastBg8888ProbeMsByIp = ConcurrentHashMap<String, Long>()
+    private val bg8888ProbeInFlight = ConcurrentHashMap<String, AtomicBoolean>()
+
+    /**
+     * Đường cao tốc 0ms cho Tivi / TV Box KHÔNG cài DuyTV (Zero-App Fast-Path):
+     * Khi thiết bị đã được xác nhận trên LAN là không mở cổng :8888 (`duyTvOnline == false`),
+     * bỏ qua ngay bước gọi :8888 (tiết kiệm 0.9–1.8s chờ TCP timeout mỗi lần bấm), đi thẳng vào CASTV2 :8009!
+     * Đồng thời tự thăm dò lại :8888 ở luồng nền tối đa 30s/lần (phòng khi người dùng vừa cài thêm DuyTV lên Tivi).
+     */
+    internal fun shouldSkipDuyTv8888FastPath(hasCachedProfile: Boolean, duyTvOnline: Boolean): Boolean =
+        hasCachedProfile && !duyTvOnline
+
+    private fun shouldBypass8888AndScheduleReprobe(ip: String): Boolean {
+        if (ip == LOCAL_HOST_IP) return false
+        val cached = cachedProfilesByIp[ip]
+        val skip = shouldSkipDuyTv8888FastPath(hasCachedProfile = cached != null, duyTvOnline = cached?.duyTvOnline == true)
+        if (skip) {
+            val now = System.currentTimeMillis()
+            val lastMs = lastBg8888ProbeMsByIp[ip] ?: 0L
+            if (now - lastMs >= 30_000L) {
+                val guard = bg8888ProbeInFlight.getOrPut(ip) { AtomicBoolean(false) }
+                if (guard.compareAndSet(false, true)) {
+                    lastBg8888ProbeMsByIp[ip] = now
+                    bgBeamScope.launch {
+                        try {
+                            probeSingleHost(ip)?.let { fresh ->
+                                cachedProfilesByIp[ip] = mergeWithCachedProfile(ip, fresh)
+                            }
+                        } finally {
+                            guard.set(false)
+                        }
+                    }
+                }
+            }
+        }
+        return skip
+    }
 
     private val fastProbeClient = OkHttpClient.Builder()
         .connectTimeout(420, TimeUnit.MILLISECONDS)
@@ -485,6 +522,12 @@ object WirelessTvCastEngine {
         val ip = getActiveTargetIp(context)
         val name = getActiveTargetName(context)
         disconnectSession()
+        DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(
+            context = context,
+            newStreamUrl = null,
+            newTitle = "",
+            isYouTubeOrNonHls = true
+        )
         VoiceAntiNoiseBridge.syncGlobalContinuousVoiceLoop(context)
         com.duytv.duybox.DuyBoxCastSessionService.stop(context)
         ZeroAppTvCasterEngine.updateWebReceiverMedia("", isPhoto = false, title = "Đã ngắt đường truyền")
@@ -930,6 +973,9 @@ object WirelessTvCastEngine {
         withContext(Dispatchers.IO) {
         val ip = getActiveTargetIp(context)
             try {
+                if (shouldBypass8888AndScheduleReprobe(ip)) {
+                    throw java.io.IOException("Zero-App fast-path: skip :8888 status poll")
+                }
                 val t0 = System.nanoTime()
                 val req = Request.Builder().url("http://$ip:8888/api/status").get().build()
                 fastProbeClient.newCall(req).execute().use { res ->
@@ -1010,7 +1056,8 @@ object WirelessTvCastEngine {
                             volumePct = liveCast.volumePct,
                             isMuted = liveCast.isMuted,
                             positionSec = liveCast.currentTimeSec,
-                            playerStateLabel = liveCast.playerState
+                            playerStateLabel = liveCast.playerState,
+                            isStandbyReachable = !awake
                         )
                     }
                     val zeroReady = cachedProfilesByIp[ip]?.let { it.googleCastReady || it.hasDlna } == true ||
@@ -1080,40 +1127,52 @@ object WirelessTvCastEngine {
             return@withContext ok to if (ok) "📱 Đang mở $appLabel trên máy này..." else "⚠️ Không mở được $appLabel trên máy này"
         }
 
+        val isYouTubeApp = norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)
+        val bypass8888 = shouldBypass8888AndScheduleReprobe(ip)
+
         // 0. Nếu người dùng yêu cầu mở YouTube / Màn hình chính YouTube TV: ưu tiên đưa thẳng vào Trang Chủ Đề Xuất (0 dính "Who's watching?", 0 kẹt trang tìm kiếm cũ!)
         if (norm == "youtube" || norm == "youtube_home") {
             if (AdbLanPowerClient.launchYouTubeMainHomeIfAuthorized(context, ip, forceFreshHome = true)) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở thẳng Màn hình chính YouTube TV trên $tvName!"
             }
         }
 
-        // 1. Gọi endpoint chuyên biệt /api/open_app của DuyTV v2.16.4+ trên Tivi trước (đánh thức màn hình qua Android PowerManager, tránh lệnh POWR1 của Sharp tự nhảy sang trình TV ăng-ten!)
-        val body = JSONObject()
-            .put("target", targetPkgOrName)
-            .put("label", appLabel)
-            .toString()
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-        try {
-            val req = Request.Builder().url("http://$ip:8888/api/open_app").post(body).build()
-            val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
-            if (ok) {
-                return@withContext true to "📺 Đã mở $appLabel trực tiếp trên $tvName!"
-            }
-        } catch (_: Exception) {}
+        // 1. Gọi endpoint chuyên biệt /api/open_app của DuyTV v2.16.4+ trên Tivi trước (bỏ qua 0ms nếu Tivi đã xác nhận Zero-App!)
+        if (!bypass8888) {
+            val body = JSONObject()
+                .put("target", targetPkgOrName)
+                .put("label", appLabel)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            try {
+                val req = Request.Builder().url("http://$ip:8888/api/open_app").post(body).build()
+                val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
+                if (ok) {
+                    if (isYouTubeApp) {
+                        DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
+                    }
+                    return@withContext true to "📺 Đã mở $appLabel trực tiếp trên $tvName!"
+                }
+            } catch (_: Exception) {}
+        }
 
         // Chỉ khi cổng :8888 tắt sâu mới bắn gói đánh thức nguồn phần cứng (0 popup ADB!)
         tryWakeTargetTvIfNeeded(context, ip)
 
         // 2. Dự phòng Zero-App cho Tivi / TV Box KHÔNG cài DuyTV khi mở YouTube:
         //    Ưu tiên Google Cast v2 (:8009 LAUNCH 233637DE — tự đánh thức Tivi & vào thẳng Trang Chủ YouTube TV!) -> AtvRemoteV2 (:6466) -> DIAL (:8008/:8080)
-        if (norm.contains("youtube") || appLabel.contains("youtube", ignoreCase = true)) {
+        if (isYouTubeApp) {
             if (GoogleCastV2Client.launchYouTubeHomeViaCastV2(ip)) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở thẳng Trang Chủ YouTube TV (Zero-App Cast) trên $tvName!"
             }
             if (AtvRemoteV2Client.launchAppLink(context, ip, "https://www.youtube.com")) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (:6466) trên $tvName!"
             }
             if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (DIAL) trên $tvName!"
             }
         }
@@ -1128,21 +1187,27 @@ object WirelessTvCastEngine {
         }
 
         // 3. Dự phòng cho Tivi chạy DuyTV bản cũ qua /api/command ("mở ứng dụng ...")
-        val fallbackCmd = if (norm == "duytv" || norm == "com.duytv.app") {
-            "mở ứng dụng duytv"
-        } else {
-            "mở ứng dụng $appLabel"
-        }
-        val cmdBody = JSONObject().put("command", fallbackCmd).toString()
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-        try {
-            val req = Request.Builder().url("http://$ip:8888/api/command").post(cmdBody).build()
-            val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
-            if (ok) {
-                return@withContext true to "📺 Đã mở $appLabel trên $tvName!"
+        if (!bypass8888) {
+            val fallbackCmd = if (norm == "duytv" || norm == "com.duytv.app") {
+                "mở ứng dụng duytv"
+            } else {
+                "mở ứng dụng $appLabel"
             }
-        } catch (_: Exception) {}
+            val cmdBody = JSONObject().put("command", fallbackCmd).toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            try {
+                val req = Request.Builder().url("http://$ip:8888/api/command").post(cmdBody).build()
+                val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
+                if (ok) {
+                    if (isYouTubeApp) {
+                        DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
+                    }
+                    return@withContext true to "📺 Đã mở $appLabel trên $tvName!"
+                }
+            } catch (_: Exception) {}
+        }
 
+        cachedProfilesByIp.remove(ip)
         false to "⚠️ Chưa mở được $appLabel trên $tvName ($ip) — hãy kiểm tra Tivi đã bật chưa."
     }
 
@@ -1320,24 +1385,36 @@ object WirelessTvCastEngine {
                 return@withContext DuyBoxSmartFeaturesEngine.recallPreviousChannel(context)
             }
 
+            val bypass8888 = shouldBypass8888AndScheduleReprobe(ip)
             val body = JSONObject().put("command", command).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
-            try {
-                val req = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
-                val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
-                if (ok) {
-                    if (command.startsWith("mở ", true) && !command.contains("youtube", true)) {
-                        DuyBoxSmartFeaturesEngine.recordConfirmedChannel(
-                            context = context,
-                            title = directFallbackTitle?.ifBlank { command } ?: command,
-                            payloadCommandOrUrl = command,
-                            isDirectUrl = false
-                        )
+            if (!bypass8888) {
+                try {
+                    val req = Request.Builder().url("http://$ip:8888/api/command").post(body).build()
+                    val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
+                    if (ok) {
+                        if (command.startsWith("mở ", true) && !command.contains("youtube", true)) {
+                            DuyBoxSmartFeaturesEngine.recordConfirmedChannel(
+                                context = context,
+                                title = directFallbackTitle?.ifBlank { command } ?: command,
+                                payloadCommandOrUrl = command,
+                                isDirectUrl = false,
+                                targetIp = ip
+                            )
+                            if (!directFallbackStreamUrl.isNullOrBlank()) {
+                                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(
+                                    context = context,
+                                    newStreamUrl = directFallbackStreamUrl,
+                                    newTitle = directFallbackTitle?.ifBlank { command } ?: command,
+                                    isYouTubeOrNonHls = false
+                                )
+                            }
+                        }
+                        return@withContext true to "📡 Đã gửi sang $name: \"$command\""
                     }
-                    return@withContext true to "📡 Đã gửi sang $name: \"$command\""
+                } catch (e: Exception) {
+                    Log.w(TAG, "Wi-Fi command to $ip (:8888) unavailable, switching to Zero-App Cast/DLNA: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Wi-Fi command to $ip (:8888) unavailable, switching to Zero-App Cast/DLNA: ${e.message}")
             }
             tryWakeTargetTvIfNeeded(context, ip)
             if (ip == LOCAL_HOST_IP) {
@@ -1462,13 +1539,15 @@ object WirelessTvCastEngine {
                         context = context,
                         title = chosen.title,
                         payloadCommandOrUrl = chosen.streamUrl,
-                        isDirectUrl = true
+                        isDirectUrl = true,
+                        targetIp = ip
                     )
                 }
                 val backupSuffix = if (usedBackupIdx > 0) " (⚡ Tự nhảy Server dự phòng #$usedBackupIdx)" else ""
                 return@withContext ok to "$msg$backupSuffix"
             }
 
+            cachedProfilesByIp.remove(ip)
             false to "⚠️ Không kết nối được $name ($ip) — hãy kiểm tra Tivi đã bật nguồn/Wi-Fi chưa."
         }
 
@@ -1528,24 +1607,32 @@ object WirelessTvCastEngine {
             } catch (_: Exception) {}
         }
 
-        // 1. Ưu tiên DuyTV :8888/api/cast_video nếu Tivi có cài DuyTV
-        val payload = JSONObject()
-            .put("url", effectiveUrl)
-            .put("title", title)
-            .toString()
-            .toRequestBody("application/json; charset=utf-8".toMediaType())
-        try {
-            val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
-            val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
-            if (ok) {
-                val via = when {
-                    isYt -> " (YouTube 4K/8K gốc)"
-                    effectiveUrl != cleanUrl -> " qua Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}"
-                    else -> ""
+        // 1. Ưu tiên DuyTV :8888/api/cast_video nếu Tivi có cài DuyTV (bỏ qua 0ms trên Tivi Zero-App đã xác nhận!)
+        if (!shouldBypass8888AndScheduleReprobe(ip)) {
+            val payload = JSONObject()
+                .put("url", effectiveUrl)
+                .put("title", title)
+                .toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            try {
+                val req = Request.Builder().url("http://$ip:8888/api/cast_video").post(payload).build()
+                val ok = duyTvFastLanClient.newCall(req).execute().use { it.isSuccessful }
+                if (ok) {
+                    DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(
+                        context = context,
+                        newStreamUrl = if (isYt) null else cleanUrl,
+                        newTitle = title,
+                        isYouTubeOrNonHls = isYt
+                    )
+                    val via = when {
+                        isYt -> " (YouTube 4K/8K gốc)"
+                        effectiveUrl != cleanUrl -> " qua Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}"
+                        else -> ""
+                    }
+                    return@withContext true to "🎬 Đã phát không dây$via lên $name!"
                 }
-                return@withContext true to "🎬 Đã phát không dây$via lên $name!"
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
+        }
 
         tryWakeTargetTvIfNeeded(context, ip)
 
@@ -1554,13 +1641,16 @@ object WirelessTvCastEngine {
         //    -> Dự phòng AtvRemoteV2 (:6466) -> DIAL (:8008 / :8080)
         if (isYt) {
             if (GoogleCastV2Client.playYouTubeVideoViaCastV2AndLounge(ip, cleanUrl)) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, title, isYouTubeOrNonHls = true)
                 return@withContext true to "▶️ Đã phát YouTube 4K không cần cài app (Google Cast) trên $name!"
             }
             if (AtvRemoteV2Client.launchAppLink(context, ip, cleanUrl)) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, title, isYouTubeOrNonHls = true)
                 return@withContext true to "▶️ Đã phát YouTube 4K (:6466) trên $name!"
             }
             val dialBase = getActiveTargetDialUrl(context)
             if (ZeroAppTvCasterEngine.launchYouTubeViaDial(ip, cleanUrl, dialBase)) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, title, isYouTubeOrNonHls = true)
                 return@withContext true to "▶️ Đã mở YouTube 4K không cần cài app (DIAL) trên $name!"
             }
             val vid = ZeroAppTvCasterEngine.extractYouTubeVideoId(cleanUrl)
@@ -1602,18 +1692,31 @@ object WirelessTvCastEngine {
             }
             if (castResult) {
                 if (isLive) {
-                    DuyBoxSmartFeaturesEngine.recordConfirmedChannel(context, title, cleanUrl, isDirectUrl = true)
+                    DuyBoxSmartFeaturesEngine.recordConfirmedChannel(context, title, cleanUrl, isDirectUrl = true, targetIp = ip)
                 }
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(
+                    context = context,
+                    newStreamUrl = cleanUrl,
+                    newTitle = title,
+                    isYouTubeOrNonHls = false
+                )
                 val resumeTag = if (resumeSec >= 15.0) " (tiếp tục từ %02d:%02d)".format(java.util.Locale.US, resumeSec.toInt() / 60, resumeSec.toInt() % 60) else ""
                 return@withContext true to "🎬 Đã phát không cần cài app (Google Cast :8009) lên $name$resumeTag!"
             }
             if (!dlnaCtrl.isNullOrBlank() &&
                 ZeroAppTvCasterEngine.castToDlnaRenderer(dlnaCtrl, effectiveUrl, title, isPhoto = false)
             ) {
+                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(
+                    context = context,
+                    newStreamUrl = cleanUrl,
+                    newTitle = title,
+                    isYouTubeOrNonHls = false
+                )
                 return@withContext true to "📡 Đã chiếu Zero-App DLNA (Proxy :${ZeroAppTvCasterEngine.PROXY_PORT}) sang $name!"
             }
         }
 
+        cachedProfilesByIp.remove(ip)
         val webHint = phoneIp?.let { " Hoặc mở trình duyệt TV vào http://$it:${ZeroAppTvCasterEngine.PROXY_PORT}/tv" }.orEmpty()
         false to "⚠️ Chưa gửi được tới $name.$webHint"
     }
@@ -1640,8 +1743,8 @@ object WirelessTvCastEngine {
         val dlnaCtrl = getActiveTargetDlnaUrl(context)?.takeIf { !it.contains(":8888/") }
         tryWakeTargetTvIfNeeded(context, ip)
 
-        // 1. Nếu Tivi có cài DuyTV (:8888)
-        if (!isPhoto) {
+        // 1. Nếu Tivi có cài DuyTV (:8888 — bỏ qua 0ms nếu đã xác nhận Zero-App)
+        if (!isPhoto && !shouldBypass8888AndScheduleReprobe(ip)) {
             val payload = JSONObject().put("url", localUrl).put("title", title).toString()
                 .toRequestBody("application/json; charset=utf-8".toMediaType())
             try {
@@ -1695,26 +1798,35 @@ object WirelessTvCastEngine {
         }
 
     /**
-     * Mở nhanh trình chiếu không dây gốc theo từng hãng điện thoại:
-     * - Samsung One UI 6/7: Smart View (`SMARTMIRRORING_SETTINGS` / `LAUNCH_WFD_PICKER_DLG`)
-     * - Xiaomi HyperOS: MiPlay / Wireless Display (`miui.intent.action.MIPLAY`)
-     * - OPPO / Vivo / Motorola / Pixel / Android chuẩn: `ACTION_CAST_SETTINGS` / `WIFI_DISPLAY_SETTINGS`
+     * Mở nhanh trình chiếu không dây gốc trên TẤT CẢ Điện Thoại & Máy Tính Bảng Android (Multi-OEM Safe Chain):
+     * - Samsung One UI 6/7 (Phone & Galaxy Tab): Smart View (`LAUNCH_WFD_PICKER_DLG` / `SMARTMIRRORING_SETTINGS`)
+     * - Xiaomi / Redmi / POCO / Xiaomi Pad (HyperOS / MIUI): MiPlay (`miui.intent.action.MIPLAY` / `CAST_SETTINGS`)
+     * - OPPO / Realme / OnePlus (ColorOS / OxygenOS / Pad): `com.oplus.cast`
+     * - Vivo / iQOO (FuntouchOS / OriginOS): `com.vivo.upnpcast`
+     * - Honor / Huawei (MagicOS / HarmonyOS): MirrorShare
+     * - Google Pixel / Pixel Tablet / Lenovo Tab / Sony / Asus / Casper / Android chuẩn: `ACTION_CAST_SETTINGS` / `WIFI_DISPLAY_SETTINGS`
      */
     fun openSystemWirelessCastOrSmartView(context: Context): String {
         val candidates = listOf(
             Intent("com.samsung.wfd.LAUNCH_WFD_PICKER_DLG").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent("com.samsung.intent.action.SMARTMIRRORING_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent("miui.intent.action.MIPLAY").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("com.xiaomi.miplay.action.CAST_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("oplus.intent.action.CAST_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent().setClassName("com.oplus.cast", "com.oplus.cast.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("vivo.intent.action.WIFI_DISPLAY_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent().setClassName("com.vivo.upnpcast", "com.vivo.upnpcast.activity.CastMainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("com.hihonor.android.mirrorshare.action.MIRRORSHARE_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent("com.huawei.android.mirrorshare.action.MIRRORSHARE_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent(Settings.ACTION_CAST_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             Intent("android.settings.WIFI_DISPLAY_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
         for (intent in candidates) {
-            try {
-                context.startActivity(intent)
-                return "🪞 Đã mở trình chiếu màn hình (Smart View / Miracast / Wireless Cast)!"
-            } catch (_: Exception) {}
+            if (runCatching { context.startActivity(intent) }.isSuccess) {
+                return "🪞 Đã mở trình chiếu màn hình không dây (Smart View / MiPlay / Miracast / Cast)!"
+            }
         }
-        return "⚠️ Kéo thanh thông báo xuống để mở Smart View / Truyền màn hình."
+        return "⚠️ Kéo thanh thông báo xuống để mở Truyền màn hình / Smart View."
     }
 
     /**

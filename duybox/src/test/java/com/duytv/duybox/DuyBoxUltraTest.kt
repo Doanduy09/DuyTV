@@ -1095,4 +1095,35 @@ class DuyBoxUltraTest {
         assertTrue(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldSaveResumePosition(1200.0, 3600.0, "PLAYING"))
         assertFalse(com.duytv.duybox.engine.DuyBoxSmartFeaturesEngine.shouldSaveResumePosition(3550.0, 3600.0, "PLAYING"))
     }
+
+    @Test
+    fun testV450UniversalPhoneTabletAndZeroAppFastPath() {
+        // 1. Bộ phân loại 4 tầng màn hình cho mọi Điện Thoại Android (Gập / Dọc / Ngang) & Máy Tính Bảng Android (8"–14.6")
+        assertEquals(UiFormTier.COVER_SQUARE, classifyUiFormTier(374, 360))
+        assertEquals(UiFormTier.PHONE_PORTRAIT, classifyUiFormTier(412, 915))
+        assertEquals(UiFormTier.PHONE_PORTRAIT, classifyUiFormTier(360, 800))
+        assertEquals(UiFormTier.COMPACT_LANDSCAPE, classifyUiFormTier(732, 412))
+        assertEquals(UiFormTier.COMPACT_LANDSCAPE, classifyUiFormTier(800, 1280)) // Tablet 8–10" cầm dọc
+        assertEquals(UiFormTier.LARGE_TABLET, classifyUiFormTier(1280, 800))      // Tablet 11" đặt ngang
+        assertEquals(UiFormTier.LARGE_TABLET, classifyUiFormTier(1476, 922))      // Galaxy Tab S9 Ultra 14.6"
+
+        // 2. Đường cao tốc 0ms bỏ qua :8888 trên Tivi Zero-App đã xác nhận (tiết kiệm 0.9–1.8s mỗi lần chạm!)
+        assertTrue(WirelessTvCastEngine.shouldSkipDuyTv8888FastPath(hasCachedProfile = true, duyTvOnline = false))
+        assertFalse(WirelessTvCastEngine.shouldSkipDuyTv8888FastPath(hasCachedProfile = true, duyTvOnline = true))
+        assertFalse(WirelessTvCastEngine.shouldSkipDuyTv8888FastPath(hasCachedProfile = false, duyTvOnline = false))
+
+        // 3. Nhãn sức khỏe Wi-Fi RTT thuần TCP (4–20ms) & nhãn Standby thông minh "💤 Chờ bật · XXms"
+        assertEquals(
+            "📶 12ms",
+            CecAndTvControlBridge.DuyTvLiveStatus(online = true, rttMs = 12).wifiHealthBadge()
+        )
+        assertEquals(
+            "💤 Chờ bật · 11ms",
+            CecAndTvControlBridge.DuyTvLiveStatus(online = false, rttMs = 11, isStandbyReachable = true).wifiHealthBadge()
+        )
+        assertEquals(
+            "💤 Chờ bật",
+            CecAndTvControlBridge.DuyTvLiveStatus(online = false, rttMs = -1, isStandbyReachable = true).wifiHealthBadge()
+        )
+    }
 }

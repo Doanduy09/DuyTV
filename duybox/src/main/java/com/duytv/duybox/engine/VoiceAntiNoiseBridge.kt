@@ -575,6 +575,9 @@ object VoiceAntiNoiseBridge {
         }
     }
 
+    fun isSpeechRecognitionSupported(context: Context): Boolean =
+        runCatching { SpeechRecognizer.isRecognitionAvailable(context.applicationContext) }.getOrDefault(false)
+
     /**
      * Phiên nghe lệnh giọng nói tiếng Việt 1 chạm (có trả lời TTS & chống nhiễu).
      */
@@ -588,8 +591,8 @@ object VoiceAntiNoiseBridge {
         onErrorCode: (Int) -> Unit = {}
     ): () -> Unit {
         warmUpTts(context)
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            onStatus("⚠️ Thiết bị chưa có dịch vụ nhận diện giọng nói.")
+        if (!isSpeechRecognitionSupported(context)) {
+            onStatus("ℹ️ Thiết bị chưa cài Dịch vụ Giọng nói Google — hãy dùng điều khiển chạm hoặc bàn phím.")
             onErrorCode(-1)
             return {}
         }
@@ -1143,6 +1146,7 @@ object VoiceAntiNoiseBridge {
 
     fun shouldRun24x7StandbyService(context: Context): Boolean {
         val appCtx = context.applicationContext
+        if (!isSpeechRecognitionSupported(appCtx)) return false
         val hasPerm = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasPerm || !isContinuousWifiVoiceEnabled(appCtx) || !isStandby24x7Armed(appCtx)) return false
         val targetIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
@@ -1241,6 +1245,19 @@ object VoiceAntiNoiseBridge {
 
     fun syncGlobalContinuousVoiceLoop(context: Context) {
         val appCtx = context.applicationContext
+        val speechSupported = isSpeechRecognitionSupported(appCtx)
+        if (!speechSupported) {
+            synchronized(globalLoopLock) {
+                globalLoopStop?.let { stopFn ->
+                    globalLoopStop = null
+                    try { stopFn.invoke() } catch (_: Exception) {}
+                }
+            }
+            if (uiForegroundActive) {
+                _globalVoiceStatusFlow.value = "ℹ️ Thiết bị chưa cài Dịch vụ Giọng nói Google — dùng điều khiển chạm/bàn phím"
+            }
+            return
+        }
         val hasPerm = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val targetIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
         val hasExtHdmi = DuyBoxHardwareCore.findExternalDisplayId(appCtx) != null
