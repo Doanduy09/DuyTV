@@ -1732,9 +1732,9 @@ object WirelessTvCastEngine {
                     val srvEps = detail.servers.firstOrNull { it.serverName == srvName }?.episodes
                         ?: detail.servers.firstOrNull()?.episodes.orEmpty()
                     if (detail.summary.isSeries || srvEps.size > 1) {
-                        DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(detail.summary.title, srvEps, 0)
+                        DuyBoxSmartFeaturesEngine.registerSeriesEpisodePlayback(detail.summary.title, srvEps, 0, ip)
                     } else {
-                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia()
+                        DuyBoxSmartFeaturesEngine.clearSeriesQueueOnNonSeriesMedia(ip)
                     }
                     val epLabel = if (detail.summary.isSeries || srvEps.size > 1) " - ${ep.name}" else ""
                     return@withContext castVideoUrlToActiveTv(

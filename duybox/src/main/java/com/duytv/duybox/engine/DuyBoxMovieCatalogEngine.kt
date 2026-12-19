@@ -95,6 +95,7 @@ object DuyBoxMovieCatalogEngine {
     }
 
     private val client = OkHttpClient.Builder()
+        .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(4500, TimeUnit.MILLISECONDS)
         .readTimeout(6500, TimeUnit.MILLISECONDS)
         .callTimeout(8500, TimeUnit.MILLISECONDS)
