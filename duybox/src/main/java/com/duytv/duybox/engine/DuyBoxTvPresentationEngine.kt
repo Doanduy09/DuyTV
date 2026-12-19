@@ -2114,11 +2114,31 @@ object DuyBoxTvPresentationEngine {
         }
     }
 
+    private fun resolveActiveBackdropBundle(context: Context?): ScenicBackdropBundle? {
+        val existingBundle = cachedBackdropRef.get()?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+        if (existingBundle != null) {
+            lastBackdropBlurRenderMicros = 0L
+            return existingBundle
+        }
+        val defBundle = decodeDefaultScenicBackdrop(context, DEFAULT_WALLPAPER_TITLE) ?: return null
+        if (!cachedBackdropRef.compareAndSet(null, defBundle)) {
+            val winner = cachedBackdropRef.get()?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+            if (winner != null) {
+                lastBackdropBlurRenderMicros = 0L
+                return winner
+            }
+            cachedBackdropRef.set(defBundle)
+        }
+        lastBackdropBlurRenderMicros = defBundle.buildBlurMicros
+        return defBundle
+    }
+
     fun renderZeroAppDashboardJpegForTv(targetTvIp: String, context: Context? = null): ByteArray {
         if (context != null) {
             appContextRef = context.applicationContext
             ensureScenicDataWarmedAsync(context.applicationContext)
         }
+        val resolvedCtx = context ?: appContextRef
         val cleanIp = targetTvIp.trim()
         val snap = if (cleanIp.isNotEmpty()) (roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value) else _snapshotFlow.value
         val mc = if (cleanIp.isNotEmpty()) mouseCursorByIp[cleanIp] else null
@@ -2126,18 +2146,21 @@ object DuyBoxTvPresentationEngine {
         val minuteBucket = System.currentTimeMillis() / 60_000L
         val matchCount = DuyTvLiveSyncEngine.peekCachedHub().liveMatches.size
         val chCount = cachedTvChannels.size
-        val curTitle = cachedBackdropRef.get()?.title ?: DEFAULT_WALLPAPER_TITLE
+        val activeBundle = resolveActiveBackdropBundle(resolvedCtx)
+        val curTitle = activeBundle?.title ?: DEFAULT_WALLPAPER_TITLE
+        val bundleIdentity = if (activeBundle != null) System.identityHashCode(activeBundle) else 0
         val keyHash = listOf(
             snap,
             minuteBucket,
             curTitle,
+            bundleIdentity,
             chCount,
             matchCount,
             if (mcVisible) (mc!!.x.toInt() shl 16) xor mc.y.toInt() else -1
         ).hashCode()
         val cacheKey = cleanIp.ifEmpty { "primary" }
         encodedJpegCacheByIp[cacheKey]?.takeIf { it.keyHash == keyHash }?.let { return it.bytes }
-        val freshBytes = renderZeroAppDashboardJpeg(snap, context ?: appContextRef, mc)
+        val freshBytes = renderZeroAppDashboardJpegInternal(snap, resolvedCtx, mc, activeBundle)
         encodedJpegCacheByIp[cacheKey] = CachedRoomJpeg(keyHash, freshBytes)
         return freshBytes
     }
@@ -2164,6 +2187,13 @@ object DuyBoxTvPresentationEngine {
         snapshot: TvDashboardSnapshot = _snapshotFlow.value,
         context: Context? = appContextRef,
         mouseCursor: TvMouseCursor? = null
+    ): ByteArray = renderZeroAppDashboardJpegInternal(snapshot, context, mouseCursor, null)
+
+    private fun renderZeroAppDashboardJpegInternal(
+        snapshot: TvDashboardSnapshot,
+        context: Context?,
+        mouseCursor: TvMouseCursor?,
+        preResolvedBundle: ScenicBackdropBundle?
     ): ByteArray = synchronized(renderLock) {
         val (outW, outH) = resolveOptimalRenderDimensions(context)
         val width = 1920
@@ -2189,27 +2219,8 @@ object DuyBoxTvPresentationEngine {
         val weather = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
 
         // 1. NỀN PHONG CẢNH VECTOR-SCALED THEO MÙA & KHUNG GIỜ NGÀY/ĐÊM + PHỦ KÍNH MỜ CINEMA GLASS THOÁNG ĐÃNG
-        val existingBundle = cachedBackdropRef.get()?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
-        val backdropBundle = if (existingBundle != null) {
-            lastBackdropBlurRenderMicros = 0L
-            existingBundle
-        } else {
-            val defBundle = decodeDefaultScenicBackdrop(context, DEFAULT_WALLPAPER_TITLE)
-            if (defBundle != null && !cachedBackdropRef.compareAndSet(null, defBundle)) {
-                val winner = cachedBackdropRef.get()?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
-                if (winner != null) {
-                    lastBackdropBlurRenderMicros = 0L
-                    winner
-                } else {
-                    cachedBackdropRef.set(defBundle)
-                    lastBackdropBlurRenderMicros = defBundle.buildBlurMicros
-                    defBundle
-                }
-            } else {
-                if (defBundle != null) lastBackdropBlurRenderMicros = defBundle.buildBlurMicros
-                defBundle
-            }
-        }
+        val backdropBundle = preResolvedBundle?.takeIf { !it.scenic.isRecycled && !it.blurred.isRecycled }
+            ?: resolveActiveBackdropBundle(context)
         val scenic = backdropBundle?.scenic
         val blurred = backdropBundle?.blurred
         val wallpaperTitle = backdropBundle?.title ?: DEFAULT_WALLPAPER_TITLE
