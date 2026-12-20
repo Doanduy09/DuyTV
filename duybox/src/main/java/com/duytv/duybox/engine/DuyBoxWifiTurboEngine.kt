@@ -107,7 +107,9 @@ object DuyBoxWifiTurboEngine {
     }
 
     internal fun didRestoreVerifyReadbackPure(shellOutput: String): Boolean {
-        return shellOutput.contains("RESTORE_OK=1") && !shellOutput.contains("RESTORE_OK=0")
+        return shellOutput.contains("RESTORE_OK=1") &&
+            !shellOutput.contains("RESTORE_OK=0") &&
+            !shellOutput.contains("RESTORE_INVALID_BACKUP=1")
     }
 
     internal fun parseCmdWifiScanResultsPure(rawOutput: String, targetSsid: String): List<ScanBssidCandidate> {
@@ -312,10 +314,14 @@ object DuyBoxWifiTurboEngine {
                 append("if cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1; then echo 'HIPERF_OK=1'; else echo 'HIPERF_OK=0'; fi\n")
                 append("qd=\$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)\n")
                 append("cur_qlen=\$(tr -d ' \\r\\n' < /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
-                append("if [ ! -s '$ORIG_TXQ_BACKUP_FILE' ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
-                append("  printf '%s\\n' \"\$cur_qlen\" > '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null && mv -f '$ORIG_TXQ_BACKUP_FILE.tmp' '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || rm -f '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null\n")
-                append("fi\n")
+                append("case \"\$cur_qlen\" in ''|*[!0-9]*) cur_qlen='' ;; esac\n")
                 append("saved_qlen=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
+                append("case \"\$saved_qlen\" in ''|*[!0-9]*) saved_qlen='' ;; esac\n")
+                append("if [ -z \"\$saved_qlen\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
+                append("  printf '%s\\n' \"\$cur_qlen\" > '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null && mv -f '$ORIG_TXQ_BACKUP_FILE.tmp' '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || rm -f '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null\n")
+                append("  saved_qlen=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
+                append("  case \"\$saved_qlen\" in ''|*[!0-9]*) saved_qlen='' ;; esac\n")
+                append("fi\n")
                 append("echo \"ORIG_QLEN=\$saved_qlen CUR_QLEN=\$cur_qlen QD=\$qd\"\n")
                 append("if [ \"\$qd\" = \"pfifo_fast\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] && [ -n \"\$saved_qlen\" ] && [ \"\$saved_qlen\" -gt 250 ] 2>/dev/null; then\n")
                 append("  echo 250 > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen 250 2>/dev/null || true\n")
@@ -432,8 +438,14 @@ object DuyBoxWifiTurboEngine {
             val restoreCmd = buildString {
                 append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then echo 'ROOT_OK=0'; echo 'RESTORE_OK=0'; exit 13; fi\n")
                 append("echo 'ROOT_OK=1'\n")
+                append("backup_present=0\n")
+                append("if [ -e '$ORIG_TXQ_BACKUP_FILE' ]; then backup_present=1; fi\n")
                 append("rq=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
+                append("case \"\$rq\" in ''|*[!0-9]*) rq='' ;; esac\n")
                 append("if [ -z \"\$rq\" ] && [ $fallbackQlen -gt 0 ]; then rq=$fallbackQlen; fi\n")
+                append("if [ \"\$backup_present\" = \"1\" ] && { [ -z \"\$rq\" ] || [ \"\$rq\" -le 0 ] 2>/dev/null; }; then\n")
+                append("  echo 'RESTORE_INVALID_BACKUP=1'; echo 'RESTORE_OK=0'; exit 17\n")
+                append("fi\n")
                 append("if [ -n \"\$rq\" ] && [ \"\$rq\" -gt 0 ] 2>/dev/null; then\n")
                 append("  if ! (echo \"\$rq\" > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen \"\$rq\" 2>/dev/null); then\n")
                 append("    echo 'RESTORE_OK=0'; exit 14\n")
@@ -445,6 +457,7 @@ object DuyBoxWifiTurboEngine {
                 append("  rm -f '$ORIG_TXQ_BACKUP_FILE'\n")
                 append("  if [ -e '$ORIG_TXQ_BACKUP_FILE' ]; then echo 'RESTORE_OK=0'; exit 16; fi\n")
                 append("fi\n")
+                append("if [ -e '$ORIG_TXQ_BACKUP_FILE' ]; then echo 'RESTORE_OK=0'; exit 18; fi\n")
                 append("echo 'RESTORE_OK=1'\n")
             }
             val res = runRootShell(restoreCmd, timeoutMs = 1800L).orEmpty()
@@ -460,6 +473,8 @@ object DuyBoxWifiTurboEngine {
                 engageAttempted.set(false)
                 hiPerfEngaged.set(false)
                 Log.i(TAG, "Released Hi-Perf Wi-Fi casting lock cleanly (verified sysfs readback)")
+            } else {
+                Log.w(TAG, "Hi-Perf Wi-Fi sysfs restore incomplete or invalid backup: ${res.replace('\n', ' ')}")
             }
             runRootShell(
                 "cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1 || true\n" +

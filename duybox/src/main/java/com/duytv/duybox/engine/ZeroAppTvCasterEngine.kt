@@ -1593,18 +1593,22 @@ object ZeroAppTvCasterEngine {
         val ref = params["ref"].orEmpty().trim()
         val ua = params["ua"].orEmpty().trim().ifBlank { DEFAULT_USER_AGENT }
 
-        // 1. Trả tức thì (<1ms từ L1 RAM Hyper-Cache 144MB, khóa theo URL + Referer + User-Agent, hỗ trợ HTTP 200 & 206 Zero-Copy)
-        DuyBoxRamHyperCacheEngine.getCachedSegmentCountingHit(upstreamUrl, ref, ua)?.let { ramHit ->
-            prefetchHitCount.incrementAndGet()
-            val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
-                entry = ramHit,
-                rangeHeader = rangeHeader,
-                headOnly = headOnly,
-                cacheBadge = "HIT",
-                corsAndPnaHeaders = CORS_AND_PNA_HEADERS,
-                out = out
-            )
-            totalProxiedBytes.addAndGet(sent)
+        // 1. Trả tức thì (<1ms từ L1 RAM Hyper-Cache 144MB, ghim activePins giữ mảng trong currentBytes suốt thời gian ghi socket!)
+        DuyBoxRamHyperCacheEngine.acquirePinnedSegmentCountingHit(upstreamUrl, ref, ua)?.let { ramHit ->
+            try {
+                prefetchHitCount.incrementAndGet()
+                val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
+                    entry = ramHit,
+                    rangeHeader = rangeHeader,
+                    headOnly = headOnly,
+                    cacheBadge = "HIT",
+                    corsAndPnaHeaders = CORS_AND_PNA_HEADERS,
+                    out = out
+                )
+                totalProxiedBytes.addAndGet(sent)
+            } finally {
+                DuyBoxRamHyperCacheEngine.releasePinnedEntry(ramHit)
+            }
             DuyBoxRamHyperCacheEngine.onSegmentServedTriggerLookaheadAsync(
                 context = context,
                 httpClient = noRedirectProxyClient,
@@ -1615,28 +1619,33 @@ object ZeroAppTvCasterEngine {
             return
         }
 
-        // 2. Gộp luồng đang tải nền (In-Flight Coalescing cho 2-4 Tivi) hoặc nạp vào RAM Hyper-Cache cho các phân đoạn HLS (.ts/.m4s/.aac <= 10MB)
+        // 2. Gộp luồng đang tải nền (In-Flight Coalescing cho 2-4 Tivi) hoặc nạp vào RAM Hyper-Cache có ghim activePins
         if (!headOnly && DuyBoxRamHyperCacheEngine.isLikelyCacheableHlsSegmentUrlPure(upstreamUrl)) {
             val (cachedOrFetched, badge) = DuyBoxRamHyperCacheEngine.getOrFetchBlocking(
                 context = context,
                 httpClient = noRedirectProxyClient,
                 url = upstreamUrl,
                 referer = ref,
-                userAgent = ua
+                userAgent = ua,
+                pinForCaller = true
             )
             if (cachedOrFetched != null) {
-                if (badge == "HIT" || badge == "COALESCED") {
-                    prefetchHitCount.incrementAndGet()
+                try {
+                    if (badge == "HIT" || badge == "COALESCED") {
+                        prefetchHitCount.incrementAndGet()
+                    }
+                    val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
+                        entry = cachedOrFetched,
+                        rangeHeader = rangeHeader,
+                        headOnly = false,
+                        cacheBadge = badge,
+                        corsAndPnaHeaders = CORS_AND_PNA_HEADERS,
+                        out = out
+                    )
+                    totalProxiedBytes.addAndGet(sent)
+                } finally {
+                    DuyBoxRamHyperCacheEngine.releasePinnedEntry(cachedOrFetched)
                 }
-                val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
-                    entry = cachedOrFetched,
-                    rangeHeader = rangeHeader,
-                    headOnly = false,
-                    cacheBadge = badge,
-                    corsAndPnaHeaders = CORS_AND_PNA_HEADERS,
-                    out = out
-                )
-                totalProxiedBytes.addAndGet(sent)
                 DuyBoxRamHyperCacheEngine.onSegmentServedTriggerLookaheadAsync(
                     context = context,
                     httpClient = noRedirectProxyClient,
