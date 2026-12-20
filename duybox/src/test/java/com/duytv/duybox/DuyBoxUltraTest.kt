@@ -2701,5 +2701,55 @@ class DuyBoxUltraTest {
         assertTrue(splitHdr.contains("Content-Type: video/mp2t"))
         assertFalse(splitHdr.contains("Set-Cookie"))
         assertFalse(splitHdr.contains("X-Evil"))
+
+        // 5e. Vòng thẩm định Round-4:
+        // - Chặn báo giả RESTORE_OK=1 khi file backup tx_queue_len bị hỏng / không phải số nguyên dương
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRestoreVerifyReadbackPure(
+                "ROOT_OK=1\nRESTORE_INVALID_BACKUP=1\nRESTORE_OK=0"
+            )
+        )
+        // - Ngân sách cứng RAM Hyper-Cache tính cả các mảng đã rời LRU nhưng vẫn đang được ghim bởi luồng ghi HTTP (activePins > 0)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 1024L)
+        val p1 = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            url = "https://cdn.example.com/pin1.ts",
+            entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray(450) { 1 }, "video/mp2t"),
+            pinForCaller = true
+        )
+        assertNotNull(p1)
+        val u2 = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            url = "https://cdn.example.com/unpin2.ts",
+            entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray(400) { 2 }, "video/mp2t"),
+            pinForCaller = false
+        )
+        assertNotNull(u2)
+        assertEquals(850L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
+
+        // Chèn p3 (420B) có ghim: pin1 bị đẩy khỏi LRU nhưng đang activePins=1 nên VẪN tính 450B; unpin2 bị xả 400B -> 450 + 420 = 870B <= 1024B
+        val p3 = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            url = "https://cdn.example.com/pin3.ts",
+            entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray(420) { 3 }, "video/mp2t"),
+            pinForCaller = true
+        )
+        assertNotNull(p3)
+        assertNull(com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.peekValidSegment("https://cdn.example.com/pin1.ts"))
+        assertNull(com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.peekValidSegment("https://cdn.example.com/unpin2.ts"))
+        assertEquals(870L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
+
+        // Khi cả p1 (450B) + p3 (420B) = 870B đều đang giữ bởi socket đọc, nạp thêm over4 (300B -> 1170B > 1024B) PHẢI bị từ chối!
+        val over4 = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            url = "https://cdn.example.com/over4.ts",
+            entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray(300) { 4 }, "video/mp2t"),
+            pinForCaller = false
+        )
+        assertNull(over4)
+        assertEquals(870L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
+
+        // Ngay khi 2 socket đọc kết thúc và nhả ghim -> usedBytes về đúng 0B!
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.releasePinnedEntry(p1)
+        assertEquals(420L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.releasePinnedEntry(p3)
+        assertEquals(0L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
     }
 }
