@@ -680,6 +680,7 @@ object DuyBoxWebControlCenter {
                     .put("is_active", q.ip == activeIp)
                     .put("dashboard_projected", DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(q.ip))
                     .put("remote_name", lockedByIp[q.ip]?.lockedRemoteName.orEmpty())
+                    .put("atv_paired", AtvRemoteV2Client.isPaired(context, q.ip))
                     .put("now_playing", nowMedia)
             )
         }
@@ -702,6 +703,7 @@ object DuyBoxWebControlCenter {
                     .put("is_active", ip == activeIp)
                     .put("dashboard_projected", DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(ip))
                     .put("remote_name", room.lockedRemoteName)
+                    .put("atv_paired", AtvRemoteV2Client.isPaired(context, ip))
                     .put("now_playing", ws.title)
             )
         }
@@ -901,6 +903,7 @@ let phones = [];
 let rooms = [];
 let btData = { bonded: [], locks_by_tv: {} };
 let openPickerIp = "";
+let openPairIp = "";
 
 function apiUrl(p){ return (activePhoneIp && activePhoneIp !== HUB_SELF_IP) ? '/peer/' + encodeURIComponent(activePhoneIp) + p : p; }
 function setToast(m){ document.getElementById('toast').textContent = m; }
@@ -955,6 +958,19 @@ function addManualBt(tvIp){
   lockBt(tvIp, m, n, k);
 }
 
+function startPair6466(tvIp, name){
+  openPairIp = tvIp;
+  act({ type: 'atv_pair_start', tvIp }, 'Đang hiện mã PIN 6 số trên ' + name);
+  renderTvGrid();
+}
+function finishPair6466(tvIp, name){
+  const el = document.getElementById('pairPin_' + tvIp.replace(/\./g,'_'));
+  const pin = (el && el.value || '').trim();
+  if (!pin) { setToast('⚠️ Nhập mã 6 ký tự hiện trên màn hình Tivi'); return; }
+  openPairIp = '';
+  act({ type: 'atv_pair_finish', tvIp, code: pin }, 'Đang xác nhận ghép Remote :6466 → ' + name);
+}
+
 function savePin(){
   const p = document.getElementById('newPin').value.trim();
   if (!/^\d{6}$/.test(p)) { setToast('⚠️ Mã PIN phải đúng 6 chữ số'); return; }
@@ -1004,10 +1020,32 @@ function renderTvGrid(){
     nm.appendChild(document.createTextNode(name));
     const sub = document.createElement('div');
     sub.className = 'tv-ip';
-    sub.textContent = ip + (r.reachable ? ' · Online' : ' · Đang chờ');
+    sub.textContent = ip + (r.reachable ? ' · Online' : ' · Đang chờ') + (r.atv_paired ? ' · 🔗 :6466 Đã ghép' : ' · ⚠️ Chưa ghép :6466');
     left.appendChild(nm); left.appendChild(sub);
     hdr.appendChild(left);
+    if (!r.atv_paired) {
+      const pBtn = document.createElement('button');
+      pBtn.className = 'b-sm b-cyan';
+      pBtn.textContent = '🔗 Ghép PIN :6466';
+      pBtn.onclick = () => startPair6466(ip, name);
+      hdr.appendChild(pBtn);
+    }
     card.appendChild(hdr);
+
+    if (openPairIp === ip && !r.atv_paired) {
+      const pBox = document.createElement('div');
+      pBox.className = 'bar';
+      pBox.style.marginBottom = '10px';
+      const pIn = document.createElement('input');
+      pIn.id = 'pairPin_' + ip.replace(/\./g, '_');
+      pIn.placeholder = 'Nhập mã 6 ký tự trên màn hình Tivi...';
+      const pGo = document.createElement('button');
+      pGo.className = 'b-ok b-sm';
+      pGo.textContent = '✓ Xác nhận';
+      pGo.onclick = () => finishPair6466(ip, name);
+      pBox.appendChild(pIn); pBox.appendChild(pGo);
+      card.appendChild(pBox);
+    }
 
     const pwr = document.createElement('div');
     pwr.className = 'pwr-row';
