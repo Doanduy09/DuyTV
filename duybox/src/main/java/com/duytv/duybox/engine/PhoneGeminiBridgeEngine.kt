@@ -94,6 +94,12 @@ object PhoneGeminiBridgeEngine {
         val subActions: List<GeminiSubAction> = emptyList()
     )
 
+    data class CognitiveConciergeOutcome(
+        val card: DuyBoxTvPresentationEngine.TvAiConciergeCard,
+        val spokenReply: String,
+        val uiBanner: String
+    )
+
     private val aiHttpClient = OkHttpClient.Builder()
         .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
@@ -484,6 +490,204 @@ object PhoneGeminiBridgeEngine {
         }
 
         return out.values.toList()
+    }
+
+    fun buildTvCardFromSharedGeminiText(
+        sharedText: String,
+        sharedSubject: String?,
+        suggestions: List<GeminiCastSuggestion>,
+        targetTvName: String
+    ): DuyBoxTvPresentationEngine.TvAiConciergeCard {
+        val cleanBody = sharedText
+            .replace(Regex("""[*#_`]+"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val firstSug = suggestions.firstOrNull()
+        val highlights = suggestions.take(2).map { it.title }
+        return DuyBoxTvPresentationEngine.TvAiConciergeCard(
+            badge = "✨ GEMINI TRÊN MÁY → ${targetTvName.uppercase(Locale.ROOT)}",
+            question = sharedSubject?.trim()?.takeIf { it.isNotBlank() } ?: "Chia sẻ trực tiếp từ Google Gemini trên Điện Thoại",
+            answerBody = cleanBody.take(340),
+            bulletHighlights = highlights,
+            actionLabel = firstSug?.title?.removePrefix("🎬 ")?.removePrefix("📺 ")?.removePrefix("▶️ ").orEmpty(),
+            actionCommand = firstSug?.commandOrQuery.orEmpty()
+        )
+    }
+
+    /**
+     * Trợ Lý Trí Tuệ Phòng Khách 0-Key (Cognitive TV AI Concierge):
+     * - Hoạt động 100% kể cả khi TẮT MÀN HÌNH ĐIỆN THOẠI (0-nit Dozing) và KHÔNG CẦN NHẬP API KEY!
+     * - Kết hợp RAG thời gian thực trên Kho Phim 4K (OPhim/KKPhim), Lịch Bóng Đá 22+ trận, YouTube FHD–12K,
+     *   Thời Tiết Open-Meteo, Lịch Âm Can Chi & trạng thái Google Gemini cài sẵn trên máy, chiếu thẳng Thẻ AI 2.5K lên Tivi!
+     */
+    suspend fun synthesizeCognitiveTvConcierge(
+        context: Context,
+        userQuestion: String,
+        targetTvIp: String = WirelessTvCastEngine.getActiveTargetIp(context),
+        targetTvName: String = WirelessTvCastEngine.getActiveTargetName(context),
+        nowPlayingTitle: String = ""
+    ): CognitiveConciergeOutcome = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val cleanQ = userQuestion.trim().ifBlank { "Gợi ý giải trí thông minh trên $targetTvName" }
+        val f = DuyAiBrainEngine.foldVietnamese(cleanQ)
+        val caps = detectInstalledPhoneAi(appCtx)
+        val badge = if (caps.hasGeminiApp) {
+            "✨ DUYAI × GEMINI CO-PILOT · ${targetTvName.uppercase(Locale.ROOT)}"
+        } else {
+            "✨ DUYAI TV CONCIERGE · ${targetTvName.uppercase(Locale.ROOT)}"
+        }
+
+        // 1. Hỏi về Thời tiết + Lịch Âm Dương / Báo cáo ngày mới
+        if (f.contains("thoi tiet") || f.contains("am lich") || f.contains("bao cao") || f.contains("tet") || f.contains("ngay may")) {
+            val w = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
+            val (_, lunarSpoken) = DuyBoxSuperIntelligenceEngine.buildVietnameseClockAndLunarSummary()
+            val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+            val matchNote = if (matches.isNotEmpty()) {
+                val m0 = matches.first()
+                "Tâm điểm thể thao hôm nay: ${m0.homeTeam} vs ${m0.awayTeam} (${if (m0.isLive) "ĐANG LIVE" else m0.kickoffTime})."
+            } else {
+                "Kho phim 4K và 48 kênh truyền hình HD đã sẵn sàng phát tức thì."
+            }
+            val body = "Thời tiết ${w.cityVi} hiện tại ${w.tempC} (${w.conditionVi}, cảm giác ${w.feelsC}). ${lunarSpoken.removePrefix("Dạ, ").removeSuffix(" ạ.")}. $matchNote"
+            val card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                badge = badge,
+                question = cleanQ,
+                answerBody = body,
+                bulletHighlights = listOf(
+                    "🌤️ ${w.cityVi}: ${w.tempC} · ${w.conditionVi} (Cảm giác ${w.feelsC})",
+                    "📺 Đang kết nối: $targetTvName · Hỗ trợ chuột Spatial & giọng nói 'Lâm ơi' 24/7"
+                ),
+                actionLabel = "Xem Thời Sự VTV1 HD",
+                actionCommand = "mở kênh vtv1"
+            )
+            val spoken = "Dạ, tại ${w.cityVi} hiện ${w.tempC}, ${w.conditionVi.lowercase(Locale.ROOT)}. $lunarSpoken"
+            recordTurn(cleanQ, spoken)
+            return@withContext CognitiveConciergeOutcome(card, spoken, "✨ AI Concierge: $body")
+        }
+
+        // 2. Hỏi về Lịch Bóng Đá / Thể Thao Trực Tiếp
+        if (f.contains("bong da") || f.contains("da banh") || f.contains("tran dau") || f.contains("ngoai hang") || f.contains("cup c1")) {
+            val hub = if (DuyTvLiveSyncEngine.peekCachedHub().liveMatches.isEmpty()) {
+                runCatching { DuyTvLiveSyncEngine.fetchLiveHub(appCtx, forceRefresh = true) }.getOrElse { DuyTvLiveSyncEngine.peekCachedHub() }
+            } else {
+                DuyTvLiveSyncEngine.peekCachedHub()
+            }
+            val list = hub.liveMatches
+            if (list.isNotEmpty()) {
+                val liveCount = list.count { it.isLive }
+                val top3 = list.take(3)
+                val first = top3.first()
+                val body = if (liveCount > 0) {
+                    "Hiện đang có $liveCount trận cầu phát trực tiếp trên tổng số ${list.size} trận hôm nay! Nổi bật nhất là ${first.homeTeam} gặp ${first.awayTeam} (${first.commentator.ifBlank { "Kho Gà TV" }})."
+                } else {
+                    "Lịch bóng đá hôm nay có ${list.size} trận cầu hấp dẫn. Sớm nhất là ${first.homeTeam} gặp ${first.awayTeam} lúc ${first.kickoffTime} (${first.commentator.ifBlank { "Kho Gà TV" }})."
+                }
+                val highlights = top3.take(2).map { m ->
+                    "${if (m.isLive) "🔴 LIVE" else "⏰ ${m.kickoffTime}"}: ${m.homeTeam} vs ${m.awayTeam} (${m.commentator.ifBlank { "FHD 60fps" }})"
+                }
+                val card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                    badge = badge,
+                    question = cleanQ,
+                    answerBody = body,
+                    bulletHighlights = highlights,
+                    actionLabel = "Xem ngay: ${first.homeTeam} vs ${first.awayTeam}",
+                    actionCommand = "xem trận đang đá"
+                )
+                val spoken = "Dạ, hôm nay có ${list.size} trận bóng đá, tâm điểm là ${first.homeTeam} gặp ${first.awayTeam}. Anh bấm OK hoặc Chuột Trái để xem ngay ạ."
+                recordTurn(cleanQ, spoken)
+                return@withContext CognitiveConciergeOutcome(card, spoken, "✨ AI Bóng Đá: $body")
+            }
+        }
+
+        // 3. Hỏi về YouTube / Nhạc / Karaoke / Video 4K-8K-12K
+        if (f.contains("youtube") || f.contains("nhac") || f.contains("bolero") || f.contains("karaoke") || f.contains("8k") || f.contains("12k")) {
+            val searchKey = when {
+                f.contains("12k") -> "Dolby Vision 12K HDR 60fps"
+                f.contains("8k") -> "8K HDR 60fps Scenic Relaxation"
+                f.contains("bolero") -> "Liên khúc nhạc vàng Bolero hay nhất"
+                f.contains("karaoke") -> cleanQ
+                else -> cleanQ.replace(Regex("""(?i)gợi ý|hỏi gemini|tìm|mở|cho anh"""), "").trim().ifBlank { "Nhạc nhẹ thư giãn 4K" }
+            }
+            val hits = runCatching { YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(searchKey) }.getOrDefault(emptyList())
+            val top = hits.firstOrNull()
+            val cmd = when {
+                f.contains("12k") -> "mở youtube 12k"
+                f.contains("8k") -> "mở youtube 8k"
+                top != null -> "mở youtube ${top.title.take(36)}"
+                else -> "mở youtube 4k"
+            }
+            val titlePicked = top?.title ?: "Tuyển tập YouTube 4K · 8K HDR 60fps"
+            val body = "Em đã chọn sẵn nội dung YouTube chất lượng cao phù hợp nhất cho $targetTvName: \"$titlePicked\". Hỗ trợ truyền thẳng YouTube Lounge 4K/8K 0 quảng cáo chèn ngang."
+            val card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                badge = badge,
+                question = cleanQ,
+                answerBody = body,
+                bulletHighlights = hits.take(2).map { "▶️ ${it.title.take(58)}" }
+                    .ifEmpty { listOf("▶️ Phát trực tiếp qua YouTube TV 4K · 8K HDR trên $targetTvName") },
+                actionLabel = "Phát YouTube: ${titlePicked.take(32)}",
+                actionCommand = cmd
+            )
+            val spoken = "Dạ, em gợi ý trên YouTube mục ${titlePicked.take(42)}. Anh bấm OK hoặc Chuột Trái để phát lên $targetTvName ngay ạ."
+            recordTurn(cleanQ, spoken)
+            return@withContext CognitiveConciergeOutcome(card, spoken, "✨ AI YouTube: $titlePicked")
+        }
+
+        // 4. Mặc định & Hỏi gợi ý Phim 4K / Hành động / Kinh dị / Hài / Tình cảm / Chiếu rạp
+        val cat = when {
+            f.contains("chieu rap") || f.contains("bom tan") -> DuyBoxMovieCatalogEngine.MovieCategory.THEATER
+            f.contains("phim bo") || f.contains("dai tap") || f.contains("han quoc") || f.contains("co trang") -> DuyBoxMovieCatalogEngine.MovieCategory.SERIES
+            f.contains("hoat hinh") || f.contains("thieu nhi") || f.contains("gia dinh") -> DuyBoxMovieCatalogEngine.MovieCategory.ANIME
+            f.contains("phim le") || f.contains("hanh dong") || f.contains("kinh di") || f.contains("vien tuong") -> DuyBoxMovieCatalogEngine.MovieCategory.SINGLE
+            else -> DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW
+        }
+        val keyword = cleanQ
+            .replace(Regex("""(?i)hỏi gemini|gemini ơi|lâm ơi|gợi ý|tìm|phim nào|tối nay|xem gì|hay nhất|mới nhất|cho anh|đi em"""), "")
+            .trim()
+        val movies = runCatching {
+            if (keyword.length >= 4 && !f.contains("hanh dong") && !f.contains("chieu rap") && !f.contains("phim hay")) {
+                DuyBoxMovieCatalogEngine.searchMovies(keyword).ifEmpty {
+                    DuyBoxMovieCatalogEngine.fetchMoviesByCategory(cat)
+                }
+            } else {
+                DuyBoxMovieCatalogEngine.fetchMoviesByCategory(cat)
+            }
+        }.getOrDefault(emptyList())
+
+        if (movies.isNotEmpty()) {
+            val top3 = movies.take(3)
+            val first = top3.first()
+            val names = top3.joinToString(", ") { "${it.title} (${it.episodeBadge.ifBlank { "FHD/4K" }})" }
+            val body = "Dựa trên kho phim 4K mới nhất hôm nay, em đề xuất cho anh trên $targetTvName: $names. Tất cả đều hỗ trợ tua mượt qua Router Relay / Zero-Block!"
+            val highlights = top3.take(2).map { m ->
+                "🎬 ${m.title} · ${if (m.year > 1900) "${m.year} · " else ""}${m.episodeBadge.ifBlank { "FHD · 4K" }}"
+            }
+            val card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                badge = badge,
+                question = cleanQ,
+                answerBody = body,
+                bulletHighlights = highlights,
+                actionLabel = "Mở phim: ${first.title.take(30)}",
+                actionCommand = "mở phim ${first.title}"
+            )
+            val spoken = "Dạ, em gợi ý bộ phim ${first.title} đang rất hay trên kho phim 4K. Anh bấm OK hoặc Chuột Trái trên $targetTvName để thưởng thức ngay ạ."
+            recordTurn(cleanQ, spoken)
+            return@withContext CognitiveConciergeOutcome(card, spoken, "✨ AI Phim 4K: ${first.title}")
+        }
+
+        val fallbackBody = "Trợ lý ${caps.summaryBadge()} đang trực chiến 24/7 cho $targetTvName${if (nowPlayingTitle.isNotBlank()) " (đang mở: $nowPlayingTitle)" else ""}. Anh có thể hỏi Phim 4K, Lịch Bóng Đá, Thời Tiết, Âm Lịch hoặc chia sẻ trực tiếp từ app Google Gemini trên máy lên Tivi!"
+        val fallbackCard = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+            badge = badge,
+            question = cleanQ,
+            answerBody = fallbackBody,
+            bulletHighlights = listOf(
+                "🎙️ Tắt màn hình ĐT vẫn gọi 'Lâm ơi' điều khiển & đánh thức từng Tivi",
+                "✨ Chia sẻ 1 chạm từ app Google Gemini trên máy -> Chiếu thẳng lên Tivi"
+            ),
+            actionLabel = "Mở Kho Phim 4K Mới Nhất",
+            actionCommand = "vào kho phim"
+        )
+        val spoken = "Dạ, trợ lý AI phòng khách trên $targetTvName luôn sẵn sàng hỗ trợ anh chọn phim 4K, bóng đá trực tiếp, thời tiết và lịch âm dương 24 trên 7 ạ."
+        CognitiveConciergeOutcome(fallbackCard, spoken, "✨ $fallbackBody")
     }
 
     // ==================== BỘ NÃO GEMINI 2.5 FLASH / LAN AI POOL TRỰC TIẾP TRONG DUYBOX ====================

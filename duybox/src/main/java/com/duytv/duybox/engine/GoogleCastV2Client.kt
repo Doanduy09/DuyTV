@@ -103,6 +103,10 @@ object GoogleCastV2Client {
     }
 
     private val loungeHttp = OkHttpClient.Builder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        })
         .dns(ZeroAppTvCasterEngine.smartPublicDns)
         .connectTimeout(3000, TimeUnit.MILLISECONDS)
         .readTimeout(4500, TimeUnit.MILLISECONDS)

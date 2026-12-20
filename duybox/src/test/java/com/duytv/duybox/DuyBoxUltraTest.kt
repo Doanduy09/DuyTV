@@ -2090,4 +2090,146 @@ class DuyBoxUltraTest {
             assertEquals(tok, com.duytv.duybox.engine.DuyBoxPhoneMeshEngine.mapAndroidKeyCodeToMeshKeyTokenPure(kc!!))
         }
     }
+
+    @Test
+    fun testV640SpatialMouse_CrispFrameHash_YouTubeFhdTo12k_AndGeminiConciergeCard() {
+        // 1. Hit-test đầy đủ toàn màn hình Tivi 1920x1080 cho con trỏ chuột Spatial Neon-Obsidian:
+        val fakeCh = listOf(
+            com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem("vtv1", "VTV1 HD", "VTV", "", "mở kênh vtv1"),
+            com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem("vtv3", "VTV3 HD", "VTV", "", "mở kênh vtv3")
+        )
+        val fakeM = listOf(
+            com.duytv.duybox.engine.DuyTvLiveSyncEngine.LiveFootballEntry("m1", "Arsenal", "Chelsea", "21:00", "NHA", "LIVE", true, "Kho Gà", "", 2)
+        )
+        val aiCard = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvAiConciergeCard(
+            badge = "✨ DUYAI × GEMINI",
+            question = "Gợi ý phim hành động hay",
+            answerBody = "Đề xuất Thám Tử Kiên 4K",
+            bulletHighlights = listOf("🎬 Thám Tử Kiên · 2026 · 4K"),
+            actionLabel = "Mở phim: Thám Tử Kiên",
+            actionCommand = "mở phim Thám Tử Kiên"
+        )
+        val snap = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvDashboardSnapshot(
+            activeTabIdx = 0,
+            homeRow = 0,
+            homeCol = 0,
+            aiConciergeCard = aiCard
+        )
+
+        // Thanh 7 icon góc phải trên (icon #3 = ✨ Trợ Lý AI Gemini)
+        val hitTopAi = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(snap, 1640f, 52f, fakeCh, fakeM)
+        assertEquals("TOP_ICON_3", hitTopAi.specialZone)
+        assertTrue(hitTopAi.hoverLabel.contains("Gemini"))
+
+        // Bảng AI Concierge nổi: nút Đóng & nút Phát gợi ý
+        val hitAiClose = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(snap, 1175f, 155f, fakeCh, fakeM)
+        assertEquals("AI_CARD_CLOSE", hitAiClose.specialZone)
+        val hitAiPlay = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(snap, 700f, 405f, fakeCh, fakeM)
+        assertEquals("AI_CARD_PLAY", hitAiPlay.specialZone)
+
+        // Khối Thời tiết & Đếm ngược Tết bên phải
+        val hitWeather = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(snap, 1450f, 385f, fakeCh, fakeM)
+        assertEquals("WEATHER_HOLIDAY", hitWeather.specialZone)
+
+        // Nút Hero '▶ XEM TRỰC TIẾP'
+        val hitHero = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(snap, 220f, 512f, fakeCh, fakeM)
+        assertEquals("HERO_CTA", hitHero.specialZone)
+
+        // 2. Structural Frame Hash đổi ngay khi chuột di chuyển sang vùng mới (kể cả khi chưa đổi ô kênh!) hoặc khi bật/tắt Thẻ AI
+        val nowMs = System.currentTimeMillis()
+        val mc1 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvMouseCursor(300f, 240f, true, nowMs, "", "")
+        val mc2 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvMouseCursor(780f, 320f, true, nowMs, "✨ Trợ Lý AI Gemini", "AI_CARD_PLAY")
+        val hNoCursor = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap, 0, 1, null)
+        val hMc1 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap, 0, 1, mc1)
+        val hMc2 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap, 0, 1, mc2)
+        assertTrue(hNoCursor != hMc1)
+        assertTrue(hMc1 != hMc2)
+        val hNoAi = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap.copy(aiConciergeCard = null), 0, 1, mc1)
+        assertTrue(hMc1 != hNoAi)
+
+        // 3. Thang độ phân giải YouTube đầy đủ từ Full HD (1080p) -> 2K (1440p) -> 4K (2160p) -> 8K (4320p) -> 12K Ultra HDR
+        val ytFhd = DuyAiBrainEngine.classifyIntent("Lâm ơi mở youtube full hd cho anh") as DuyAiBrainEngine.AiDispatchResult.CastYouTube
+        val yt2k = DuyAiBrainEngine.classifyIntent("mở youtube 2k") as DuyAiBrainEngine.AiDispatchResult.CastYouTube
+        val yt4k = DuyAiBrainEngine.classifyIntent("mở youtube 4k") as DuyAiBrainEngine.AiDispatchResult.CastYouTube
+        val yt8k = DuyAiBrainEngine.classifyIntent("mở youtube 8k") as DuyAiBrainEngine.AiDispatchResult.CastYouTube
+        val yt12k = DuyAiBrainEngine.classifyIntent("mở youtube 12k") as DuyAiBrainEngine.AiDispatchResult.CastYouTube
+        assertTrue(ytFhd.url.contains("aqz-KE-bpKQ"))
+        assertTrue(yt2k.url.contains("es4x5R-rV9s"))
+        assertTrue(yt4k.url.contains("LXb3EKWsInQ"))
+        assertTrue(yt8k.url.contains("ChOhcHD8fBA"))
+        assertTrue(yt12k.url.contains("7PIji8OubXU"))
+
+        // 4. Cầu nối chia sẻ ngược từ Google Gemini đăng nhập trên máy -> Thẻ Visual AI Card trên Tivi
+        val sharedText = "Dưới đây là 2 bộ phim hành động cực hay cho tối nay:\n1. \"Thám Tử Kiên\" (2026)\n2. \"Lật Mặt 7\""
+        val parsedSug = com.duytv.duybox.engine.PhoneGeminiBridgeEngine.parseSharedGeminiResponse(sharedText)
+        val sharedCard = com.duytv.duybox.engine.PhoneGeminiBridgeEngine.buildTvCardFromSharedGeminiText(
+            sharedText = sharedText,
+            sharedSubject = "Gợi ý từ Google Gemini",
+            suggestions = parsedSug,
+            targetTvName = "SHIELD TV"
+        )
+        assertTrue(sharedCard.badge.contains("SHIELD TV"))
+        assertTrue(sharedCard.answerBody.contains("Thám Tử Kiên"))
+        assertTrue(sharedCard.actionCommand.isNotBlank())
+
+        // 5. Gemini Vision AI Siêu Phân Giải (1080p -> 2K / 4K / 8K / 12K theo Tivi) & HLS Master Playlist Source Maximizer
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.TvResolutionTier.UHD_4K,
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.detectTvResolutionTierPure("NVIDIA SHIELD TV", "192.168.1.218")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.TvResolutionTier.FUHD_8K,
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.detectTvResolutionTierPure("Samsung Neo QLED QN900 8K")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.AiSceneGenre.SPORTS_60FPS,
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.classifySceneGenrePure("Arsenal vs Chelsea - Ngoại Hạng Anh")
+        )
+        assertEquals(
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.AiSceneGenre.NEWS_DIALOGUE,
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.classifySceneGenrePure("Thời sự VTV1 HD")
+        )
+        val sampleMasterHls = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-STREAM-INF:BANDWIDTH=650000,RESOLUTION=640x360,CODECS="avc1.4d401e"
+            360p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720,FRAME-RATE=30.0,CODECS="avc1.4d401f"
+            720p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=6200000,RESOLUTION=1920x1080,FRAME-RATE=60.0,CODECS="hvc1.1.6.L120.90"
+            1080p60_hevc/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=14500000,RESOLUTION=3840x2160,FRAME-RATE=60.0,CODECS="hvc1.1.6.L153.90"
+            2160p60_4k/index.m3u8
+        """.trimIndent()
+        val upgraded4k = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.optimizeMasterHlsForTvSuperResPure(
+            playlistBody = sampleMasterHls,
+            maxSafeBitrateBps = 25_000_000L,
+            tvTier = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.TvResolutionTier.UHD_4K
+        )
+        // Tầng 4K 2160p60 HEVC được đẩy lên đầu tiên (#0) và tầng mờ 360p bị cắt bỏ hoàn toàn!
+        assertTrue(upgraded4k.indexOf("2160p60_4k/index.m3u8") < upgraded4k.indexOf("1080p60_hevc/index.m3u8"))
+        assertFalse(upgraded4k.contains("360p/index.m3u8"))
+
+        // Bảo vệ nhiệt độ tự động: máy 8GB RAM ở 35°C bật ULTRA_MAX xuất 3200x1800, khi nóng 42°C tự hạ mượt về 1920x1080
+        assertEquals(
+            3200 to 1800,
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.resolveAdaptiveCanvasDimensionsPure(
+                totalRamBytes = 8_000_000_000L,
+                lowMemory = false,
+                batteryTempC = 35.0f,
+                mode = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.SuperResMode.ULTRA_MAX,
+                tvTier = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.TvResolutionTier.UHD_4K
+            )
+        )
+        assertEquals(
+            1920 to 1080,
+            com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.resolveAdaptiveCanvasDimensionsPure(
+                totalRamBytes = 8_000_000_000L,
+                lowMemory = false,
+                batteryTempC = 42.2f,
+                mode = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.SuperResMode.ULTRA_MAX,
+                tvTier = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.TvResolutionTier.UHD_4K
+            )
+        )
+    }
 }
