@@ -2312,4 +2312,153 @@ class DuyBoxUltraTest {
             )
         )
     }
+
+    @Test
+    fun v650_wifi1200MbpsTurbo_ramHyperCache144Mb_andMultiTvWebControlCenter_workCleanly() {
+        // 1. DuyBoxWifiTurboEngine: phân tích kết quả quét thực tế của Galaxy Z Flip3 & tự lái 802.11r FT sang kênh 36 (5180MHz 4x4 HE160)
+        val rawFlip3Scan = """
+              BSSID              Frequency      RSSI           Age(sec)     SSID                                 Flags
+            dc:d8:7c:54:8c:d7       5745      -32(0:-33/1:-39)    0.180    TPT Lam 5G                       [WPA2-PSK+FT/PSK-CCMP][RSN-PSK+FT/PSK-CCMP][ESS]
+            dc:d8:7c:54:8c:d8       5180      -29(0:-31/1:-33)    0.055    TPT Lam 5G                       [WPA2-PSK+FT/PSK-CCMP][RSN-PSK+FT/PSK-CCMP][ESS]
+            dc:d8:7c:54:8c:d6       2437      -22(0:-23/1:-24)    0.040    TPT Lam 5G                       [WPA2-PSK-CCMP][ESS]
+            aa:bb:cc:dd:ee:ff       5180      -25(0:-25/1:-26)    0.020    Neighbor_WiFi                    [WPA2-PSK-CCMP][ESS]
+        """.trimIndent()
+
+        val cands = com.duytv.duybox.engine.DuyBoxWifiTurboEngine.parseCmdWifiScanResultsPure(rawFlip3Scan, "TPT Lam 5G")
+        assertEquals(3, cands.size)
+        val ch36 = cands.first { it.bssid == "dc:d8:7c:54:8c:d8" }
+        assertEquals(5180, ch36.freqMhz)
+        assertEquals(-31, ch36.chain0Dbm)
+        assertEquals(-33, ch36.chain1Dbm)
+        assertTrue(ch36.supports80211rFt)
+        assertEquals(36, com.duytv.duybox.engine.DuyBoxWifiTurboEngine.freqMhzToChannelNumberPure(5180))
+        assertEquals(149, com.duytv.duybox.engine.DuyBoxWifiTurboEngine.freqMhzToChannelNumberPure(5745))
+
+        // Đang kẹt ở Ch 149 (5745MHz, Chain 1 = -39 dBm) -> phải chọn đích danh dc:d8:7c:54:8c:d8 (5180MHz Ch 36, KHÔNG rớt xuống 2.4GHz -22dBm!)
+        val steered = com.duytv.duybox.engine.DuyBoxWifiTurboEngine.selectOptimalSameSsidBssidPure(
+            currentBssid = "dc:d8:7c:54:8c:d7",
+            currentFreqMhz = 5745,
+            currentRssiDbm = -32,
+            candidates = cands
+        )
+        assertNotNull(steered)
+        assertEquals("dc:d8:7c:54:8c:d8", steered!!.bssid)
+
+        // Khi đã ở đúng BSSID mạnh nhất dc:d8:7c:54:8c:d8 -> hysteresis khóa chặt, trả về null (0 nhảy qua lại!)
+        assertNull(
+            com.duytv.duybox.engine.DuyBoxWifiTurboEngine.selectOptimalSameSsidBssidPure(
+                currentBssid = "dc:d8:7c:54:8c:d8",
+                currentFreqMhz = 5180,
+                currentRssiDbm = -29,
+                candidates = cands
+            )
+        )
+
+        val rawStatus1200 = """
+            Wifi is connected to "TPT Lam 5G"
+            WifiInfo: SSID: "TPT Lam 5G", BSSID: dc:d8:7c:54:8c:d8, MAC: 02:00:00:00:00:00, IP: /192.168.1.240, Wi-Fi standard: 11ax, RSSI: -29, Link speed: 1200Mbps, Tx Link speed: 1200Mbps, Max Supported Tx Link speed: 1200Mbps, Rx Link speed: 1200Mbps, Max Supported Rx Link speed: 1200Mbps, Frequency: 5180MHz
+        """.trimIndent()
+        val parsedPhy = com.duytv.duybox.engine.DuyBoxWifiTurboEngine.parseCmdWifiStatusPure(rawStatus1200)
+        assertEquals("TPT Lam 5G", parsedPhy.ssid)
+        assertEquals("dc:d8:7c:54:8c:d8", parsedPhy.bssid)
+        assertEquals(1200, parsedPhy.linkSpeedMbps)
+        assertEquals(1200, parsedPhy.txLinkMbps)
+        assertEquals(1200, parsedPhy.rxLinkMbps)
+        assertEquals(36, parsedPhy.channelNum)
+
+        // 2. DuyBoxRamHyperCacheEngine: ngân sách 144MB an toàn trên Z Flip3 (2.31GB trống) & Z Flip5 (3.66GB trống), tự hạ 24MB khi RAM thấp
+        val mb = 1024L * 1024L
+        assertEquals(
+            144L * mb,
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.computeSafeBudgetBytesPure(
+                jvmMaxBytes = 512L * mb,
+                sysAvailBytes = 2314L * mb,
+                lowMemory = false
+            )
+        )
+        assertEquals(
+            24L * mb,
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.computeSafeBudgetBytesPure(
+                jvmMaxBytes = 512L * mb,
+                sysAvailBytes = 420L * mb,
+                lowMemory = true
+            )
+        )
+
+        // Kiểm chứng trích xuất HLS Lookahead chống SSRF + LRU Eviction + HTTP 200/206/416 Zero-Copy
+        val vodPlaylist = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:4
+            #EXTINF:4.0,
+            seg_0001.ts
+            #EXTINF:4.0,
+            https://cdn.example.com/hls/seg_0002.m4s?token=abc
+            #EXTINF:4.0,
+            http://192.168.1.1/private_ssrf.ts
+        """.trimIndent()
+        val segUrls = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.extractHlsSegmentUrlsPure(
+            vodPlaylist,
+            "https://cdn.example.com/hls/index.m3u8"
+        )
+        assertEquals(
+            listOf(
+                "https://cdn.example.com/hls/seg_0001.ts",
+                "https://cdn.example.com/hls/seg_0002.m4s?token=abc"
+            ),
+            segUrls
+        )
+        assertTrue(com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.isLikelyCacheableHlsSegmentUrlPure(segUrls[0]))
+        assertTrue(com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.isLikelyCacheableHlsSegmentUrlPure(segUrls[1]))
+        assertFalse(com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.isLikelyCacheableHlsSegmentUrlPure("https://cdn.example.com/hls/master.m3u8"))
+
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 1024L)
+        val payloadA = ByteArray(400) { (it % 251).toByte() }
+        val payloadB = ByteArray(450) { ((it + 7) % 251).toByte() }
+        val payloadC = ByteArray(420) { ((it + 19) % 251).toByte() }
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            "https://cdn.example.com/a.ts",
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(payloadA, "video/mp2t")
+        )
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            "https://cdn.example.com/b.ts",
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(payloadB, "video/mp2t")
+        )
+        // Tổng A+B = 850 <= 1024; nạp thêm C (420) -> tổng 1270 > 1024 -> phải tự trục xuất A (LRU cũ nhất)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            "https://cdn.example.com/c.ts",
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(payloadC, "video/mp2t")
+        )
+        assertNull(com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.peekValidSegment("https://cdn.example.com/a.ts"))
+        val hitB = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.getCachedSegmentCountingHit("https://cdn.example.com/b.ts")
+        assertNotNull(hitB)
+
+        val baos206 = java.io.ByteArrayOutputStream()
+        val sent206 = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
+            entry = hitB!!,
+            rangeHeader = "bytes=10-29",
+            headOnly = false,
+            cacheBadge = "HIT",
+            corsAndPnaHeaders = "Access-Control-Allow-Origin: *\r\n",
+            out = baos206
+        )
+        assertEquals(20L, sent206)
+        val raw206 = baos206.toByteArray()
+        val hdrEnd = String(raw206, Charsets.ISO_8859_1).indexOf("\r\n\r\n")
+        assertTrue(String(raw206, 0, hdrEnd, Charsets.US_ASCII).contains("206 Partial Content"))
+        assertTrue(String(raw206, 0, hdrEnd, Charsets.US_ASCII).contains("X-DuyBox-RamCache: HIT"))
+        org.junit.Assert.assertArrayEquals(payloadB.copyOfRange(10, 30), raw206.copyOfRange(hdrEnd + 4, raw206.size))
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
+
+        // 3. DuyBoxWebControlCenter: kiểm tra bảo vệ LAN CSRF Origin/Referer & chống XSS thuộc tính HTML
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure("http://192.168.1.240:8899", null))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure(null, "http://10.0.0.12:8899/web"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure(null, null))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure("https://evil.attacker.example", null))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure("null", null))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure(null, "https://8.8.8.8/pwn"))
+        assertEquals(
+            "&lt;script&gt;&quot;x&quot;&amp;&#39;&lt;/script&gt;",
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.escapeHtmlAttrPure("<script>\"x\"&'</script>")
+        )
+    }
 }

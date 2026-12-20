@@ -32,6 +32,7 @@
         android:banner="@drawable/ic_duybox_banner"
         android:icon="@drawable/ic_duybox_banner"
         android:label="DuyBox Ultra"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.DuyBoxUltra"
         android:usesCleartextTraffic="true">

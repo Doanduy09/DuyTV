@@ -4009,6 +4009,9 @@ private fun SmartTvRemoteContent(
     onOpenAtvPinPairing: () -> Unit,
     onVoice: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val phoneIp = remember { ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) }
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.SpaceBetween
@@ -4127,6 +4130,35 @@ private fun SmartTvRemoteContent(
             SmallBtn("⏰ Hẹn giờ") { onOpenTimers() }
             SmallBtn("🎬 Kho Phim") { onOpenMovies() }
             SmallBtn("▶️ YouTube") { onOpenYouTube() }
+            SmallBtn(if (phoneIp != null) "🌐 Web TV ($phoneIp:8899/web)" else "🌐 Web Đa Tivi") {
+                ZeroAppTvCasterEngine.ensureServerRunning(context)
+                val ip = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: "127.0.0.1"
+                val url = "http://$ip:${ZeroAppTvCasterEngine.PROXY_PORT}/web"
+                runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("DuyBox Web Control", url))
+                }
+                Toast.makeText(context, "🌐 Đã chép & mở Trung Tâm Web Đa Tivi: $url", Toast.LENGTH_LONG).show()
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            SmallBtn("🚀 Wi-Fi 1200M & RAM Cache") {
+                scope.launch {
+                    val phy = com.duytv.duybox.engine.DuyBoxWifiTurboEngine.engageHighThroughputCastingMode(context, forceInteractiveOptimize = true)
+                    com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.warmTopLiveChannelsAsync(
+                        context,
+                        ZeroAppTvCasterEngine.publicHttpClient,
+                        "Mozilla/5.0 (Linux; Android 15; DuyBoxUltra)"
+                    )
+                    val ram = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry(context)
+                    Toast.makeText(
+                        context,
+                        "🚀 Wi-Fi ${phy.linkSpeedMbps} Mbps (CH ${phy.channelNum}) · RAM Hyper-Cache ${ram.budgetBytes / (1024 * 1024)} MB sẵn sàng!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
             SmallBtn(if (isAtvPaired) "✅ Google TV (:6466)" else "🔐 Ghép PIN TV (:6466)") { onOpenAtvPinPairing() }
         }
 
@@ -4960,7 +4992,7 @@ private fun WirelessTvCompanionOverlay(
             }
 
             if (phoneIp != null) {
-                Text("🌐 TV không cài app: mở trình duyệt TV vào http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tv", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                Text("🌐 Web Điều Khiển Đa Tivi (Laptop/iPad/iPhone): http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/web · TV Web Receiver: /tv", color = Color(0xFF93C5FD), fontSize = 11.sp)
             }
 
             devices.forEach { dev ->
