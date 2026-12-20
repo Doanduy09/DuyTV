@@ -1029,6 +1029,12 @@ object DuyBoxTvPresentationEngine {
             _snapshotFlow.value
         }
         val next = base.copy(aiConciergeCard = card, clockStr = nowClockStr())
+        mouseCursorByIp[cleanIp]?.takeIf { it.visible }?.let { mc ->
+            val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
+            val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+            val hit = hitTestProjectedTvMouseDetailed(next, mc.x, mc.y, channels, matches)
+            mouseCursorByIp[cleanIp] = mc.copy(hoverLabel = hit.hoverLabel, specialZone = hit.specialZone, updatedAtMs = System.currentTimeMillis())
+        }
         updateDashboardSnapshot(appCtx, next, triggerZeroAppRefresh = false, explicitTargetIp = cleanIp)
         if (projectNowIfNotPlayingVideo && cleanIp.isNotEmpty() && cleanIp != WirelessTvCastEngine.LOCAL_HOST_IP && !_isPresentationMountedFlow.value) {
             scope.launch {
@@ -2466,9 +2472,10 @@ object DuyBoxTvPresentationEngine {
 
         if (snapshot.activeTabIdx == 0) {
             // --- KHỐI TRÁI (X = 68..830, Y = 104..448): DUAL-PASS OPTICAL STROKE SẮC NÉT 100% TRÊN MỌI NỀN TUYẾT TRẮNG & GẤU TRÚC ---
+            val hasAiOverlay = snapshot.aiConciergeCard != null
             boldPaint.textSize = 17f
             boldPaint.letterSpacing = 0.06f
-            drawCrispTvText(canvas, boldPaint, strokePaint, ellipsizeText(atm.kickerUpper, boldPaint, 760f), 68f, 120f, 0xFFFFE066.toInt(), 4.4f)
+            drawCrispTvText(canvas, boldPaint, strokePaint, ellipsizeText(atm.kickerUpper, boldPaint, if (hasAiOverlay) 476f else 760f), 68f, 120f, 0xFFFFE066.toInt(), 4.4f)
             boldPaint.letterSpacing = 0f
 
             val clk = snapshot.clockStr.ifBlank { nowClockStr() }
@@ -2476,17 +2483,17 @@ object DuyBoxTvPresentationEngine {
             drawCrispTvText(canvas, lightPaint, strokePaint, clk, 64f, 224f, 0xFFFFFFFF.toInt(), 6.5f)
 
             boldPaint.textSize = 28f
-            drawCrispTvText(canvas, boldPaint, strokePaint, atm.solarFormatted, 68f, 269f, 0xFFFFFFFF.toInt(), 4.8f)
+            drawCrispTvText(canvas, boldPaint, strokePaint, ellipsizeText(atm.solarFormatted, boldPaint, if (hasAiOverlay) 476f else 760f), 68f, 269f, 0xFFFFFFFF.toInt(), 4.8f)
 
             boldPaint.textSize = 23.5f
-            drawCrispTvText(canvas, boldPaint, strokePaint, atm.lunarCanChiFormatted, 68f, 305f, 0xFFFFE066.toInt(), 4.6f)
+            drawCrispTvText(canvas, boldPaint, strokePaint, ellipsizeText(atm.lunarCanChiFormatted, boldPaint, if (hasAiOverlay) 476f else 760f), 68f, 305f, 0xFFFFE066.toInt(), 4.6f)
 
             regPaint.textSize = 19.5f
             drawCrispTvText(
                 canvas,
                 regPaint,
                 strokePaint,
-                ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", regPaint, 1135f),
+                ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", regPaint, if (hasAiOverlay) 476f else 1135f),
                 68f,
                 341f,
                 0xFFF8FAFC.toInt(),
