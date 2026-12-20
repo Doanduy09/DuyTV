@@ -637,6 +637,66 @@ object DuyBoxTvPresentationEngine {
         }
     }
 
+    const val TAB_YOUTUBE_TV = 3
+
+    suspend fun navigateHeadlessToYouTubeTvAndProject(
+        context: Context,
+        topicIdx: Int = 0,
+        searchQuery: String = "",
+        explicitTargetIp: String? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val targetIp = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val tvName = WirelessTvCastEngine.friendlyTvName(targetIp, targetIp)
+        val myNavGen = roomNavGenByIp.getOrPut(targetIp) { AtomicLong(0L) }.incrementAndGet()
+        val lockedRemoteLabel = BluetoothRemoteEngine.lockedRoomsFlow.value
+            .firstOrNull { it.tvIp == targetIp }?.lockedRemoteName?.takeIf { it.isNotBlank() }
+            ?.let { "🔒 $it" } ?: "Remote BT · Giọng nói"
+        val topics = YouTubeAndLiveTvCatalogEngine.youtubeTopics
+        val safeIdx = topicIdx.coerceIn(0, (topics.size - 1).coerceAtLeast(0))
+        val effectiveQuery = searchQuery.trim().ifBlank { topics[safeIdx].query }
+        val videos = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos(effectiveQuery)
+        YouTubeAndLiveTvCatalogEngine.preloadYouTubeThumbnailsForTv(videos, limit = 8)
+        if ((roomNavGenByIp[targetIp]?.get() ?: myNavGen) != myNavGen) {
+            return@withContext false to ""
+        }
+        val cards = videos.map { v ->
+            DashboardCardItem(
+                badge = "▶ ${v.durationBadge}",
+                title = v.title,
+                subtitle = listOf(v.channelTitle, v.viewCountBadge).filter { it.isNotBlank() }.joinToString(" · "),
+                posterUrl = v.thumbnailUrl,
+                accentArgb = 0xFFB91C1C.toInt(),
+                actionCommand = "mở youtube ${v.title}",
+                streamUrl = v.watchUrl
+            )
+        }
+        val hud = if (searchQuery.isNotBlank()) {
+            "▶️ YouTube TV: ${videos.size} video cho \"$searchQuery\" trên $tvName"
+        } else {
+            "▶️ YouTube TV: ${topics[safeIdx].label} (${videos.size} video) trên $tvName"
+        }
+        _voiceHudFlow.value = hud
+        val newSnap = _snapshotFlow.value.copy(
+            tvName = tvName,
+            remoteLabel = lockedRemoteLabel,
+            clockStr = nowClockStr(),
+            activeTabIdx = TAB_YOUTUBE_TV,
+            filterLabels = topics.map { it.label },
+            selectedFilterIdx = safeIdx,
+            cards = cards,
+            cursor = BluetoothRemoteEngine.TvCursorState(zone = BluetoothRemoteEngine.ZONE_CONTENT, contentIndex = 0, cursorVisible = true),
+            voiceHudBanner = hud
+        )
+        updateDashboardSnapshot(appCtx, newSnap, triggerZeroAppRefresh = false, explicitTargetIp = targetIp)
+        if (_isPresentationMountedFlow.value && targetIp == WirelessTvCastEngine.getActiveTargetIp(appCtx)) {
+            true to hud
+        } else {
+            projectDashboardToWifiTvNow(appCtx, explicitTargetIp = targetIp, explicitTargetName = tvName)
+        }
+    }
+
     /**
      * Điều hướng D-Pad 2 chiều (UP / DOWN / LEFT / RIGHT / OK / BACK / HOME) trực tiếp trên màn hình DUYTV 3 Kệ (chuẩn Tivi & SHIELD gốc)
      * được chiếu sang từng Tivi độc lập (`targetIp`) — hoạt động mượt cả bằng D-Pad trên điện thoại lẫn Remote Bluetooth khóa riêng!
@@ -754,8 +814,8 @@ object DuyBoxTvPresentationEngine {
                             val app = LIVING_ROOM_APPS.getOrNull(snap.homeCol.coerceIn(0, LIVING_ROOM_APPS.size - 1))
                                 ?: LIVING_ROOM_APPS.first()
                             return@withContext when (app.command) {
-                                "APP_YOUTUBE" -> WirelessTvCastEngine.openAppOnActiveTv(
-                                    appCtx, "youtube", "YouTube TV", explicitTargetIp = cleanIp, explicitTargetName = targetName
+                                "APP_YOUTUBE" -> navigateHeadlessToYouTubeTvAndProject(
+                                    appCtx, topicIdx = 0, explicitTargetIp = cleanIp
                                 )
                                 "APP_MOVIES_DEFAULT" -> navigateHeadlessToMoviesAndProject(
                                     appCtx, DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW, explicitTargetIp = cleanIp
@@ -812,14 +872,18 @@ object DuyBoxTvPresentationEngine {
                     ?: DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW
                 return@withContext navigateHeadlessToMoviesAndProject(appCtx, cat, explicitTargetIp = cleanIp)
             }
+            if (cur.zone == BluetoothRemoteEngine.ZONE_FILTER_ROW && snap.activeTabIdx == TAB_YOUTUBE_TV) {
+                return@withContext navigateHeadlessToYouTubeTvAndProject(appCtx, topicIdx = cur.filterIndex, explicitTargetIp = cleanIp)
+            }
             val card = snap.cards.getOrNull(cur.contentIndex) ?: return@withContext false to "⚠️ [$targetName] Chưa có mục chọn"
             return@withContext if (card.streamUrl.isNotBlank()) {
+                val isYtCard = (snap.activeTabIdx == TAB_YOUTUBE_TV)
                 WirelessTvCastEngine.castVideoUrlToActiveTv(
                     context = appCtx,
                     mediaUrl = card.streamUrl,
                     title = card.title,
-                    usePhoneProxy = true,
-                    isLiveStreamHint = (snap.activeTabIdx != 2),
+                    usePhoneProxy = !isYtCard,
+                    isLiveStreamHint = (snap.activeTabIdx != 2 && !isYtCard),
                     explicitTargetIp = cleanIp,
                     explicitTargetName = targetName
                 )
@@ -956,9 +1020,7 @@ object DuyBoxTvPresentationEngine {
                 }
             }
             is BluetoothRemoteEngine.RemoteKeyIntent.OpenDefaultYouTube -> {
-                WirelessTvCastEngine.openAppOnActiveTv(
-                    appCtx, "youtube", "YouTube TV", explicitTargetIp = roomTvIp, explicitTargetName = roomTvName
-                ).second
+                navigateHeadlessToYouTubeTvAndProject(appCtx, topicIdx = 0, explicitTargetIp = roomTvIp).second
             }
             is BluetoothRemoteEngine.RemoteKeyIntent.TvPowerAction -> {
                 val shouldTurnOn = intent.forceTurnOn ?: run {
@@ -2192,7 +2254,8 @@ object DuyBoxTvPresentationEngine {
         context: Context,
         targetIp: String,
         newX: Float,
-        newY: Float
+        newY: Float,
+        pushToCastV2OnSettle: Boolean = false
     ) {
         val cleanIp = targetIp.trim()
         if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return
@@ -2228,22 +2291,36 @@ object DuyBoxTvPresentationEngine {
             }
         }
 
-        // NEVER call pushDashboardFrameToWifiTv(forceReload = true) on CastV2 hover/move — Default Media Receiver clears TV to BLACK
-        // on every 1.4MB JPEG LOAD! Hover updates mouseCursorByIp + web reticle locally at 60fps; real click/key triggers the TV reload.
+        // Physical Bluetooth/USB mouse gets a single settled 420ms TV frame push so cursor stays visible without black flashing.
+        // Web :8899 hover keeps pushToCastV2OnSettle = false (0 CastV2 reloads; web reticle renders at 60fps locally).
+        if (pushToCastV2OnSettle && isTvShowingProjectedDashboard(cleanIp) && (tileChanged || hoverChanged || movedDist >= 24f)) {
+            mouseHoverPushJobByIp[cleanIp]?.cancel()
+            mouseHoverPushJobByIp[cleanIp] = scope.launch {
+                kotlinx.coroutines.delay(420L)
+                val tvName = WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp)
+                pushDashboardFrameToWifiTv(context.applicationContext, cleanIp, tvName, forceReload = true)
+            }
+        }
     }
 
     fun peekProjectedMouseCursor(targetTvIp: String): TvMouseCursor? = mouseCursorByIp[targetTvIp.trim()]
 
-    fun onExternalMouseHoverNormalized(context: Context, normX: Float, normY: Float, explicitTargetIp: String? = null) {
+    fun onExternalMouseHoverNormalized(
+        context: Context,
+        normX: Float,
+        normY: Float,
+        explicitTargetIp: String? = null,
+        pushToCastV2OnSettle: Boolean = false
+    ) {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
         if (!isTvShowingProjectedDashboard(ip) && !_isPresentationMountedFlow.value) return
-        applyProjectedMousePosition(context, ip, normX.coerceIn(0f, 1f) * 1920f, normY.coerceIn(0f, 1f) * 1080f)
+        applyProjectedMousePosition(context, ip, normX.coerceIn(0f, 1f) * 1920f, normY.coerceIn(0f, 1f) * 1080f, pushToCastV2OnSettle = pushToCastV2OnSettle)
     }
 
     fun onExternalMouseRelativeDelta(context: Context, dx: Float, dy: Float, explicitTargetIp: String? = null) {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
         val cur = mouseCursorByIp[ip] ?: TvMouseCursor()
-        applyProjectedMousePosition(context, ip, cur.x + dx * 1.45f, cur.y + dy * 1.45f)
+        applyProjectedMousePosition(context, ip, cur.x + dx * 1.45f, cur.y + dy * 1.45f, pushToCastV2OnSettle = true)
     }
 
     fun onExternalMouseClickAsync(
@@ -3731,7 +3808,11 @@ object DuyBoxTvPresentationEngine {
         val focusedIdx = snapshot.cursor.contentIndex.coerceIn(0, (cards.size - 1).coerceAtLeast(0))
         val heroCard = cards.getOrNull(focusedIdx) ?: cards.firstOrNull()
 
-        val eyebrow = if (snapshot.activeTabIdx == 2) "KHO PHIM FHD · 2K · 4K · 8K · BẤM BACK / CHUỘT PHẢI VỀ MÀN HÌNH CHÍNH 3 KỆ" else "BẢNG KÊNH TRUYỀN HÌNH HD"
+        val eyebrow = when (snapshot.activeTabIdx) {
+            TAB_YOUTUBE_TV -> "▶ YOUTUBE TV 4K · GOOGLE TV LEANBACK ĐỘC LẬP · BẤM OK PHÁT 4K · BACK VỀ MÀN HÌNH CHÍNH"
+            2 -> "KHO PHIM FHD · 2K · 4K · 8K · BẤM BACK / CHUỘT PHẢI VỀ MÀN HÌNH CHÍNH 3 KỆ"
+            else -> "BẢNG KÊNH TRUYỀN HÌNH HD"
+        }
         drawPill(canvas, paint, boldPaint, 68f, 136f, eyebrow, 0xCCE50914.toInt(), 0xFFFCA5A5.toInt(), 16f, 0xFFFFFFFF.toInt())
 
         boldPaint.textSize = 46f
@@ -3775,6 +3856,7 @@ object DuyBoxTvPresentationEngine {
                 val save = canvas.save()
                 val clipRect = Rect(left.toInt(), top.toInt(), (left + cardW).toInt(), (top + cardH).toInt())
                 canvas.clipRect(clipRect)
+                paint.alpha = 255
                 canvas.drawBitmap(cachedPoster, null, rect, paint)
                 paint.shader = LinearGradient(left, top + cardH * 0.35f, left, top + cardH, 0x10000000, 0xEE040812.toInt(), Shader.TileMode.CLAMP)
                 canvas.drawRect(rect, paint)

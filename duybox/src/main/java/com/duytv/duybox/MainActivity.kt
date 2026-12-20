@@ -1147,26 +1147,34 @@ internal fun DuyBoxUltraHome(
     }
 
     val openRealYouTubeNow: () -> Unit = {
-        // Mở thẳng YouTube TV mặc định của Google (bỏ qua popup tìm video trung gian rườm rà!)
+        // Độc lập 100% ngay trên DuyBox:
+        // - Nếu đang nối Tivi Wi-Fi, đồng bộ chiếu luôn Màn Hình Chính YouTube TV 4K (1920x1080) lên Tivi!
+        // - Trên máy phát: ưu tiên SmartTube nếu đã cài, else mở YouTubeTvWebActivity (youtube.com/tv Leanback).
         if (externalTv == null && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
             scope.launch {
-                statusBanner = "▶️ Đang mở YouTube TV mặc định trên $activeTargetName..."
-                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
+                val (_, msg) = DuyBoxTvPresentationEngine.navigateHeadlessToYouTubeTvAndProject(
+                    context = context,
+                    topicIdx = 0,
+                    explicitTargetIp = activeTargetIp
+                )
                 statusBanner = msg
             }
-        } else {
-            val pm = context.packageManager
-            val tvPkg = listOf("com.teamsmart.videomanager.tv", "com.google.android.youtube.tv")
-                .firstOrNull { pkg -> pm.getLaunchIntentForPackage(pkg) != null }
-            if (tvPkg != null) {
-                pm.getLaunchIntentForPackage(tvPkg)?.let { intent ->
-                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                }
-                statusBanner = "▶️ Đã mở YouTube TV ($tvPkg)"
-            } else {
-                statusBanner = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+        }
+        val pm = context.packageManager
+        val tvPkg = listOf("com.teamsmart.videomanager.tv", "com.google.android.youtube.tv")
+            .firstOrNull { pkg -> pm.getLaunchIntentForPackage(pkg) != null }
+        if (tvPkg != null) {
+            pm.getLaunchIntentForPackage(tvPkg)?.let { intent ->
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
             }
+            statusBanner = "▶️ Đã mở YouTube TV ($tvPkg)"
+        } else {
+            context.startActivity(
+                android.content.Intent(context, YouTubeTvWebActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            statusBanner = "▶️ Đã mở YouTube TV độc lập (youtube.com/tv)"
         }
     }
 

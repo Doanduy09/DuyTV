@@ -278,14 +278,28 @@ object BluetoothRemoteEngine {
         ensureMatrixLoaded(appCtx)
         val cleanIp = targetTvIp.trim()
         val effectiveName = getCustomTvAlias(cleanIp).ifBlank { targetTvName.ifBlank { WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp) } }
-        val effectiveVp = vpKey.ifBlank { buildVendorProductKey(0, 0, remoteName) }
+        val allDescs = mutableSetOf(descriptor.trim())
+        var resolvedVp = vpKey.ifBlank { buildVendorProductKey(0, 0, remoteName) }
+        val normTargetName = remoteName.trim().lowercase(Locale.ROOT)
+        if (normTargetName.length >= 3) {
+            runCatching {
+                for (id in InputDevice.getDeviceIds()) {
+                    val dev = InputDevice.getDevice(id) ?: continue
+                    val dn = dev.name?.trim().orEmpty()
+                    if (isExternalRemoteOrController(dev) && dn.lowercase(Locale.ROOT).startsWith(normTargetName)) {
+                        dev.descriptor?.trim()?.takeIf { it.isNotEmpty() }?.let { allDescs.add(it) }
+                        resolvedVp = buildVendorProductKey(dev.vendorId, dev.productId, dn)
+                    }
+                }
+            }
+        }
         _lockedRoomsFlow.value = bindDescriptorSetToTvPure(
             existingRooms = _lockedRoomsFlow.value,
             targetTvIp = cleanIp,
             targetTvName = effectiveName,
             remoteName = remoteName.trim().ifBlank { "Remote BT" },
-            descriptorsToBind = setOf(descriptor.trim()),
-            vpKey = effectiveVp
+            descriptorsToBind = allDescs,
+            vpKey = resolvedVp
         )
         perTvCursorMap.putIfAbsent(cleanIp, TvCursorState(cursorVisible = true))
         saveMatrixToPrefs(appCtx)
@@ -394,7 +408,8 @@ object BluetoothRemoteEngine {
 
     private val EXTERNAL_REMOTE_KEYWORDS = listOf(
         "remote", "ble", "bluetooth", "shield", "aquos", "sharp", "tv",
-        "air mouse", "g10", "g20", "hid", "gamepad", "controller", "duybox"
+        "air mouse", "g10", "g20", "hid", "gamepad", "controller", "duybox",
+        "mouse", "btmouse", "f20"
     )
 
     internal fun parseProcBusInputExternalRemotes(procDevicesText: String): Map<String, ExternalHidNode> {
@@ -661,7 +676,7 @@ object BluetoothRemoteEngine {
             }
             android.view.MotionEvent.ACTION_HOVER_MOVE, android.view.MotionEvent.ACTION_MOVE -> {
                 if (isProjectedOnTv || isOledBlack) {
-                    DuyBoxTvPresentationEngine.onExternalMouseHoverNormalized(activity, normX, normY, targetIp)
+                    DuyBoxTvPresentationEngine.onExternalMouseHoverNormalized(activity, normX, normY, targetIp, pushToCastV2OnSettle = true)
                     if (consumingMouseClickGesture || isOledBlack) return true
                 }
             }
@@ -935,7 +950,11 @@ object BluetoothRemoteEngine {
     }
 
     internal fun buildVendorProductKey(vendorId: Int, productId: Int, rawName: String): String {
-        val cleanPrefix = rawName.trim().lowercase(Locale.ROOT).substringBefore(" consumer").substringBefore(" keyboard").take(18)
+        val cleanPrefix = rawName.trim().lowercase(Locale.ROOT)
+            .substringBefore(" consumer")
+            .substringBefore(" keyboard")
+            .substringBefore(" mouse")
+            .take(18)
         return if (vendorId == 0 && productId == 0) cleanPrefix else "$vendorId:$productId:$cleanPrefix"
     }
 
@@ -1001,6 +1020,11 @@ object BluetoothRemoteEngine {
         if (vpKey.isNotBlank()) {
             val vpMatches = rooms.filter { it.vendorProductSiblingKey == vpKey }
             if (vpMatches.size == 1) return vpMatches.first().tvIp
+            val vpSuffix = vpKey.substringAfterLast(":").trim()
+            if (vpSuffix.length >= 4) {
+                val suffixMatches = rooms.filter { it.vendorProductSiblingKey.substringAfterLast(":").trim() == vpSuffix }
+                if (suffixMatches.size == 1) return suffixMatches.first().tvIp
+            }
         }
         return fallbackPrimaryTvIp
     }
@@ -1158,7 +1182,7 @@ object BluetoothRemoteEngine {
         val hasKeyboard = (src and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
         val isExternalFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) dev.isExternal else true
 
-        val looksLikeBtRemoteName = listOf("remote", "ble", "bluetooth", "shield", "aquos", "sharp", "tv", "air mouse", "g10", "g20", "hid", "gamepad", "controller")
+        val looksLikeBtRemoteName = listOf("remote", "ble", "bluetooth", "shield", "aquos", "sharp", "tv", "air mouse", "g10", "g20", "hid", "gamepad", "controller", "mouse", "btmouse", "f20")
             .any { nameLower.contains(it) }
 
         return (isExternalFlag && (hasDpad || hasGamepad || (hasKeyboard && dev.keyboardType != InputDevice.KEYBOARD_TYPE_NONE))) ||

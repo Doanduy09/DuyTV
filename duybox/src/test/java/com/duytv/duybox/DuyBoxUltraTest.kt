@@ -2826,6 +2826,58 @@ class DuyBoxUltraTest {
         assertEquals(0, lock2["192.168.1.169"].orEmpty().size)
         val lock3 = com.duytv.duybox.engine.DuyBoxWebControlCenter.removeBtDeviceLockPure(lock2, "aa:bb:cc:11:22:33")
         assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isBtDeviceAllowedForTvPure(lock3, "AA:BB:CC:11:22:33", "192.168.1.169"))
+
+        // 8. Independent YouTube TV InnerTube JSON parsing & thumbnailUrl
+        val fakeInnerTube = """{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"LXb3EKWsInQ","title":{"runs":[{"text":"COSTA RICA IN 4K 60fps HDR"}]},"ownerText":{"runs":[{"text":"Jacob + Katie Schwarz"}]},"lengthText":{"simpleText":"5:14"},"shortViewCountText":{"simpleText":"100M views"}}}]}}]}}}}}"""
+        val ytItems = com.duytv.duybox.engine.YouTubeAndLiveTvCatalogEngine.parseYtInitialDataVideos(fakeInnerTube)
+        assertEquals(1, ytItems.size)
+        assertEquals("https://i.ytimg.com/vi/LXb3EKWsInQ/hqdefault.jpg", ytItems[0].thumbnailUrl)
+        assertEquals("https://www.youtube.com/watch?v=LXb3EKWsInQ", ytItems[0].watchUrl)
+
+        // 9. F20-BTmouse-1 Bluetooth Mouse / Consumer Control vpKey normalization & room routing
+        val vpMouse = com.duytv.duybox.engine.BluetoothRemoteEngine.buildVendorProductKey(1408, 962, "F20-BTmouse-1 Mouse")
+        val vpConsumer = com.duytv.duybox.engine.BluetoothRemoteEngine.buildVendorProductKey(1408, 962, "F20-BTmouse-1 Consumer Control")
+        assertEquals("1408:962:f20-btmouse-1", vpMouse)
+        assertEquals(vpMouse, vpConsumer)
+        val f20Room = com.duytv.duybox.engine.BluetoothRemoteEngine.LockedTvRoom(
+            tvIp = "192.168.1.218",
+            tvName = "Phòng Khách SHIELD",
+            lockedRemoteName = "F20-BTmouse-1",
+            lockedRemoteDescriptors = setOf("CB:4C:3F:65:1C:66"),
+            vendorProductSiblingKey = "f20-btmouse-1"
+        )
+        assertEquals(
+            "192.168.1.218",
+            com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(
+                rooms = listOf(f20Room),
+                descriptor = "bede33df329d30a0a9b63b9d7d284046f601688d",
+                vpKey = vpMouse,
+                fallbackPrimaryTvIp = "192.168.1.169"
+            )
+        )
+
+        // 10. TAB_YOUTUBE_TV (activeTabIdx = 3) mouse hit-testing on filter row & 4x2 cards
+        val ytCards = List(8) { idx ->
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.DashboardCardItem(
+                badge = "▶ 4K",
+                title = "Video $idx",
+                subtitle = "Channel",
+                streamUrl = "https://www.youtube.com/watch?v=LXb3EKWsInQ"
+            )
+        }
+        val ytSnap = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TvDashboardSnapshot(
+            activeTabIdx = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.TAB_YOUTUBE_TV,
+            filterLabels = listOf("Nổi bật", "Thời sự", "Bóng đá"),
+            selectedFilterIdx = 0,
+            cards = ytCards
+        )
+        val hitFilter = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(ytSnap, 520f, 250f, emptyList(), emptyList())
+        assertEquals("SUB_FILTER", hitFilter.specialZone)
+        assertEquals(1, hitFilter.snapshot.cursor.filterIndex)
+        val hitCard = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(ytSnap, 600f, 450f, emptyList(), emptyList())
+        assertEquals("SUB_CARD", hitCard.specialZone)
+        assertEquals(1, hitCard.snapshot.cursor.contentIndex)
+
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
     }
 }

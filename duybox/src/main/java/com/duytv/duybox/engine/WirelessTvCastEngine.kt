@@ -1334,17 +1334,17 @@ object WirelessTvCastEngine {
                 DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (:6466) trên $tvName!"
             }
-            val topYt = YouTubeAndLiveTvCatalogEngine.searchYouTubeVideos("tin tức giải trí nhạc việt nổi bật hôm nay").firstOrNull()
-            val fallbackWatchUrl = topYt?.watchUrl ?: "https://www.youtube.com/watch?v=KmVYiWCX-2k"
-            val fallbackYtTitle = topYt?.title ?: "YouTube Giải Trí & Nhạc Việt 4K"
-            if (GoogleCastV2Client.playYouTubeVideoViaCastV2AndLounge(ip, fallbackWatchUrl)) {
-                DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(ip)
-                DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, fallbackYtTitle, isYouTubeOrNonHls = true)
-                return@withContext true to "▶️ Đã truyền & phát trực tiếp YouTube 4K \"$fallbackYtTitle\" lên $tvName!"
-            }
             if (ZeroAppTvCasterEngine.launchYouTubeHomeViaDial(ip, getActiveTargetDialUrl(context))) {
                 DuyBoxSmartFeaturesEngine.onActiveMediaSwitched(context, null, appLabel, isYouTubeOrNonHls = true)
                 return@withContext true to "📺 Đã mở Trang Chủ YouTube TV (DIAL) trên $tvName!"
+            }
+            val (projOk, projMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToYouTubeTvAndProject(
+                context = context,
+                topicIdx = 0,
+                explicitTargetIp = ip
+            )
+            if (projOk) {
+                return@withContext true to projMsg
             }
         }
 

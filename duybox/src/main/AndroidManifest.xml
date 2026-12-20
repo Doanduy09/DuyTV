@@ -210,5 +210,13 @@
         <receiver
             android:name=".engine.DuyBoxSleepTimerReceiver"
             android:exported="false" />
+
+        <activity
+            android:name=".YouTubeTvWebActivity"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
     </application>
 </manifest>
