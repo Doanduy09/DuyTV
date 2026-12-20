@@ -490,10 +490,6 @@ object DuyBoxTvPresentationEngine {
             if (_isPresentationMountedFlow.value && targetIp == WirelessTvCastEngine.getActiveTargetIp(appCtx)) {
                 true to "📺 Đã mở màn hình DUYTV Cinema Glass 120fps trên $tvName!"
             } else {
-                if (!skip8888NativeAppCheck && !WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(targetIp)) {
-                    val (ok8888, msg8888) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K", explicitTargetIp = targetIp, explicitTargetName = tvName)
-                    if (ok8888) return@withContext true to msg8888
-                }
                 if (silentIfBusy) {
                     val nowCheck = System.currentTimeMillis()
                     if ((nowCheck - lastMediaCastMs.get()) in 0L..12_000L) {
@@ -512,7 +508,11 @@ object DuyBoxTvPresentationEngine {
                         return@withContext false to ""
                     }
                 }
-                projectDashboardToWifiTvNow(appCtx, explicitTargetIp = targetIp, explicitTargetName = tvName)
+                if (!skip8888NativeAppCheck && !WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(targetIp)) {
+                    val (ok8888, msg8888) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K", explicitTargetIp = targetIp, explicitTargetName = tvName)
+                    if (ok8888) return@withContext true to msg8888
+                }
+                projectDashboardToWifiTvNow(appCtx, explicitTargetIp = targetIp, explicitTargetName = tvName, abortIfReceiverBusy = silentIfBusy)
             }
         }
 
@@ -1113,7 +1113,8 @@ object DuyBoxTvPresentationEngine {
     suspend fun projectDashboardToWifiTvNow(
         context: Context,
         explicitTargetIp: String? = null,
-        explicitTargetName: String? = null
+        explicitTargetName: String? = null,
+        abortIfReceiverBusy: Boolean = false
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
         val tvName = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
@@ -1133,7 +1134,7 @@ object DuyBoxTvPresentationEngine {
         if (!roomSnapshotsByIp.containsKey(ip)) {
             roomSnapshotsByIp[ip] = _snapshotFlow.value.copy(tvName = tvName, activeTabIdx = 0, homeRow = 0, homeCol = 0)
         }
-        val ok = pushDashboardFrameToWifiTv(context, ip, tvName, forceReload = true)
+        val ok = pushDashboardFrameToWifiTv(context, ip, tvName, forceReload = true, abortIfReceiverBusy = abortIfReceiverBusy)
         if (ok) {
             projectedMenuIps.add(ip)
             if (ip == WirelessTvCastEngine.getActiveTargetIp(context)) {
@@ -1149,7 +1150,8 @@ object DuyBoxTvPresentationEngine {
         context: Context,
         targetIp: String,
         targetTvName: String = "DuyTV Cinema Glass",
-        forceReload: Boolean = false
+        forceReload: Boolean = false,
+        abortIfReceiverBusy: Boolean = false
     ): Boolean {
         if (targetIp == WirelessTvCastEngine.LOCAL_HOST_IP || targetIp.isBlank()) return false
         val snap = roomSnapshotsByIp[targetIp] ?: _snapshotFlow.value
@@ -1171,7 +1173,8 @@ object DuyBoxTvPresentationEngine {
             mediaUrl = imgUrl,
             title = "DUYTV Cinema Glass · $targetTvName",
             explicitMimeType = "image/jpeg",
-            isLiveStream = false
+            isLiveStream = false,
+            abortIfReceiverBusy = abortIfReceiverBusy
         )
         if (ok) {
             projectedMenuIps.add(targetIp)
@@ -2608,8 +2611,8 @@ object DuyBoxTvPresentationEngine {
             blurredBackdrop = blurredBackdrop,
             rect = cardRect,
             cornerRadius = 24f,
-            topTintArgb = 0x8A280E19.toInt(),
-            botTintArgb = 0xA30E0B1A.toInt(),
+            topTintArgb = 0xCC1E0B15.toInt(),
+            botTintArgb = 0xDE0B0916.toInt(),
             borderTopArgb = 0xCCFBBF24.toInt(),
             borderBotArgb = 0x55F59E0B,
             borderWidth = 1.6f
@@ -2726,11 +2729,11 @@ object DuyBoxTvPresentationEngine {
             blurredBackdrop = blurredBackdrop,
             rect = wRect,
             cornerRadius = 18f,
-            topTintArgb = 0xA6081120.toInt(),
-            botTintArgb = 0xBF050B16.toInt(),
-            borderTopArgb = 0x887DD3FC.toInt(),
-            borderBotArgb = 0x38FFFFFF,
-            borderWidth = 1.4f
+            topTintArgb = 0xE0060D1A.toInt(),
+            botTintArgb = 0xEB040812.toInt(),
+            borderTopArgb = 0x997DD3FC.toInt(),
+            borderBotArgb = 0x44FFFFFF,
+            borderWidth = 1.5f
         )
 
         // Icon mặt trời & mây vector tinh tế
@@ -2740,10 +2743,10 @@ object DuyBoxTvPresentationEngine {
         canvas.drawRoundRect(RectF(cardLeft + 23f, wTop + 36f, cardLeft + 55f, wTop + 53f), 8.5f, 8.5f, paint)
 
         boldPaint.textSize = 26f
-        drawCrispTvText(canvas, boldPaint, strokePaint, weather.tempC, cardLeft + 68f, wTop + 40f, 0xFFFFFFFF.toInt(), 3.8f)
+        drawCrispTvText(canvas, boldPaint, strokePaint, weather.tempC, cardLeft + 68f, wTop + 40f, 0xFFFFFFFF.toInt(), 4.2f)
         boldPaint.textSize = 15.5f
         val cityW = boldPaint.measureText(weather.cityVi)
-        drawCrispTvText(canvas, boldPaint, strokePaint, weather.cityVi, cardLeft + weatherW - 16f - cityW, wTop + 36f, 0xFF7DD3FC.toInt(), 3.2f)
+        drawCrispTvText(canvas, boldPaint, strokePaint, weather.cityVi, cardLeft + weatherW - 16f - cityW, wTop + 36f, 0xFF7DD3FC.toInt(), 3.8f)
         boldPaint.textSize = 15f
         drawCrispTvText(
             canvas,
@@ -2753,7 +2756,7 @@ object DuyBoxTvPresentationEngine {
             cardLeft + 68f,
             wTop + 66f,
             0xFFF1F5F9.toInt(),
-            3.2f
+            3.8f
         )
 
         // Thẻ Lịch Âm Dương & Cảnh Mùa
@@ -2765,11 +2768,11 @@ object DuyBoxTvPresentationEngine {
             blurredBackdrop = blurredBackdrop,
             rect = cRect,
             cornerRadius = 18f,
-            topTintArgb = 0xA6081120.toInt(),
-            botTintArgb = 0xBF050B16.toInt(),
-            borderTopArgb = 0x88FBBF24.toInt(),
-            borderBotArgb = 0x38FFFFFF,
-            borderWidth = 1.4f
+            topTintArgb = 0xE0060D1A.toInt(),
+            botTintArgb = 0xEB040812.toInt(),
+            borderTopArgb = 0x99FBBF24.toInt(),
+            borderBotArgb = 0x44FFFFFF,
+            borderWidth = 1.5f
         )
 
         val badgeRect = RectF(cLeft + 14f, wTop + 17f, cLeft + 64f, wTop + 69f)
