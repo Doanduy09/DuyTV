@@ -61,9 +61,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Build DuyTV, DuyLauncher & DuyBox Debug APKs
+      - name: Build DuyTV & DuyLauncher Debug APKs
         if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
-        run: ./gradlew :app:assembleDebug :launcher:assembleDebug :duybox:assembleDebug --no-daemon
+        run: ./gradlew :app:assembleDebug :launcher:assembleDebug --no-daemon
 
       - name: Enable KVM on Linux Cloud Runner
         if: ${{ github.event.inputs.target_device == 'all' || github.event.inputs.target_device == matrix.key }}
@@ -89,11 +89,6 @@ jobs:
             sleep 8
             adb shell screencap -p /sdcard/duytv_${{ matrix.key }}.png
             adb pull /sdcard/duytv_${{ matrix.key }}.png lab_screenshots/duytv_${{ matrix.key }}.png
-            adb install -r duybox/build/outputs/apk/debug/duybox-debug.apk
-            adb shell am start -n com.duytv.duybox/.MainActivity
-            sleep 6
-            adb shell screencap -p /sdcard/duybox_${{ matrix.key }}.png
-            adb pull /sdcard/duybox_${{ matrix.key }}.png lab_screenshots/duybox_${{ matrix.key }}.png
             if [ "${{ matrix.install_launcher }}" = "true" ]; then
               adb install -r launcher/build/outputs/apk/debug/launcher-debug.apk
               adb shell am start -n com.duytv.launcher/.MainActivity

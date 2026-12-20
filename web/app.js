@@ -289,26 +289,30 @@
   }
 
   function showLanBridgeModal() {
-    const savedHub = localStorage.getItem('duybox_hub_url') || 'http://192.168.1.114:8899/web';
-    openModal('📺 DuyBox Cinema Glass · Trung Tâm Đa Tivi (LAN)', `
-      <p style="font-size:13px;color:#CBD5E1;line-height:1.5">
-        Trang này (<b>doanduy09.github.io</b>) chạy trên <b>HTTPS</b> nên trình duyệt chặn gọi thẳng vào thiết bị LAN HTTP.
-        Để mở <b>đầy đủ giao diện Cinema Glass giống hệt màn hình Tivi</b> (tự quét điện thoại, tab riêng từng Tivi, thêm Remote/Loa Bluetooth, xem hình 16:9 &amp; chuột), anh mở trực tiếp 1 trong 3 địa chỉ LAN đồng bộ sau:
-      </p>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:10px 0">
-        <a class="pill-btn" style="text-align:center;text-decoration:none" href="http://192.168.1.114:8899/web" target="_blank" rel="noopener">📱 Hub Z Flip5 (.114)</a>
-        <a class="pill-btn" style="text-align:center;text-decoration:none" href="http://192.168.1.240:8899/web" target="_blank" rel="noopener">📱 Hub Z Flip3 (.240)</a>
-        <a class="pill-btn" style="text-align:center;text-decoration:none" href="http://192.168.1.1" target="_blank" rel="noopener">🛜 LuCI Router (📺 DuyBox TV)</a>
-      </div>
-      <p style="font-size:12px;color:#94A3B8;margin-top:8px">Hoặc lưu URL Hub DuyBox tùy chỉnh của anh:</p>
-      <input id="lanUrlInput" class="field-input" value="${savedHub}" />
-      <button id="btnOpenCustomHub" class="pill-btn" style="margin-top:6px">🚀 Mở Trung Tâm DuyBox Đã Lưu</button>
+    openModal('📡 Điều Khiển Tivi Trong Nhà (LAN Bridge :8888)', `
+      <p style="font-size:13px;color:#CBD5E1">Nhập địa chỉ IP của NVIDIA SHIELD TV hoặc Tivi Sharp đang chạy DuyTV (ví dụ: <code>http://192.168.1.218:8888</code>):</p>
+      <input id="lanUrlInput" class="field-input" value="${state.lanBridgeUrl || 'http://192.168.1.218:8888'}" />
+      <input id="lanCmdInput" class="field-input" placeholder="Nhập lệnh giọng nói/kênh (vd: mở vtv1, mở ctv9, tăng âm lượng)..." />
+      <button id="btnSendLanCmd" class="pill-btn">🚀 Gửi Lệnh Tới Tivi</button>
+      <div id="lanStatusMsg" style="font-size:12px;color:#00E676"></div>
     `);
-    document.getElementById('btnOpenCustomHub')?.addEventListener('click', () => {
-      const base = (document.getElementById('lanUrlInput')?.value || '').trim();
-      if (!/^http:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(base)) return;
-      localStorage.setItem('duybox_hub_url', base);
-      window.open(base, '_blank', 'noopener');
+    document.getElementById('btnSendLanCmd')?.addEventListener('click', async () => {
+      const base = (document.getElementById('lanUrlInput')?.value || '').trim().replace(/\/$/, '');
+      const cmd = (document.getElementById('lanCmdInput')?.value || '').trim();
+      localStorage.setItem('duytv_lan_bridge', base);
+      state.lanBridgeUrl = base;
+      const out = document.getElementById('lanStatusMsg');
+      if (!base || !cmd) return;
+      try {
+        const res = await fetch(`${base}/api/command`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: cmd })
+        });
+        out.textContent = res.ok ? `✅ Đã gửi lệnh "${cmd}" tới ${base}` : `⚠️ Tivi trả về mã ${res.status}`;
+      } catch (err) {
+        out.textContent = `⚠️ Không kết nối được ${base} (kiểm tra cùng mạng Wi-Fi LAN).`;
+      }
     });
   }
 

@@ -23,8 +23,6 @@ on:
       - 'config/**'
       - 'app/**'
       - 'launcher/**'
-      - 'duybox/**'
-      - 'firmware/**'
       - 'gradle/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
@@ -129,25 +127,21 @@ jobs:
           fi
 
       - name: Chạy Unit Test & Biên dịch gói APK Android
-        run: ./gradlew :app:testReleaseUnitTest :launcher:testDebugUnitTest :duybox:testDebugUnitTest :app:assembleRelease :launcher:assembleRelease :duybox:assembleRelease --stacktrace
+        run: ./gradlew :app:testReleaseUnitTest :launcher:testDebugUnitTest :app:assembleRelease :launcher:assembleRelease --stacktrace
 
       - name: Chuẩn bị file APK hoàn thiện từ bản Build mới nhất
         run: |
           mkdir -p release_apk
           cp app/build/outputs/apk/release/app-release.apk release_apk/DuyTV-Full-Latest.apk
           cp launcher/build/outputs/apk/release/launcher-release.apk release_apk/DuyLauncher-Latest.apk
-          cp duybox/build/outputs/apk/release/duybox-release.apk release_apk/DuyBox-Ultra-Latest.apk
           APK_SHA256=$(sha256sum release_apk/DuyTV-Full-Latest.apk | awk '{print toupper($1)}')
           LAUNCHER_SHA256=$(sha256sum release_apk/DuyLauncher-Latest.apk | awk '{print toupper($1)}')
-          DUYBOX_SHA256=$(sha256sum release_apk/DuyBox-Ultra-Latest.apk | awk '{print toupper($1)}')
           echo "APK_SHA256=$APK_SHA256" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA256=$LAUNCHER_SHA256" >> "$GITHUB_ENV"
-          echo "DUYBOX_SHA256=$DUYBOX_SHA256" >> "$GITHUB_ENV"
           echo "SHA-256 CI APK: $APK_SHA256"
           echo "SHA-256 CI Launcher: $LAUNCHER_SHA256"
-          echo "SHA-256 CI DuyBox Ultra: $DUYBOX_SHA256"
 
-      - name: Kiểm tra chữ ký bộ 3 APK & đối chiếu bản OTA hiện hành
+      - name: Kiểm tra chữ ký bộ đôi APK & đối chiếu bản OTA hiện hành
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -160,12 +154,10 @@ jobs:
           }
           cert_app=$(fingerprint release_apk/DuyTV-Full-Latest.apk)
           cert_launcher=$(fingerprint release_apk/DuyLauncher-Latest.apk)
-          cert_duybox=$(fingerprint release_apk/DuyBox-Ultra-Latest.apk)
           echo "SHA-256 chứng chỉ DuyTV-Full-Latest.apk:  $cert_app"
           echo "SHA-256 chứng chỉ DuyLauncher-Latest.apk: $cert_launcher"
-          echo "SHA-256 chứng chỉ DuyBox-Ultra-Latest.apk: $cert_duybox"
-          if [ -z "$cert_app" ] || [ "$cert_app" != "$cert_launcher" ] || [ "$cert_app" != "$cert_duybox" ]; then
-            echo "::error::Chữ ký giữa 3 gói APK mới (DuyTV, DuyLauncher, DuyBox) không hợp lệ hoặc không đồng nhất."
+          if [ -z "$cert_app" ] || [ "$cert_app" != "$cert_launcher" ]; then
+            echo "::error::Chữ ký giữa 2 gói APK mới (DuyTV, DuyLauncher) không hợp lệ hoặc không đồng nhất."
             exit 1
           fi
 
@@ -180,7 +172,7 @@ jobs:
               echo "::warning::Release $previous_tag không tồn tại; fallback sang bản mới nhất ($latest_tag) để đối chiếu chữ ký OTA."
               gh release download "$latest_tag" --repo "$GITHUB_REPOSITORY" --pattern DuyTV-Full-Latest.apk --output "$prev_apk"
             else
-              echo "::warning::Kho chưa có Release nào (0 releases) — bỏ qua tải bản cũ, đã xác thực chữ ký cả 3 APK mới."
+              echo "::warning::Kho chưa có Release nào (0 releases) — bỏ qua tải bản cũ, đã xác thực chữ ký cả 2 APK mới."
             fi
           fi
           if [ -f "$prev_apk" ]; then
@@ -192,14 +184,13 @@ jobs:
             fi
           fi
 
-      - name: Lưu trữ bộ 3 APK lên GitHub Artifacts
+      - name: Lưu trữ bộ đôi APK lên GitHub Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: DuyTV-Full-Latest-APK
           path: |
             release_apk/DuyTV-Full-Latest.apk
             release_apk/DuyLauncher-Latest.apk
-            release_apk/DuyBox-Ultra-Latest.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -210,7 +201,6 @@ jobs:
           set -euo pipefail
           test -f release_apk/DuyTV-Full-Latest.apk
           test -f release_apk/DuyLauncher-Latest.apk
-          test -f release_apk/DuyBox-Ultra-Latest.apk
           TAG="v${APP_VERSION}-build-${APP_BUILD}"
           TITLE="DuyTV Full Edition v${APP_VERSION} (Build #${APP_BUILD})"
           NOTES_FILE="$RUNNER_TEMP/release_notes.md"
@@ -230,7 +220,6 @@ jobs:
               gh release upload "$TAG" \
                 release_apk/DuyTV-Full-Latest.apk \
                 release_apk/DuyLauncher-Latest.apk \
-                release_apk/DuyBox-Ultra-Latest.apk \
                 --repo "$GITHUB_REPOSITORY" --clobber
               gh release edit "$TAG" \
                 --repo "$GITHUB_REPOSITORY" \
@@ -242,7 +231,6 @@ jobs:
               gh release create "$TAG" \
                 release_apk/DuyTV-Full-Latest.apk \
                 release_apk/DuyLauncher-Latest.apk \
-                release_apk/DuyBox-Ultra-Latest.apk \
                 --repo "$GITHUB_REPOSITORY" \
                 --target "$GITHUB_SHA" \
                 --title "$TITLE" \
@@ -263,7 +251,7 @@ jobs:
           echo "::error::Không thể phát hành Release $TAG sau 5 lần thử."
           exit 1
 
-      - name: Đồng bộ SHA-256 thực tế của APK CI vào config/version.json, launcher_version.json & duybox_version.json (Sau khi Release đã sẵn sàng)
+      - name: Đồng bộ SHA-256 thực tế của APK CI vào config/version.json & launcher_version.json (Sau khi Release đã sẵn sàng)
         run: |
           node <<'EOF'
             const fs = require('fs');
@@ -290,24 +278,10 @@ jobs:
               lv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/' + relTag + '/DuyLauncher-Latest.apk';
               fs.writeFileSync(lp, JSON.stringify(lv, null, 2) + '\n', 'utf8');
             }
-
-            const bp = './config/duybox_version.json';
-            const bv = fs.existsSync(bp) ? JSON.parse(fs.readFileSync(bp, 'utf8')) : {};
-            const bg = fs.existsSync('./duybox/build.gradle.kts') ? fs.readFileSync('./duybox/build.gradle.kts', 'utf8') : '';
-            const bvc = bg.match(/^\s*versionCode\s*=\s*(\d+)\s*$/m)?.[1];
-            const bvn = bg.match(/^\s*versionName\s*=\s*"([\d.]+)"\s*$/m)?.[1];
-            bv.versionCode = bvc ? Number(bvc) : (bv.versionCode || 1);
-            bv.versionName = bvn || bv.versionName || '1.0.0';
-            bv.sha256 = process.env.DUYBOX_SHA256;
-            bv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/' + relTag + '/DuyBox-Ultra-Latest.apk';
-            bv.releaseNotes = (!bv.releaseNotes || !bv.releaseNotes.includes(bv.versionName))
-              ? ('DuyBox Ultra v' + bv.versionName + ' (Build #' + bv.versionCode + ')')
-              : bv.releaseNotes;
-            fs.writeFileSync(bp, JSON.stringify(bv, null, 2) + '\n', 'utf8');
           EOF
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add config/version.json config/launcher_version.json config/duybox_version.json
+          git add config/version.json config/launcher_version.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(ota): đồng bộ SHA-256 thực tế của APK CI v${APP_VERSION} [skip ci]"
             git pull --rebase --autostash origin main
