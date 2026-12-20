@@ -74,6 +74,8 @@ object DuyBoxWifiTurboEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val wantHiPerfDesired = AtomicBoolean(false)
+    private val engageAttempted = AtomicBoolean(false)
+    private val startupCheckedBackup = AtomicBoolean(false)
     private val hiPerfEngaged = AtomicBoolean(false)
     private val steerCount = AtomicInteger(0)
     @Volatile private var origTxQueueLen: Int? = null
@@ -326,7 +328,8 @@ object DuyBoxWifiTurboEngine {
                 append("cmd wifi list-scan-results 2>/dev/null | head -n 120 || true\n")
             }
 
-            val out = runRootShell(script, timeoutMs = if (forceInteractiveOptimize) 5500L else 3800L).orEmpty()
+            engageAttempted.set(true)
+            val out = runRootShell(script, timeoutMs = if (forceInteractiveOptimize) 8500L else 5500L).orEmpty()
             if (didRootHiPerfEngageSucceedPure(out)) {
                 hiPerfEngaged.set(true)
                 Regex("""ORIG_QLEN=(\d+)""").find(out)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { qlen ->
@@ -398,7 +401,8 @@ object DuyBoxWifiTurboEngine {
         scope.launch {
             mutex.withLock {
                 if (wantHiPerfDesired.get()) return@withLock
-                if (!hiPerfEngaged.get() && origTxQueueLen == null) return@withLock
+                val checkDiskOnce = startupCheckedBackup.compareAndSet(false, true)
+                if (!hiPerfEngaged.get() && !engageAttempted.get() && origTxQueueLen == null && !checkDiskOnce) return@withLock
                 val fallbackQlen = origTxQueueLen ?: 0
                 val cmd = buildString {
                     append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then exit 13; fi\n")
@@ -412,9 +416,10 @@ object DuyBoxWifiTurboEngine {
                     append("rm -f '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || true\n")
                     append("echo 'RESTORE_OK=1'\n")
                 }
-                val res = runRootShell(cmd, timeoutMs = 2500L).orEmpty()
+                val res = runRootShell(cmd, timeoutMs = 3000L).orEmpty()
                 if (res.contains("RESTORE_OK=1")) {
                     origTxQueueLen = null
+                    engageAttempted.set(false)
                     hiPerfEngaged.set(false)
                     Log.i(TAG, "Released Hi-Perf Wi-Fi casting lock cleanly")
                 }
