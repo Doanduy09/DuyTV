@@ -1098,8 +1098,8 @@ object DuyBoxTvPresentationEngine {
         h = 31 * h + snap.cards.size
         h = 31 * h + (snap.aiConciergeCard?.hashCode() ?: 0)
         val mcVis = mc != null && mc.visible && (System.currentTimeMillis() - mc.updatedAtMs < 45_000L)
-        // Do NOT hash raw (x/12, y/12) pixel jitter — CastV2 Default Media Receiver flashes BLACK while decoding each LOAD JPEG!
-        h = 31 * h + if (mcVis) mc!!.hoverLabel.hashCode() else -1
+        // Never hash mouse cursor position/hover — CastV2 Default Media Receiver clears screen to BLACK while decoding each LOAD JPEG!
+        h = 31 * h + if (mcVis) 1 else 0
         return h
     }
 
@@ -2228,15 +2228,8 @@ object DuyBoxTvPresentationEngine {
             }
         }
 
-        // Luôn đẩy con trỏ chuột Neon-Obsidian lên màn hình Tivi kể cả khi rê ở nửa trên màn hình hoặc trong cùng 1 ô (coalesce 185ms mượt 0 chớp!)
-        if (tileChanged || hoverChanged || movedDist >= 16f) {
-            mouseHoverPushJobByIp[cleanIp]?.cancel()
-            mouseHoverPushJobByIp[cleanIp] = scope.launch {
-                kotlinx.coroutines.delay(if (tileChanged || hoverChanged) 150L else 195L)
-                val tvName = WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp)
-                pushDashboardFrameToWifiTv(context.applicationContext, cleanIp, tvName, forceReload = true)
-            }
-        }
+        // NEVER call pushDashboardFrameToWifiTv(forceReload = true) on CastV2 hover/move — Default Media Receiver clears TV to BLACK
+        // on every 1.4MB JPEG LOAD! Hover updates mouseCursorByIp + web reticle locally at 60fps; real click/key triggers the TV reload.
     }
 
     fun peekProjectedMouseCursor(targetTvIp: String): TvMouseCursor? = mouseCursorByIp[targetTvIp.trim()]
