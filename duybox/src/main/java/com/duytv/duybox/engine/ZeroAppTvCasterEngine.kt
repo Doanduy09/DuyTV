@@ -2147,6 +2147,11 @@ object ZeroAppTvCasterEngine {
                         Log.i(TAG, "VoiceAction('$utterance') -> ${out.uiBanner}")
                     }
                 }
+                "set_web_pin" -> {
+                    val newPin = payload.optString("pin", "").trim()
+                    val ok = DuyBoxWebControlCenter.setWebPairingPin(appCtx, newPin)
+                    Log.i(TAG, "set_web_pin -> ok=$ok")
+                }
                 "rename_tv" -> {
                     val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
                     val alias = payload.optString("alias", "").trim()
