@@ -2798,6 +2798,21 @@ class DuyBoxUltraTest {
         assertEquals(0, afterDrain.pinnedEntries)
         assertEquals(24L * mb, afterDrain.budgetBytes)
         assertTrue(afterDrain.peakLiveBytes <= full144)
+        // 6. DuyBox Ultra v6.6.0: Unified Multi-Phone Hub SSRF & Path Allowlist
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerHubTargetPure("192.168.1.114", "192.168.1.240"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerHubTargetPure("192.168.1.114", "192.168.1.114"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerHubTargetPure("192.168.1.114", "127.0.0.1"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerHubTargetPure("192.168.1.114", "169.254.1.2"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerHubTargetPure("192.168.1.114", "192.168.50.10"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerHubTargetPure("192.168.1.114", "8.8.8.8"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/peer-health"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/status"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/tv/rooms.json"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/tvbox-screen.jpg?tv=192.168.1.218&v=1"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/tv/action?tv=192.168.1.218"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/web/auth"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/proxy?url=http://1.1.1.1"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/local/abc"))
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
     }
 }

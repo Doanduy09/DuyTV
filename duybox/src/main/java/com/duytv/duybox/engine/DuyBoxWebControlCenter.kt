@@ -26,9 +26,26 @@ object DuyBoxWebControlCenter {
     private const val AUTH_PREFS = "duybox_web_ctrl_auth"
     private const val KEY_ACCESS_TOKEN = "web_access_key_128"
     private const val KEY_PAIRING_PIN = "web_pairing_pin6"
+    private const val KEY_SAVED_HUB_PHONES = "hub_manual_phone_ips"
     private const val SESSION_TTL_MS = 24L * 3600L * 1000L
     private const val RATE_LIMIT_WINDOW_MS = 60_000L
     private const val MAX_FAILED_AUTH_PER_WINDOW = 5
+    private const val HUB_PHONES_CACHE_TTL_MS = 6_000L
+    private val ALLOWED_PEER_PROXY_PATHS = setOf(
+        "/peer-health",
+        "/status",
+        "/tv/rooms.json",
+        "/tvbox-screen.jpg",
+        "/tv/action"
+    )
+    private val hubProbeClient = okhttp3.OkHttpClient.Builder()
+        .connectTimeout(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .readTimeout(550, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+    @Volatile private var cachedHubPhonesJson: String = ""
+    @Volatile private var cachedHubPhonesAtMs: Long = 0L
 
     data class WebAuthSession(
         val sid: String,
@@ -274,6 +291,131 @@ object DuyBoxWebControlCenter {
         return p[0] == c[0] && p[1] == c[1] && p[2] == c[2]
     }
 
+    internal fun isAllowedPeerHubTargetPure(localPhoneIp: String?, candidateIp: String?): Boolean {
+        val local = localPhoneIp?.trim().orEmpty()
+        val cand = candidateIp?.trim().orEmpty()
+        if (local.isEmpty() || cand.isEmpty()) return false
+        if (cand == local || cand.startsWith("127.") || cand.startsWith("169.254.") || cand.startsWith("0.")) return false
+        if (!DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(cand)) return false
+        return isSameIpv4Subnet24Pure(local, cand)
+    }
+
+    internal fun isAllowedPeerProxyPathPure(subPathWithQuery: String?): Boolean {
+        val pathOnly = subPathWithQuery?.trim().orEmpty().substringBefore("?").substringBefore("#")
+        return pathOnly in ALLOWED_PEER_PROXY_PATHS
+    }
+
+    fun getSavedHubPhoneIps(context: Context): List<String> {
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val raw = sp.getString(KEY_SAVED_HUB_PHONES, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").map { it.trim() }.filter { DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(it) }.distinct()
+    }
+
+    fun addSavedHubPhoneIp(context: Context, candidateIp: String): Boolean {
+        val localIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
+        val clean = candidateIp.trim()
+        if (!isAllowedPeerHubTargetPure(localIp, clean)) return false
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val next = (getSavedHubPhoneIps(context) + clean).distinct().take(16)
+        sp.edit().putString(KEY_SAVED_HUB_PHONES, next.joinToString(",")).apply()
+        cachedHubPhonesAtMs = 0L
+        return true
+    }
+
+    fun removeSavedHubPhoneIp(context: Context, candidateIp: String): Boolean {
+        val clean = candidateIp.trim()
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val next = getSavedHubPhoneIps(context).filterNot { it == clean }
+        sp.edit().putString(KEY_SAVED_HUB_PHONES, next.joinToString(",")).apply()
+        cachedHubPhonesAtMs = 0L
+        return true
+    }
+
+    private fun readActiveArpLanIps(localPhoneIp: String): List<String> {
+        return runCatching {
+            val f = java.io.File("/proc/net/arp")
+            if (!f.exists() || !f.canRead()) return@runCatching emptyList()
+            val out = ArrayList<String>(16)
+            f.forEachLine { line ->
+                val parts = line.trim().split(Regex("\\s+"))
+                if (parts.size >= 4 && parts[2] == "0x2") {
+                    val ip = parts[0]
+                    if (isAllowedPeerHubTargetPure(localPhoneIp, ip)) out.add(ip)
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun buildHubPhonesDiscoveryJson(context: Context, forceRefresh: Boolean = false): String {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedHubPhonesJson.isNotEmpty() && now - cachedHubPhonesAtMs < HUB_PHONES_CACHE_TTL_MS) {
+            return cachedHubPhonesJson
+        }
+        val localIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context).orEmpty()
+        val phySelf = DuyBoxWifiTurboEngine.readLivePhySnapshot(context)
+        val arr = JSONArray()
+        arr.put(
+            JSONObject()
+                .put("ip", localIp.ifEmpty { "127.0.0.1" })
+                .put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                .put("online", true)
+                .put("is_self", true)
+                .put("wifi_link_mbps", phySelf.linkSpeedMbps)
+                .put("wifi_rssi_dbm", phySelf.rssiDbm)
+        )
+        if (localIp.isNotEmpty()) {
+            val candidates = linkedSetOf<String>()
+            getSavedHubPhoneIps(context).forEach { if (isAllowedPeerHubTargetPure(localIp, it)) candidates.add(it) }
+            DuyBoxRouterRelayEngine.getRegisteredPeerLanIps().forEach { if (isAllowedPeerHubTargetPure(localIp, it)) candidates.add(it) }
+            DuyBoxPhoneMeshEngine.getKnownSatellites().keys.forEach { if (isAllowedPeerHubTargetPure(localIp, it)) candidates.add(it) }
+            readActiveArpLanIps(localIp).take(24).forEach { candidates.add(it) }
+
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(8, maxOf(1, candidates.size)))
+            try {
+                val futures = candidates.map { ip ->
+                    pool.submit<JSONObject?> {
+                        runCatching {
+                            val req = okhttp3.Request.Builder()
+                                .url("http://$ip:${ZeroAppTvCasterEngine.PROXY_PORT}/peer-health")
+                                .header("Connection", "close")
+                                .get()
+                                .build()
+                            hubProbeClient.newCall(req).execute().use { res ->
+                                if (!res.isSuccessful) return@use null
+                                val j = JSONObject(res.body?.string().orEmpty())
+                                if (j.optString("status") != "ok" || j.optString("service") != "DuyBox-ZeroApp-Proxy") {
+                                    return@use null
+                                }
+                                JSONObject()
+                                    .put("ip", ip)
+                                    .put("model", j.optString("model", "DuyBox Phone").ifBlank { "DuyBox Phone" })
+                                    .put("online", true)
+                                    .put("is_self", false)
+                                    .put("wifi_link_mbps", j.optInt("wifi_link_mbps", 0))
+                                    .put("wifi_rssi_dbm", j.optInt("wifi_rssi_dbm", -127))
+                            }
+                        }.getOrNull()
+                    }
+                }
+                for (f in futures) {
+                    runCatching { f.get(900, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()?.let { arr.put(it) }
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
+        val payload = JSONObject()
+            .put("ok", true)
+            .put("hub_ip", localIp.ifEmpty { "127.0.0.1" })
+            .put("phones", arr)
+            .toString()
+        cachedHubPhonesJson = payload
+        cachedHubPhonesAtMs = now
+        return payload
+    }
+
     suspend fun buildRoomsDiscoveryJson(context: Context): String {
         val activeIp = WirelessTvCastEngine.getActiveTargetIp(context)
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
@@ -458,7 +600,17 @@ button:active{transform:scale(.97);background:var(--blue)}
 </header>
 
 <div class="wrap">
-  <div id="toast">⚡ Đã xác thực phiên LAN an toàn · Đang đồng bộ danh sách Tivi &amp; RAM Hyper-Cache...</div>
+  <div id="toast">⚡ Đã xác thực phiên LAN an toàn · Đang đồng bộ danh sách Máy Phát DuyBox &amp; Tivi...</div>
+
+  <div class="card">
+    <div class="stitle"><span>0. Máy Phát DuyBox (Hợp Nhất Nhiều Phone IP)</span><span class="hi" id="activePhoneBadge">$safeHost</span></div>
+    <div class="chips" id="phoneChips"></div>
+    <div class="ai-bar" style="margin-top:9px">
+      <input id="addPhoneIp" type="text" inputmode="decimal" placeholder="Thêm Phone IP thủ công (vd: 192.168.1.240)..." onkeydown="if(event.key==='Enter')addManualPhone()">
+      <button class="btn-cyan" style="padding:10px 14px" onclick="addManualPhone()">➕ Thêm IP</button>
+      <button style="padding:10px 12px" onclick="pollPhones(true)">🔄 Quét Máy</button>
+    </div>
+  </div>
 
   <div class="card">
     <div class="stitle"><span>1. Chọn Tivi Điều Khiển Độc Lập</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
@@ -562,15 +714,50 @@ button:active{transform:scale(.97);background:var(--blue)}
     </div>
     <button class="btn-ok" style="width:100%;padding:13px;font-size:14.5px" onclick="runWifiRamTurbo()">🚀 Tối Ưu Wi-Fi Kịch Trần (802.11ax 2x2) &amp; Nạp Ấm RAM Hyper-Cache</button>
   </div>
+
+  <div class="card">
+    <div class="stitle"><span>7. Tinh Chỉnh Remote Bluetooth · Âm Thanh Bose · Phone Mesh · Router</span><span class="hi">Đồng bộ 1:1 với LuCI</span></div>
+    <div class="ai-bar" style="margin-bottom:8px">
+      <input id="tvAliasInput" type="text" placeholder="Đổi tên Tivi đang chọn (vd: Phòng Ngủ Tầng 2)...">
+      <button class="btn-cyan" style="padding:10px 14px" onclick="renameSelectedTv()">✏️ Lưu Tên</button>
+    </div>
+    <div class="row c2" style="margin-bottom:8px">
+      <input id="btRemoteName" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 12px;font-size:13px" placeholder="Tên Remote BT (vd: Remote Phòng Khách)">
+      <input id="btRemoteDesc" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 12px;font-size:13px" placeholder="Descriptor/MAC Remote BT">
+    </div>
+    <div class="row c3" style="margin-bottom:8px">
+      <button class="btn-cyan" onclick="bindBtRemote()">🎮 Khóa Remote BT</button>
+      <button class="btn-gold" onclick="toggleBoseAudio(true)">🔊 Loa Bose Full</button>
+      <button onclick="act({type:'refresh_router_probe'},'Làm mới dò Router')">🌐 Dò Router</button>
+    </div>
+    <div class="row c3">
+      <select id="meshRoleSel" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 8px;font-size:13px">
+        <option value="MASTER_HUB">Hub Chính</option>
+        <option value="SATELLITE_NODE">Trạm Vệ Tinh</option>
+      </select>
+      <input id="meshMasterIp" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 10px;font-size:13px" placeholder="Master IP (vd: 192.168.1.114)">
+      <button class="btn-ok" onclick="saveMeshCfg()">🛜 Lưu Mesh</button>
+    </div>
+  </div>
 </div>
 
 <script>
 const DUYBOX_CSRF = "$safeCsrf";
+const HUB_SELF_IP = "$phoneIp";
+let activePhoneIp = HUB_SELF_IP;
+let phones = [];
 let activeTv = "$safeTv";
 let rooms = [];
 let prevBlobUrl = null;
 let previewBusy = false;
 let lastMoveSentAt = 0;
+
+function apiUrl(path) {
+  if (activePhoneIp && activePhoneIp !== HUB_SELF_IP) {
+    return '/peer/' + encodeURIComponent(activePhoneIp) + path;
+  }
+  return path;
+}
 
 if (location.search.indexOf('k=') >= 0) {
   try { history.replaceState(null, '', location.pathname + (activeTv ? ('?tv=' + encodeURIComponent(activeTv)) : '')); } catch (e) {}
@@ -584,7 +771,7 @@ async function act(payload, label) {
   payload.tvIp = payload.tvIp || activeTv;
   if (label) setToast('⚡ ' + label + ' → ' + payload.tvIp);
   try {
-    const r = await fetch('/tv/action?tv=' + encodeURIComponent(payload.tvIp), {
+    const r = await fetch(apiUrl('/tv/action?tv=' + encodeURIComponent(payload.tvIp)), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
       body: JSON.stringify(payload)
@@ -628,6 +815,78 @@ async function runWifiRamTurbo() {
   setTimeout(pollStatus, 1600);
 }
 
+function renameSelectedTv() {
+  const el = document.getElementById('tvAliasInput');
+  const alias = el.value.trim();
+  if (!alias) return;
+  el.value = '';
+  act({ type: 'rename_tv', tvIp: activeTv, alias }, 'Đổi tên Tivi: ' + alias);
+}
+
+function bindBtRemote() {
+  const rName = document.getElementById('btRemoteName').value.trim() || 'Remote BT';
+  const desc = document.getElementById('btRemoteDesc').value.trim();
+  if (!desc) { setToast('⚠️ Nhập Descriptor/MAC của Remote Bluetooth trước khi khóa'); return; }
+  act({ type: 'bind_remote', tvIp: activeTv, remoteName: rName, descriptor: desc }, 'Khóa Remote BT: ' + rName);
+}
+
+function toggleBoseAudio(en) {
+  act({ type: 'set_bose_full_audio', tvIp: activeTv, enabled: !!en, level: 1.0 }, 'Âm thanh Bose Full');
+}
+
+function saveMeshCfg() {
+  const role = document.getElementById('meshRoleSel').value;
+  const masterIp = document.getElementById('meshMasterIp').value.trim();
+  act({ type: 'mesh_configure', role, masterIp, assignedTvIp: activeTv, floorLabel: 'Phòng ' + activeTv.split('.').pop() }, 'Lưu cấu hình Phone Mesh');
+}
+
+function renderPhones() {
+  const box = document.getElementById('phoneChips');
+  box.textContent = '';
+  if (!phones.length) phones = [{ ip: HUB_SELF_IP, model: 'Máy Hub này', online: true, is_self: true, wifi_link_mbps: 0 }];
+  phones.forEach(p => {
+    const btn = document.createElement('button');
+    btn.className = 'chip' + (p.ip === activePhoneIp ? ' act' : '');
+    const spd = p.wifi_link_mbps ? (' · ' + p.wifi_link_mbps + 'M') : '';
+    btn.textContent = (p.online ? '🟢 ' : '⚪ ') + (p.model || p.ip) + ' (' + p.ip + ')' + spd;
+    btn.onclick = () => {
+      activePhoneIp = p.ip;
+      document.getElementById('activePhoneBadge').textContent = (p.model || p.ip) + ' · ' + p.ip;
+      renderPhones();
+      pollRooms();
+      pollStatus();
+      refreshPreview(true);
+    };
+    box.appendChild(btn);
+  });
+}
+
+async function pollPhones(force) {
+  try {
+    const r = await fetch('/hub/phones.json' + (force ? '?refresh=1' : ''), { cache: 'no-store' });
+    if (!r.ok) return;
+    const j = await r.json();
+    phones = Array.isArray(j.phones) ? j.phones : [];
+    renderPhones();
+    if (force) setToast('📡 Đã quét xong ' + phones.length + ' điện thoại DuyBox trong LAN');
+  } catch (e) {}
+}
+
+async function addManualPhone() {
+  const el = document.getElementById('addPhoneIp');
+  const ip = el.value.trim();
+  if (!ip) return;
+  try {
+    const r = await fetch('/hub/phones', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
+      body: JSON.stringify({ op: 'add', ip })
+    });
+    if (r.ok) { el.value = ''; setToast('✅ Đã lưu Phone IP ' + ip); pollPhones(true); }
+    else { setToast('⚠️ IP không hợp lệ (cùng dải /24, không loopback)'); }
+  } catch (e) {}
+}
+
 function renderRooms() {
   const box = document.getElementById('tvChips');
   box.textContent = '';
@@ -655,7 +914,7 @@ function renderRooms() {
 
 async function pollRooms() {
   try {
-    const r = await fetch('/tv/rooms.json');
+    const r = await fetch(apiUrl('/tv/rooms.json'));
     if (!r.ok) return;
     const j = await r.json();
     rooms = Array.isArray(j.rooms) ? j.rooms : [];
@@ -670,7 +929,7 @@ async function refreshPreview(forceToast) {
   if (previewBusy) return;
   previewBusy = true;
   try {
-    const r = await fetch('/tvbox-screen.jpg?tv=' + encodeURIComponent(activeTv) + '&v=' + Date.now(), { cache: 'no-store' });
+    const r = await fetch(apiUrl('/tvbox-screen.jpg?tv=' + encodeURIComponent(activeTv) + '&v=' + Date.now()), { cache: 'no-store' });
     if (r.ok) {
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
@@ -688,7 +947,7 @@ async function refreshPreview(forceToast) {
 
 async function pollStatus() {
   try {
-    const r = await fetch('/status', { cache: 'no-store' });
+    const r = await fetch(apiUrl('/status'), { cache: 'no-store' });
     if (!r.ok) return;
     const s = await r.json();
     const phy = s.wifi_phy || {};
@@ -734,7 +993,7 @@ async function pollStatus() {
     const now = Date.now();
     if (now - lastMoveSentAt < 145) return;
     lastMoveSentAt = now;
-    fetch('/tv/action?tv=' + encodeURIComponent(activeTv), {
+    fetch(apiUrl('/tv/action?tv=' + encodeURIComponent(activeTv)), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
       body: JSON.stringify({ type: 'mouse_event', tvIp: activeTv, action: 'move', ensureProjected: true, normX: nx, normY: ny })
@@ -766,12 +1025,14 @@ async function pollStatus() {
   pad.addEventListener('contextmenu', e => { e.preventDefault(); mouseRightBack(); });
 })();
 
+pollPhones(false);
 pollRooms();
 pollStatus();
 refreshPreview(false);
 setInterval(pollStatus, 2500);
 setInterval(() => refreshPreview(false), 2600);
 setInterval(pollRooms, 9000);
+setInterval(() => pollPhones(false), 15000);
 </script>
 </body>
 </html>
