@@ -372,38 +372,67 @@ object DuyBoxWebControlCenter {
             DuyBoxPhoneMeshEngine.getKnownSatellites().keys.forEach { if (isAllowedPeerHubTargetPure(localIp, it)) candidates.add(it) }
             readActiveArpLanIps(localIp).take(24).forEach { candidates.add(it) }
 
-            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(8, maxOf(1, candidates.size)))
-            try {
-                val futures = candidates.map { ip ->
-                    pool.submit<JSONObject?> {
-                        runCatching {
-                            val req = okhttp3.Request.Builder()
-                                .url("http://$ip:${ZeroAppTvCasterEngine.PROXY_PORT}/peer-health")
-                                .header("Connection", "close")
-                                .get()
-                                .build()
-                            hubProbeClient.newCall(req).execute().use { res ->
-                                if (!res.isSuccessful) return@use null
-                                val j = JSONObject(res.body?.string().orEmpty())
-                                if (j.optString("status") != "ok" || j.optString("service") != "DuyBox-ZeroApp-Proxy") {
-                                    return@use null
+            // Android 10+ SELinux blocks untrusted_app from reading /proc/net/arp; fall back to fast non-root TCP :8899 sweep on /24
+            if (candidates.isEmpty() || forceRefresh) {
+                val prefix = localIp.substringBeforeLast(".")
+                val sweepPool = java.util.concurrent.Executors.newFixedThreadPool(24)
+                val openIps = java.util.Collections.synchronizedList(ArrayList<String>(8))
+                try {
+                    val sweepTasks = (1..254).mapNotNull { host ->
+                        val ip = "$prefix.$host"
+                        if (!isAllowedPeerHubTargetPure(localIp, ip) || ip in candidates) return@mapNotNull null
+                        sweepPool.submit {
+                            runCatching {
+                                java.net.Socket().use { sock ->
+                                    sock.connect(java.net.InetSocketAddress(ip, ZeroAppTvCasterEngine.PROXY_PORT), 140)
+                                    openIps.add(ip)
                                 }
-                                JSONObject()
-                                    .put("ip", ip)
-                                    .put("model", j.optString("model", "DuyBox Phone").ifBlank { "DuyBox Phone" })
-                                    .put("online", true)
-                                    .put("is_self", false)
-                                    .put("wifi_link_mbps", j.optInt("wifi_link_mbps", 0))
-                                    .put("wifi_rssi_dbm", j.optInt("wifi_rssi_dbm", -127))
                             }
-                        }.getOrNull()
+                        }
                     }
+                    for (t in sweepTasks) {
+                        runCatching { t.get(2200, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                    }
+                } finally {
+                    sweepPool.shutdownNow()
                 }
-                for (f in futures) {
-                    runCatching { f.get(900, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()?.let { arr.put(it) }
+                openIps.take(16).forEach { candidates.add(it) }
+            }
+
+            if (candidates.isNotEmpty()) {
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(8, maxOf(1, candidates.size)))
+                try {
+                    val futures = candidates.map { ip ->
+                        pool.submit<JSONObject?> {
+                            runCatching {
+                                val req = okhttp3.Request.Builder()
+                                    .url("http://$ip:${ZeroAppTvCasterEngine.PROXY_PORT}/peer-health")
+                                    .header("Connection", "close")
+                                    .get()
+                                    .build()
+                                hubProbeClient.newCall(req).execute().use { res ->
+                                    if (!res.isSuccessful) return@use null
+                                    val j = JSONObject(res.body?.string().orEmpty())
+                                    if (j.optString("status") != "ok" || j.optString("service") != "DuyBox-ZeroApp-Proxy") {
+                                        return@use null
+                                    }
+                                    JSONObject()
+                                        .put("ip", ip)
+                                        .put("model", j.optString("model", "DuyBox Phone").ifBlank { "DuyBox Phone" })
+                                        .put("online", true)
+                                        .put("is_self", false)
+                                        .put("wifi_link_mbps", j.optInt("wifi_link_mbps", 0))
+                                        .put("wifi_rssi_dbm", j.optInt("wifi_rssi_dbm", -127))
+                                }
+                            }.getOrNull()
+                        }
+                    }
+                    for (f in futures) {
+                        runCatching { f.get(900, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrNull()?.let { arr.put(it) }
+                    }
+                } finally {
+                    pool.shutdownNow()
                 }
-            } finally {
-                pool.shutdownNow()
             }
         }
         val payload = JSONObject()
