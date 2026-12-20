@@ -87,13 +87,22 @@ object DuyBoxWebControlCenter {
         return fresh
     }
 
+    const val DEFAULT_WEB_PIN = "090386"
+
     fun getOrCreateWebPairingPin(context: Context): String {
         val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
         val existing = sp.getString(KEY_PAIRING_PIN, "").orEmpty().trim()
         if (existing.length == 6 && existing.all { it.isDigit() }) return existing
-        val pin = String.format(Locale.ROOT, "%06d", 100_000 + rng.nextInt(900_000))
-        sp.edit().putString(KEY_PAIRING_PIN, pin).apply()
-        return pin
+        sp.edit().putString(KEY_PAIRING_PIN, DEFAULT_WEB_PIN).apply()
+        return DEFAULT_WEB_PIN
+    }
+
+    fun setWebPairingPin(context: Context, newPin: String): Boolean {
+        val clean = newPin.trim()
+        if (clean.length != 6 || !clean.all { it.isDigit() }) return false
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        sp.edit().putString(KEY_PAIRING_PIN, clean).apply()
+        return true
     }
 
     internal fun extractCookieValuePure(cookieHeader: String?, cookieName: String): String? {
@@ -851,6 +860,10 @@ button:active{transform:scale(.97);background:var(--blue)}
       <input id="meshMasterIp" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 10px;font-size:13px" placeholder="Master IP (vd: 192.168.1.114)">
       <button class="btn-ok" onclick="saveMeshCfg()">🛜 Lưu Mesh</button>
     </div>
+    <div class="ai-bar" style="margin-top:8px">
+      <input id="newWebPin" type="text" inputmode="numeric" maxlength="6" placeholder="Đổi mã PIN Web 6 số (mặc định: 090386)...">
+      <button class="btn-gold" style="padding:10px 14px" onclick="changeWebPin()">🔐 Lưu Mã PIN</button>
+    </div>
   </div>
 </div>
 
@@ -991,6 +1004,14 @@ function saveMeshCfg() {
   const role = document.getElementById('meshRoleSel').value;
   const masterIp = document.getElementById('meshMasterIp').value.trim();
   act({ type: 'mesh_configure', role, masterIp, assignedTvIp: activeTv, floorLabel: 'Phòng ' + activeTv.split('.').pop() }, 'Lưu cấu hình Phone Mesh');
+}
+
+function changeWebPin() {
+  const el = document.getElementById('newWebPin');
+  const pin = (el && el.value || '').trim();
+  if (!/^\d{6}$/.test(pin)) { setToast('⚠️ Mã PIN phải gồm đúng 6 chữ số (vd: 090386)'); return; }
+  el.value = '';
+  act({ type: 'set_web_pin', pin }, 'Đổi mã PIN Web thành ' + pin);
 }
 
 function renderPhones() {
