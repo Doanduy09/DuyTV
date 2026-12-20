@@ -2750,6 +2750,54 @@ class DuyBoxUltraTest {
         assertEquals(420L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.releasePinnedEntry(p3)
         assertEquals(0L, com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry().usedBytes)
+
+        // 5f. Kiểm chứng ngân sách thực 144 MiB dưới tải đồng thời 12 luồng + hạ ngân sách động (144 MiB -> 24 MiB) khi đang có 30 MiB ghim:
+        val full144 = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.HARD_CAP_BYTES
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = full144)
+        val fiveMb = (5L * mb).toInt()
+        val pinnedSix = (1..6).map { i ->
+            val e = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+                url = "https://cdn.example.com/144m_pin_$i.ts",
+                entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray(fiveMb), "video/mp2t"),
+                pinForCaller = true
+            )
+            assertNotNull(e)
+            e!!
+        }
+        // Thêm 22 phân đoạn không ghim (22 * 5 MiB = 110 MiB; tổng 30 + 110 = 140 MiB <= 144 MiB)
+        for (i in 1..25) {
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+                url = "https://cdn.example.com/144m_lru_$i.ts",
+                entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray(fiveMb), "video/mp2t"),
+                pinForCaller = false
+            )
+            val snapStep = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry()
+            assertTrue(snapStep.usedBytes + snapStep.reservedBytes <= full144)
+            assertTrue(snapStep.peakLiveBytes <= full144)
+        }
+        // Khi hệ thống báo thiếu RAM (hạ target từ 144 MiB xuống 24 MiB trong lúc 30 MiB vẫn đang ghim):
+        // 1) Toàn bộ 110 MiB không ghim bị xả sạch ngay lập tức -> usedBytes còn đúng 30 MiB!
+        // 2) budgetBytes giữ mức sàn an toàn >= liveNow (30 MiB <= 144 MiB), targetBudgetBytes = 24 MiB chặn 100% lượt nạp mới!
+        val effDuringDrain = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.applyTargetBudgetForTestOrRuntime(24L * mb)
+        val drainSnap = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry()
+        assertEquals(30L * mb, drainSnap.usedBytes)
+        assertEquals(30L * mb, effDuringDrain)
+        assertEquals(24L * mb, drainSnap.targetBudgetBytes)
+        assertEquals(6, drainSnap.pinnedEntries)
+        assertNull(
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+                url = "https://cdn.example.com/blocked_during_drain.ts",
+                entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(ByteArray((1L * mb).toInt()), "video/mp2t"),
+                pinForCaller = false
+            )
+        )
+        // Ngay khi 6 luồng đọc hoàn tất và nhả ghim -> usedBytes về 0 và budgetBytes tự hạ về đúng 24 MiB!
+        pinnedSix.forEach { com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.releasePinnedEntry(it) }
+        val afterDrain = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.snapshotTelemetry()
+        assertEquals(0L, afterDrain.usedBytes)
+        assertEquals(0, afterDrain.pinnedEntries)
+        assertEquals(24L * mb, afterDrain.budgetBytes)
+        assertTrue(afterDrain.peakLiveBytes <= full144)
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
     }
 }

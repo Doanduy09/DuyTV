@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLong
 object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
     private const val TAG = "DuyBoxRamHyperCache"
     private const val MB = 1024L * 1024L
+    const val HARD_CAP_BYTES = 144L * MB
     const val MAX_CACHEABLE_SEGMENT_BYTES = 6 * 1024 * 1024 // 6 MiB/segment; file >6 MiB tự động stream-through 32KB
     private const val SEGMENT_TTL_MS = 180_000L
     private const val DEFAULT_LOOKAHEAD_SEGMENTS = 4
@@ -64,8 +65,12 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
 
     data class RamCacheTelemetry(
         val usedBytes: Long,
+        val reservedBytes: Long = 0L,
+        val peakLiveBytes: Long = 0L,
         val budgetBytes: Long,
+        val targetBudgetBytes: Long = budgetBytes,
         val cachedEntries: Int,
+        val pinnedEntries: Int = 0,
         val inFlightCount: Int,
         val hitCount: Long,
         val coalescedCount: Long,
@@ -93,18 +98,22 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
     private val recentPlaylistsLru = object : LinkedHashMap<String, IndexedPlaylist>(12, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, IndexedPlaylist>?): Boolean = size > 8
     }
-    private val inFlightMap = ConcurrentHashMap<String, CompletableFuture<CacheEntry?>>()
+    // Tín hiệu gộp luồng chỉ mang Boolean (KHÔNG BAO GIỜ giữ tham chiếu CacheEntry/ByteArray trong CompletableFuture!)
+    private val inFlightMap = ConcurrentHashMap<String, CompletableFuture<Boolean>>()
     private val prefetchGate = Semaphore(4)
     private val downloadBufferGate = java.util.concurrent.Semaphore(6)
     private val callbacksRegistered = AtomicBoolean(false)
 
     private val currentBytes = AtomicLong(0L)
     private val inFlightReservedBytes = AtomicLong(0L)
+    private val peakLiveAccountedBytes = AtomicLong(0L)
+    private val activePinnedEntriesCount = AtomicLong(0L)
     private val hitCounter = AtomicLong(0L)
     private val coalescedCounter = AtomicLong(0L)
     private val missCounter = AtomicLong(0L)
     private val prefetchedCounter = AtomicLong(0L)
 
+    @Volatile private var targetAdmissionBudgetBytes: Long = 96L * MB
     @Volatile private var maxBudgetBytes: Long = 96L * MB
     @Volatile private var lastSysTotalBytes: Long = 0L
     @Volatile private var lastSysAvailBytes: Long = 0L
@@ -223,9 +232,30 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
             sysAvailBytes = if (mi.availMem > 0L) mi.availMem else 1500L * MB,
             lowMemory = mi.lowMemory
         )
-        maxBudgetBytes = nextBudget
-        evictTo((nextBudget - inFlightReservedBytes.get()).coerceAtLeast(0L))
-        return nextBudget
+        return applyTargetBudgetForTestOrRuntime(nextBudget)
+    }
+
+    internal fun applyTargetBudgetForTestOrRuntime(nextTargetBytes: Long): Long = synchronized(lruLock) {
+        val clampedTarget = nextTargetBytes.coerceIn(1024L, HARD_CAP_BYTES)
+        targetAdmissionBudgetBytes = clampedTarget
+        evictTo((clampedTarget - inFlightReservedBytes.get()).coerceAtLeast(0L))
+        reconcileCeilingAndPeakLocked()
+        maxBudgetBytes
+    }
+
+    private fun reconcileCeilingAndPeakLocked() {
+        val liveNow = (currentBytes.get() + inFlightReservedBytes.get()).coerceAtLeast(0L)
+        while (true) {
+            val prevPeak = peakLiveAccountedBytes.get()
+            if (liveNow <= prevPeak || peakLiveAccountedBytes.compareAndSet(prevPeak, liveNow)) break
+        }
+        maxBudgetBytes = maxOf(targetAdmissionBudgetBytes, liveNow).coerceAtMost(HARD_CAP_BYTES)
+    }
+
+    private fun incrementEntryPinLocked(entry: CacheEntry) {
+        if (entry.activePins.getAndIncrement() == 0) {
+            activePinnedEntriesCount.incrementAndGet()
+        }
     }
 
     private fun tryReleaseAccountedBytesLocked(entry: CacheEntry) {
@@ -234,29 +264,38 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                 currentBytes.addAndGet(-entry.bytes.size.toLong())
             }
         }
+        reconcileCeilingAndPeakLocked()
     }
 
     fun releasePinnedEntry(entry: CacheEntry?) {
         if (entry == null) return
         synchronized(lruLock) {
+            val prev = entry.activePins.get()
+            if (prev <= 0) return@synchronized
             val rem = entry.activePins.decrementAndGet()
             if (rem <= 0) {
                 if (rem < 0) entry.activePins.set(0)
+                activePinnedEntriesCount.updateAndGet { if (it > 0L) it - 1L else 0L }
                 tryReleaseAccountedBytesLocked(entry)
             }
         }
     }
 
-    private fun tryPinLiveAccountedEntry(entry: CacheEntry?): CacheEntry? {
-        if (entry == null) return null
-        return synchronized(lruLock) {
-            if (!entry.accountedInCurrentBytes.get()) {
-                null
-            } else {
-                entry.activePins.incrementAndGet()
-                entry
-            }
+    fun hasValidSegmentInLru(
+        url: String,
+        referer: String = "",
+        userAgent: String = "",
+        ttlMs: Long = SEGMENT_TTL_MS
+    ): Boolean = synchronized(lruLock) {
+        val key = buildCacheKeyPure(url, referer, userAgent)
+        val entry = lruMap[key] ?: return@synchronized false
+        if (ttlMs > 0L && System.currentTimeMillis() - entry.fetchedAtMs > ttlMs) {
+            lruMap.remove(key)
+            entry.inLru.set(false)
+            tryReleaseAccountedBytesLocked(entry)
+            return@synchronized false
         }
+        entry.accountedInCurrentBytes.get()
     }
 
     fun peekValidSegment(
@@ -311,7 +350,7 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                 return@synchronized null
             }
             if (!entry.accountedInCurrentBytes.get()) return@synchronized null
-            entry.activePins.incrementAndGet()
+            incrementEntryPinLocked(entry)
             entry
         }
         if (hit != null && countHit) hitCounter.incrementAndGet()
@@ -319,6 +358,7 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
     }
 
     internal fun resetForUnitTest(budgetBytes: Long = 96L * MB) {
+        val safeBudget = budgetBytes.coerceIn(1024L, HARD_CAP_BYTES)
         synchronized(lruLock) {
             for (e in lruMap.values) {
                 e.inLru.set(false)
@@ -328,6 +368,10 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
             lruMap.clear()
             currentBytes.set(0L)
             inFlightReservedBytes.set(0L)
+            peakLiveAccountedBytes.set(0L)
+            activePinnedEntriesCount.set(0L)
+            targetAdmissionBudgetBytes = safeBudget
+            maxBudgetBytes = safeBudget
         }
         synchronized(playlistIndexLock) {
             recentPlaylistsLru.clear()
@@ -337,7 +381,6 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         coalescedCounter.set(0L)
         missCounter.set(0L)
         prefetchedCounter.set(0L)
-        maxBudgetBytes = budgetBytes
     }
 
     internal fun putEntryForTestOrRuntime(
@@ -359,17 +402,19 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         )
     }
 
-    private fun tryReserveDownloadBudget(bytesToReserve: Long, maxSingleAllowed: Long): Boolean = synchronized(lruLock) {
-        val budget = maxBudgetBytes
-        if (bytesToReserve <= 0L || bytesToReserve > maxSingleAllowed || bytesToReserve > budget) return@synchronized false
+    private fun tryReserveDownloadBudget(bytesToReserve: Long, useHalfBudgetSingleCap: Boolean): Boolean = synchronized(lruLock) {
+        val admissionCap = targetAdmissionBudgetBytes.coerceAtMost(HARD_CAP_BYTES)
+        val maxSingleAllowed = if (useHalfBudgetSingleCap) (admissionCap / 2L) else admissionCap
+        if (bytesToReserve <= 0L || bytesToReserve > maxSingleAllowed || bytesToReserve > admissionCap) return@synchronized false
         val nextReserved = inFlightReservedBytes.get() + bytesToReserve
-        if (nextReserved > budget) return@synchronized false
-        val targetCache = (budget - nextReserved).coerceAtLeast(0L)
+        if (nextReserved > admissionCap) return@synchronized false
+        val targetCache = (admissionCap - nextReserved).coerceAtLeast(0L)
         if (currentBytes.get() > targetCache) {
             evictTo(targetCache)
         }
-        if (currentBytes.get() + nextReserved > budget) return@synchronized false
+        if (currentBytes.get() + nextReserved > admissionCap) return@synchronized false
         inFlightReservedBytes.addAndGet(bytesToReserve)
+        reconcileCeilingAndPeakLocked()
         true
     }
 
@@ -386,19 +431,22 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         if (reservedToRelease > 0L) {
             inFlightReservedBytes.addAndGet(-reservedToRelease)
         }
+        val admissionCap = targetAdmissionBudgetBytes.coerceAtMost(HARD_CAP_BYTES)
         val entryBytes = exactBytes.size.toLong()
-        if (entryBytes <= 0L || entryBytes > MAX_CACHEABLE_SEGMENT_BYTES || entryBytes > maxBudgetBytes / 2L) {
+        if (entryBytes <= 0L || entryBytes > MAX_CACHEABLE_SEGMENT_BYTES || entryBytes > admissionCap / 2L) {
+            reconcileCeilingAndPeakLocked()
             return@synchronized null
         }
         lruMap.remove(key)?.let { old ->
             old.inLru.set(false)
             tryReleaseAccountedBytesLocked(old)
         }
-        val allowedBeforeInsert = (maxBudgetBytes - inFlightReservedBytes.get() - entryBytes).coerceAtLeast(0L)
+        val allowedBeforeInsert = (admissionCap - inFlightReservedBytes.get() - entryBytes).coerceAtLeast(0L)
         if (currentBytes.get() > allowedBeforeInsert) {
             evictTo(allowedBeforeInsert)
         }
-        if (currentBytes.get() + inFlightReservedBytes.get() + entryBytes > maxBudgetBytes) {
+        if (currentBytes.get() + inFlightReservedBytes.get() + entryBytes > admissionCap) {
+            reconcileCeilingAndPeakLocked()
             return@synchronized null
         }
         val committed = CacheEntry(
@@ -409,10 +457,11 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         committed.inLru.set(true)
         committed.accountedInCurrentBytes.set(true)
         if (pinForCaller) {
-            committed.activePins.set(1)
+            incrementEntryPinLocked(committed)
         }
         lruMap[key] = committed
         currentBytes.addAndGet(entryBytes)
+        reconcileCeilingAndPeakLocked()
         committed
     }
 
@@ -436,8 +485,9 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
     }
 
     /**
-     * Lấy tức thì từ RAM (`HIT`), gộp luồng nguyên tử 1-bước `putIfAbsent` (`COALESCED`), hoặc tải mới có kiểm soát ngân sách cứng (`MISS`).
-     * Khi `pinForCaller = true`, mảng byte được ghim `activePins` trong `currentBytes` cho tới khi caller gọi `releasePinnedEntry`.
+     * Lấy tức thì từ RAM (`HIT`), gộp luồng qua tín hiệu `CompletableFuture<Boolean>` 0 giữ payload (`COALESCED`),
+     * hoặc tải mới có kiểm soát ngân sách cứng (`MISS`). Mọi `CacheEntry` trả ra cho luồng phát đều đã được ghim `activePins >= 1`
+     * bên trong `synchronized(lruLock)` cho tới khi caller gọi `releasePinnedEntry`.
      */
     fun getOrFetchBlocking(
         context: Context,
@@ -447,54 +497,75 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         userAgent: String,
         ttlMs: Long = SEGMENT_TTL_MS,
         countStats: Boolean = true,
-        pinForCaller: Boolean = false
+        pinForCaller: Boolean = true
     ): Pair<CacheEntry?, String> {
         ensureInitialized(context)
-        val fastHit = if (pinForCaller) {
-            acquirePinnedValidSegment(url, referer, userAgent, ttlMs, countHit = countStats)
-        } else {
-            peekValidSegment(url, referer, userAgent, ttlMs)?.also { if (countStats) hitCounter.incrementAndGet() }
+        if (!pinForCaller) {
+            val ok = prefetchSegmentToLruBlocking(context, httpClient, url, referer, userAgent, ttlMs)
+            return null to if (ok) "PREFETCH" else "MISS"
         }
-        if (fastHit != null) {
+        acquirePinnedValidSegment(url, referer, userAgent, ttlMs, countHit = countStats)?.let { fastHit ->
             return fastHit to "HIT"
         }
 
         val key = buildCacheKeyPure(url, referer, userAgent)
-        val future = CompletableFuture<CacheEntry?>()
+        val future = CompletableFuture<Boolean>()
         val existing = inFlightMap.putIfAbsent(key, future)
         if (existing != null) {
-            val awaited = runCatching { existing.get(9_000L, TimeUnit.MILLISECONDS) }.getOrNull()
-            val liveAwaited = if (pinForCaller) {
-                tryPinLiveAccountedEntry(awaited)
-            } else {
-                awaited?.takeIf { it.accountedInCurrentBytes.get() }
-            }
-            if (liveAwaited != null) {
-                if (countStats) {
-                    hitCounter.incrementAndGet()
-                    coalescedCounter.incrementAndGet()
+            val signaledOk = runCatching { existing.get(9_000L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (signaledOk) {
+                val pinnedCoalesced = acquirePinnedValidSegment(url, referer, userAgent, ttlMs, countHit = false)
+                if (pinnedCoalesced != null) {
+                    if (countStats) {
+                        hitCounter.incrementAndGet()
+                        coalescedCounter.incrementAndGet()
+                    }
+                    return pinnedCoalesced to "COALESCED"
                 }
-                return liveAwaited to "COALESCED"
             }
             return null to "MISS"
         }
 
-        var result: CacheEntry? = null
+        var committedOk = false
         try {
-            val lateHit = if (pinForCaller) {
-                acquirePinnedValidSegment(url, referer, userAgent, ttlMs, countHit = countStats)
-            } else {
-                peekValidSegment(url, referer, userAgent, ttlMs)?.also { if (countStats) hitCounter.incrementAndGet() }
-            }
-            if (lateHit != null) {
-                result = lateHit
+            acquirePinnedValidSegment(url, referer, userAgent, ttlMs, countHit = countStats)?.let { lateHit ->
+                committedOk = true
                 return lateHit to "HIT"
             }
-            result = downloadAndCommitCacheableObject(httpClient, key, url, referer, userAgent, pinForCaller)
+            val committed = downloadAndCommitCacheableObject(httpClient, key, url, referer, userAgent, pinForCaller = true)
+            committedOk = committed != null
             if (countStats) missCounter.incrementAndGet()
-            return result to "MISS"
+            return committed to "MISS"
         } finally {
-            future.complete(result)
+            future.complete(committedOk)
+            inFlightMap.remove(key, future)
+        }
+    }
+
+    private fun prefetchSegmentToLruBlocking(
+        context: Context,
+        httpClient: OkHttpClient,
+        url: String,
+        referer: String,
+        userAgent: String,
+        ttlMs: Long = SEGMENT_TTL_MS
+    ): Boolean {
+        ensureInitialized(context)
+        if (hasValidSegmentInLru(url, referer, userAgent, ttlMs)) return false
+        val key = buildCacheKeyPure(url, referer, userAgent)
+        val future = CompletableFuture<Boolean>()
+        val existing = inFlightMap.putIfAbsent(key, future)
+        if (existing != null) return false
+        var committedOk = false
+        try {
+            if (hasValidSegmentInLru(url, referer, userAgent, ttlMs)) {
+                committedOk = true
+                return false
+            }
+            committedOk = downloadAndCommitCacheableObject(httpClient, key, url, referer, userAgent, pinForCaller = false) != null
+            return committedOk
+        } finally {
+            future.complete(committedOk)
             inFlightMap.remove(key, future)
         }
     }
@@ -542,7 +613,7 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                     val inp = res.body?.byteStream() ?: return@use null
 
                     if (declaredLen in 1L..MAX_CACHEABLE_SEGMENT_BYTES.toLong()) {
-                        if (!tryReserveDownloadBudget(declaredLen, maxBudgetBytes / 2L)) return@use null
+                        if (!tryReserveDownloadBudget(declaredLen, useHalfBudgetSingleCap = true)) return@use null
                         reserved = declaredLen
 
                         val exact = ByteArray(declaredLen.toInt())
@@ -566,7 +637,7 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
 
                     // Không có Content-Length (chunked): đặt chỗ trọn đỉnh bộ nhớ tạm (tối đa 6 MiB danh sách khối + 6 MiB mảng gộp + 64 KiB đệm đọc)
                     val worstUnknownPeak = 2L * MAX_CACHEABLE_SEGMENT_BYTES.toLong() + 64L * 1024L
-                    if (!tryReserveDownloadBudget(worstUnknownPeak, maxBudgetBytes)) return@use null
+                    if (!tryReserveDownloadBudget(worstUnknownPeak, useHalfBudgetSingleCap = false)) return@use null
                     reserved = worstUnknownPeak
 
                     val chunkSize = 64 * 1024
@@ -611,7 +682,10 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
             return null
         } finally {
             if (reserved > 0L) {
-                synchronized(lruLock) { inFlightReservedBytes.addAndGet(-reserved) }
+                synchronized(lruLock) {
+                    inFlightReservedBytes.addAndGet(-reserved)
+                    reconcileCeilingAndPeakLocked()
+                }
             }
             downloadBufferGate.release()
         }
@@ -679,22 +753,21 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
     ) {
         for (segUrl in targets) {
             val key = buildCacheKeyPure(segUrl, referer, userAgent)
-            if (peekValidSegment(segUrl, referer, userAgent) != null || inFlightMap.containsKey(key)) continue
+            if (hasValidSegmentInLru(segUrl, referer, userAgent) || inFlightMap.containsKey(key)) continue
             scope.launch {
                 prefetchGate.withPermit {
-                    if (peekValidSegment(segUrl, referer, userAgent) == null && !inFlightMap.containsKey(key)) {
-                        val (fetched, _) = runCatching {
-                            getOrFetchBlocking(
+                    if (!hasValidSegmentInLru(segUrl, referer, userAgent) && !inFlightMap.containsKey(key)) {
+                        val ok = runCatching {
+                            prefetchSegmentToLruBlocking(
                                 context = context,
                                 httpClient = httpClient,
                                 url = segUrl,
                                 referer = referer,
                                 userAgent = userAgent,
-                                ttlMs = SEGMENT_TTL_MS,
-                                countStats = false
+                                ttlMs = SEGMENT_TTL_MS
                             )
-                        }.getOrDefault(null to "ERR")
-                        if (fetched != null) {
+                        }.getOrDefault(false)
+                        if (ok) {
                             prefetchedCounter.incrementAndGet()
                         }
                     }
@@ -831,11 +904,30 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         val misses = missCounter.get()
         val totalReq = hits + misses
         val hitPct = if (totalReq > 0L) (hits.toDouble() * 100.0 / totalReq.toDouble()) else 0.0
-        val entries = synchronized(lruLock) { lruMap.size }
+        var entries = 0
+        var usedNow = 0L
+        var resNow = 0L
+        var peakNow = 0L
+        var budNow = 0L
+        var targetNow = 0L
+        var pinnedNow = 0
+        synchronized(lruLock) {
+            entries = lruMap.size
+            usedNow = currentBytes.get()
+            resNow = inFlightReservedBytes.get()
+            peakNow = peakLiveAccountedBytes.get()
+            budNow = maxBudgetBytes
+            targetNow = targetAdmissionBudgetBytes
+            pinnedNow = activePinnedEntriesCount.get().toInt()
+        }
         return RamCacheTelemetry(
-            usedBytes = currentBytes.get(),
-            budgetBytes = maxBudgetBytes,
+            usedBytes = usedNow,
+            reservedBytes = resNow,
+            peakLiveBytes = peakNow,
+            budgetBytes = budNow,
+            targetBudgetBytes = targetNow,
             cachedEntries = entries,
+            pinnedEntries = pinnedNow,
             inFlightCount = inFlightMap.size,
             hitCount = hits,
             coalescedCount = coalescedCounter.get(),
@@ -858,8 +950,10 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                 evictTo(0L)
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
-                Log.i(TAG, "onTrimMemory($level): trimming RAM Hyper-Cache to 50% budget minus in-flight reservations")
-                evictTo(((maxBudgetBytes / 2L) - inFlightReservedBytes.get()).coerceAtLeast(0L))
+                Log.i(TAG, "onTrimMemory($level): trimming RAM Hyper-Cache to 50% target budget minus in-flight reservations")
+                synchronized(lruLock) {
+                    evictTo(((targetAdmissionBudgetBytes / 2L) - inFlightReservedBytes.get()).coerceAtLeast(0L))
+                }
             }
         }
     }
