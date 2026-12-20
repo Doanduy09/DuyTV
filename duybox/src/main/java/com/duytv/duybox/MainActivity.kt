@@ -1119,7 +1119,10 @@ internal fun DuyBoxUltraHome(
             GoogleTvTab.entries.getOrNull(idx)?.let { activeTab = it }
         }
         VoiceAntiNoiseBridge.onRequestOpenYouTubeTvHub = {
-            showYouTubeHubPanel = true
+            scope.launch {
+                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
+                statusBanner = msg
+            }
         }
         onDispose {
             VoiceAntiNoiseBridge.onRequestOpenMovieCategory = null
@@ -1144,13 +1147,26 @@ internal fun DuyBoxUltraHome(
     }
 
     val openRealYouTubeNow: () -> Unit = {
-        // Khi đang kết nối Tivi Wi-Fi (SHIELD TV / Tivi SHARP): mở thẳng bảng Truyền & Phát YouTube 4K Trực Tiếp Lên Tivi
-        // (0 bao giờ mở mỗi app YouTube điện thoại phát loa nhỏ trong khi Tivi bị đứng màn đen "YouTube - Ready to cast"!)
+        // Mở thẳng YouTube TV mặc định của Google (bỏ qua popup tìm video trung gian rườm rà!)
         if (externalTv == null && activeTargetIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
-            showYouTubeHubPanel = true
-            statusBanner = "▶️ Chọn video YouTube 4K để phát thẳng lên $activeTargetName (hoặc gọi \"$wakeName ơi mở YouTube ...\")"
+            scope.launch {
+                statusBanner = "▶️ Đang mở YouTube TV mặc định trên $activeTargetName..."
+                val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(context, "youtube", "YouTube TV")
+                statusBanner = msg
+            }
         } else {
-            statusBanner = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+            val pm = context.packageManager
+            val tvPkg = listOf("com.teamsmart.videomanager.tv", "com.google.android.youtube.tv")
+                .firstOrNull { pkg -> pm.getLaunchIntentForPackage(pkg) != null }
+            if (tvPkg != null) {
+                pm.getLaunchIntentForPackage(tvPkg)?.let { intent ->
+                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }
+                statusBanner = "▶️ Đã mở YouTube TV ($tvPkg)"
+            } else {
+                statusBanner = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
+            }
         }
     }
 
