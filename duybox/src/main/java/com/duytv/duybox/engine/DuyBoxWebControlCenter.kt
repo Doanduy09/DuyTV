@@ -50,7 +50,16 @@ object DuyBoxWebControlCenter {
         }
     }
 
+    internal fun isSameIpv4Subnet24Pure(phoneIp: String?, candidateIp: String): Boolean {
+        val p = phoneIp?.trim().orEmpty().split(".")
+        val c = candidateIp.trim().split(".")
+        if (p.size != 4 || c.size != 4) return true
+        return p[0] == c[0] && p[1] == c[1] && p[2] == c[2]
+    }
+
     suspend fun buildRoomsDiscoveryJson(context: Context): String {
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
+        val peerPhones = DuyBoxRouterRelayEngine.getRegisteredPeerLanIps().toSet()
         val activeIp = WirelessTvCastEngine.getActiveTargetIp(context)
         val quickList = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
         val lockedByIp = BluetoothRemoteEngine.lockedRoomsFlow.value.associateBy { it.tvIp }
@@ -58,6 +67,7 @@ object DuyBoxWebControlCenter {
         val seen = HashSet<String>()
 
         for (q in quickList) {
+            if (q.ip == phoneIp || (q.ip in peerPhones && !q.reachable)) continue
             if (!seen.add(q.ip)) continue
             val alias = BluetoothRemoteEngine.getCustomTvAlias(q.ip).trim()
             val base = WirelessTvCastEngine.friendlyTvName(q.ip, q.friendlyName)
@@ -79,7 +89,8 @@ object DuyBoxWebControlCenter {
             )
         }
         for ((ip, room) in lockedByIp) {
-            if (!seen.add(ip) || ip == WirelessTvCastEngine.LOCAL_HOST_IP) continue
+            if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip == phoneIp || !isSameIpv4Subnet24Pure(phoneIp, ip)) continue
+            if (!seen.add(ip)) continue
             val alias = BluetoothRemoteEngine.getCustomTvAlias(ip).trim()
             val base = WirelessTvCastEngine.friendlyTvName(ip, room.tvName)
             val label = if (alias.isNotEmpty() && !alias.equals(base, ignoreCase = true)) "$alias · $base" else base
@@ -90,7 +101,7 @@ object DuyBoxWebControlCenter {
                     .put("name", base)
                     .put("alias", alias)
                     .put("label", label)
-                    .put("reachable", true)
+                    .put("reachable", false)
                     .put("duytv_online", false)
                     .put("is_active", ip == activeIp)
                     .put("dashboard_projected", DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(ip))
@@ -400,7 +411,8 @@ async function pollStatus() {
     document.getElementById('tWifiMbps').textContent = spd + ' Mbps' + (phy.hi_perf_locked ? ' · 2x2' : '');
     document.getElementById('tWifiSub').textContent = 'Tx ' + (phy.tx_mbps || spd) + ' / Rx ' + (phy.rx_mbps || spd) + ' (Max ' + (phy.max_mbps || spd) + ')';
     document.getElementById('tWifiBand').textContent = 'CH ' + (phy.channel || '--') + ' · ' + (phy.freq_mhz || '--') + 'MHz';
-    document.getElementById('tWifiBssid').textContent = (phy.bssid || '--') + ' (' + (phy.rssi_dbm || s.wifi_rssi_dbm || '--') + ' dBm)';
+    const bssidLabel = (phy.bssid && phy.bssid !== '02:00:00:00:00:00') ? phy.bssid : (phy.band || 'Wi-Fi 6');
+    document.getElementById('tWifiBssid').textContent = bssidLabel + ' (' + (phy.rssi_dbm || s.wifi_rssi_dbm || '--') + ' dBm)';
     const usedMb = ((ram.used_bytes || 0) / 1048576).toFixed(1);
     const budMb = Math.round((ram.budget_bytes || 0) / 1048576);
     document.getElementById('tRamCache').textContent = usedMb + ' / ' + budMb + ' MB';

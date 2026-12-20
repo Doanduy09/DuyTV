@@ -257,9 +257,14 @@ object DuyBoxWifiTurboEngine {
         val info = runCatching { wm?.connectionInfo }.getOrNull()
         val freq = info?.frequency ?: 0
         val spd = (info?.linkSpeed ?: 0).coerceAtLeast(0)
+        val rawSsid = info?.ssid?.removeSurrounding("\"").orEmpty()
+        val cleanSsid = if (rawSsid.equals("<unknown ssid>", ignoreCase = true)) "" else rawSsid
+        val rawBssid = info?.bssid?.lowercase(Locale.ROOT).orEmpty()
+        val cleanBssid = if (rawBssid == "02:00:00:00:00:00" || rawBssid == "00:00:00:00:00:00") "" else rawBssid
+        val lowLatHeld = WirelessTvCastEngine.isWifiSessionActive(context)
         val snap = WifiPhyLiveSnapshot(
-            ssid = info?.ssid?.removeSurrounding("\"").orEmpty(),
-            bssid = info?.bssid?.lowercase(Locale.ROOT).orEmpty(),
+            ssid = cleanSsid,
+            bssid = cleanBssid,
             freqMhz = freq,
             channelNum = freqMhzToChannelNumberPure(freq),
             bandLabel = bandLabelForFreqPure(freq),
@@ -269,9 +274,9 @@ object DuyBoxWifiTurboEngine {
             rxLinkMbps = spd,
             maxSupportedMbps = spd,
             wifiStandard = "11ax",
-            hiPerfLocked = hiPerfEngaged.get(),
+            hiPerfLocked = hiPerfEngaged.get() || lowLatHeld,
             steerCount = steerCount.get(),
-            lastSteerNote = lastSteerNote
+            lastSteerNote = if (hiPerfEngaged.get()) lastSteerNote else if (lowLatHeld) "WifiLock Low-Latency 2x2 ON" else lastSteerNote
         )
         cachedSnapshot = snap
         lastSnapshotAtMs = now
