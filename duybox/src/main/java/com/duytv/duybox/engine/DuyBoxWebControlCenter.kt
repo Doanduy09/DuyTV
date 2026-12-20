@@ -758,9 +758,9 @@ details.adv .adv-body{padding:12px}
       <div class="tile-app tile-yt" onclick="sendCmd('mở youtube')"><span class="ico">▶️</span>YouTube</div>
       <div class="tile-app tile-duytv" onclick="projectHome()"><span class="ico">📺</span>DUYTV 4K</div>
       <div class="tile-app" onclick="openSubDrawer('movies_theater')"><span class="ico">🎬</span>Phim Rạp</div>
-      <div class="tile-app" onclick="openSubDrawer('movies_series')"><span class="ico">🎞</span>Phim Bộ/Lẻ</div>
+      <div class="tile-app" onclick="openSubDrawer('movies_single')"><span class="ico">🎞</span>Phim Lẻ</div>
+      <div class="tile-app" onclick="openSubDrawer('movies_series')"><span class="ico">📺</span>Phim Bộ</div>
       <div class="tile-app" onclick="openSubDrawer('channels_all')"><span class="ico">📡</span>47 Kênh</div>
-      <div class="tile-app" onclick="openSubDrawer('music_4k')"><span class="ico">🎵</span>4K / 8K</div>
       <div class="tile-app" onclick="openSubDrawer('football')"><span class="ico">⚽</span>Đá Banh</div>
       <div class="tile-app" onclick="openAdvSection('advMgmt')"><span class="ico">⚙️</span>Cài Đặt</div>
     </div>
@@ -770,22 +770,22 @@ details.adv .adv-body{padding:12px}
     </div>
   </div>
 
-  <div class="main-split">
-    <div class="card">
-      <div class="stitle"><span>2. Màn Hình Tivi 16:9 &amp; Bàn Di Chuột Trực Tiếp</span><span class="hi" id="hoverBadge">Chạm/Click để mở</span></div>
-      <div class="screen-box" id="padBox">
-        <img id="tvPreview" alt="Màn hình Tivi 16:9">
-        <div class="reticle" id="reticle"></div>
-      </div>
-      <div class="row c3" style="margin-top:9px">
-        <button onclick="mouseRightBack()">↩ Chuột Phải (Back)</button>
-        <button onclick="refreshPreview(true)">🔄 Làm Mới Hình</button>
-        <button class="btn-gold" onclick="askGeminiQuick()">✨ AI Gợi Ý Lên TV</button>
-      </div>
+  <div class="card">
+    <div class="stitle"><span>🖥️ Màn Hình Tivi 16:9 Trực Tiếp (Chạm / Click Mở Trực Tiếp)</span><span class="hi" id="hoverBadge">Chạm/Click để mở</span></div>
+    <div class="screen-box" id="padBox">
+      <img id="tvPreview" alt="Màn hình Tivi 16:9">
+      <div class="reticle" id="reticle"></div>
     </div>
+    <div class="row c3" style="margin-top:9px">
+      <button onclick="mouseRightBack()">↩ Chuột Phải (Back)</button>
+      <button onclick="refreshPreview(true)">🔄 Làm Mới Hình</button>
+      <button class="btn-gold" onclick="askGeminiQuick()">✨ AI Gợi Ý Lên TV</button>
+    </div>
+  </div>
 
-    <div class="card">
-      <div class="stitle"><span>3. Remote D-Pad · Âm Lượng · Kênh Số</span><span class="hi">Độ trễ LAN &lt;8ms</span></div>
+  <details class="adv" id="advDpad">
+    <summary><span>🎮 Remote D-Pad · Âm Lượng · Kênh Số (Ẩn/Hiện)</span><span style="font-size:11.5px;color:#94a3b8">LAN &lt;8ms ▾</span></summary>
+    <div class="adv-body">
       <div class="dpad">
         <button onclick="rk('VOL_DOWN')">🔉 Vol-</button>
         <button onclick="rk('UP')">▲</button>
@@ -809,7 +809,7 @@ details.adv .adv-body{padding:12px}
         <button onclick="rk('7')">7</button><button onclick="rk('8')">8</button><button onclick="rk('9')">9</button>
       </div>
     </div>
-  </div>
+  </details>
 
   <div class="card">
     <div class="stitle"><span>4. Mở Nhanh Truyền Hình · Đá Banh · Phim 4K · YouTube 12K</span><span class="hi">Chạy độc lập từng Tivi</span></div>
@@ -1007,16 +1007,28 @@ const DRAWER_DATA = {
       ['🎬 Mở Kho Phim Chiếu Rạp', '__TAB2__']
     ]
   },
+  movies_single: {
+    title: '🎞 Phim Lẻ · Bấm mở ngay lên Tivi',
+    tab: 2,
+    items: [
+      ['🔥 Phim Lẻ Hành Động', 'mở phim lẻ hành động'],
+      ['😂 Phim Lẻ Hài', 'mở phim lẻ hài'],
+      ['❤️ Phim Lẻ Tình Cảm', 'mở phim lẻ tình cảm'],
+      ['👻 Phim Lẻ Kinh Dị', 'mở phim lẻ kinh dị'],
+      ['🚀 Viễn Tưởng 4K', 'mở phim viễn tưởng'],
+      ['🎞 Mở Toàn Bộ Phim Lẻ', '__TAB2__']
+    ]
+  },
   movies_series: {
-    title: '🎞 Phim Bộ & Phim Lẻ · Bấm mở ngay lên Tivi',
+    title: '📺 Phim Bộ · Bấm mở ngay lên Tivi',
     tab: 3,
     items: [
-      ['🇰🇷 Phim Bộ Hàn Quốc', 'mở phim hàn quốc'],
-      ['🇨🇳 Phim Cổ Trang Trung', 'mở phim cổ trang'],
-      ['🇺🇸 Phim Bộ Mỹ', 'mở phim mỹ'],
-      ['🇻🇳 Phim Việt Nam', 'mở phim việt nam'],
-      ['🧒 Hoạt Hình Thiếu Nhi', 'mở phim hoạt hình'],
-      ['🎞 Mở Toàn Bộ Phim Bộ/Lẻ', '__TAB3__']
+      ['🇰🇷 Phim Bộ Hàn Quốc', 'mở phim bộ hàn quốc'],
+      ['🇨🇳 Phim Bộ Cổ Trang', 'mở phim bộ cổ trang'],
+      ['🇺🇸 Phim Bộ Mỹ', 'mở phim bộ mỹ'],
+      ['🇻🇳 Phim Bộ Việt Nam', 'mở phim bộ việt nam'],
+      ['🧒 Hoạt Hình Bộ', 'mở phim hoạt hình'],
+      ['📺 Mở Toàn Bộ Phim Bộ', '__TAB3__']
     ]
   },
   channels_all: {

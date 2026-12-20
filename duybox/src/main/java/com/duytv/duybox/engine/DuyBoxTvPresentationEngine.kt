@@ -1098,7 +1098,8 @@ object DuyBoxTvPresentationEngine {
         h = 31 * h + snap.cards.size
         h = 31 * h + (snap.aiConciergeCard?.hashCode() ?: 0)
         val mcVis = mc != null && mc.visible && (System.currentTimeMillis() - mc.updatedAtMs < 45_000L)
-        h = 31 * h + if (mcVis) (((mc!!.x.toInt() / 12) shl 16) xor (mc.y.toInt() / 12) xor mc.hoverLabel.hashCode()) else -1
+        // Do NOT hash raw (x/12, y/12) pixel jitter — CastV2 Default Media Receiver flashes BLACK while decoding each LOAD JPEG!
+        h = 31 * h + if (mcVis) mc!!.hoverLabel.hashCode() else -1
         return h
     }
 
