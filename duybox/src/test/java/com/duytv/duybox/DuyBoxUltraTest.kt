@@ -2460,5 +2460,7 @@ class DuyBoxUltraTest {
             "&lt;script&gt;&quot;x&quot;&amp;&#39;&lt;/script&gt;",
             com.duytv.duybox.engine.DuyBoxWebControlCenter.escapeHtmlAttrPure("<script>\"x\"&'</script>")
         )
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameIpv4Subnet24Pure("192.168.1.240", "192.168.1.218"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameIpv4Subnet24Pure("192.168.1.240", "192.168.50.134"))
     }
 }
