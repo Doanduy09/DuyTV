@@ -2231,5 +2231,17 @@ class DuyBoxUltraTest {
                 tvTier = com.duytv.duybox.engine.DuyBoxAiSuperResAndOsGovernor.TvResolutionTier.UHD_4K
             )
         )
+
+        // 6. Chống xung đột đa điện thoại: YouTube Android TV (appId = 2C6A6E3D) đang mở trên SHIELD TV không bao giờ bị máy phụ bắn đè màn hình chờ!
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "",
+                activeAppId = "2C6A6E3D",
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 90_000L,
+                activeMediaTitle = "",
+                activeAppName = "YouTube"
+            )
+        )
     }
 }
