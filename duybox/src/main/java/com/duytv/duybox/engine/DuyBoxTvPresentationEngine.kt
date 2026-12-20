@@ -2221,7 +2221,7 @@ object DuyBoxTvPresentationEngine {
             specialZone = hit.specialZone
         )
 
-        if (tileChanged) {
+        if (tileChanged && isTvShowingProjectedDashboard(cleanIp)) {
             roomSnapshotsByIp[cleanIp] = nextSnap.copy(clockStr = nowClockStr())
             if (cleanIp == WirelessTvCastEngine.getActiveTargetIp(context)) {
                 _snapshotFlow.value = roomSnapshotsByIp[cleanIp]!!
