@@ -118,6 +118,7 @@ class DuyBoxCastSessionService : Service() {
         }
         ensureChannel()
         initMediaSession()
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.ensureInitialized(applicationContext)
         acquireScreenOffVoiceLocks()
         com.duytv.duybox.engine.BluetoothRemoteEngine.tryAutoEnableAccessibilityKeyFilter(applicationContext)
         com.duytv.duybox.engine.BluetoothRemoteEngine.syncRootedScreenOffHidWatcher(applicationContext)
@@ -291,10 +292,18 @@ class DuyBoxCastSessionService : Service() {
                         castWifiLock = this
                     }
                     if (!wLock.isHeld) wLock.acquire()
-                } else if (castWifiLock?.isHeld == true) {
-                    // Khi chưa nối Tivi (chỉ trực 24/24 chờ "Lâm ơi mở tivi +"), nhả WIFI_MODE_FULL_LOW_LATENCY
-                    // để chip Wi-Fi ngủ DTIM chuẩn IEEE 802.11 (tiết kiệm ~35-45 mA pin mà vẫn đánh thức tức thì <10ms!)
-                    castWifiLock?.release()
+                    scope.launch {
+                        runCatching {
+                            com.duytv.duybox.engine.DuyBoxWifiTurboEngine.engageHighThroughputCastingMode(applicationContext)
+                        }
+                    }
+                } else {
+                    if (castWifiLock?.isHeld == true) {
+                        // Khi chưa nối Tivi (chỉ trực 24/24 chờ "Lâm ơi mở tivi +"), nhả WIFI_MODE_FULL_LOW_LATENCY
+                        // để chip Wi-Fi ngủ DTIM chuẩn IEEE 802.11 (tiết kiệm ~35-45 mA pin mà vẫn đánh thức tức thì <10ms!)
+                        castWifiLock?.release()
+                    }
+                    com.duytv.duybox.engine.DuyBoxWifiTurboEngine.releaseHighThroughputCastingMode()
                 }
             }
         } catch (_: Exception) {}
@@ -309,6 +318,7 @@ class DuyBoxCastSessionService : Service() {
             VoiceAntiNoiseBridge.stopGlobalContinuousVoiceLoop()
         }
         com.duytv.duybox.engine.BluetoothRemoteEngine.stopRootedScreenOffHidWatcher()
+        com.duytv.duybox.engine.DuyBoxWifiTurboEngine.releaseHighThroughputCastingMode()
         try {
             if (castWifiLock?.isHeld == true) castWifiLock?.release()
         } catch (_: Throwable) {}
@@ -318,6 +328,16 @@ class DuyBoxCastSessionService : Service() {
             if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
         } catch (_: Throwable) {}
         cpuWakeLock = null
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.onLowMemory()
     }
 
     private fun initMediaSession() {

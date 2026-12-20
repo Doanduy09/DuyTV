@@ -1228,6 +1228,39 @@ object ZeroAppTvCasterEngine {
                     GoogleCastV2Client.getExternalSpeakerFullAudioIps().forEach { (k, v) -> boseJson.put(k, v) }
                     val routerEnvMode = if (routerRelayUp) "HOME_OPENWRT_EDGE_RELAY" else "FOREIGN_STANDARD_ROUTER_NAT_OFFLOAD"
                     val aiSt = DuyBoxAiSuperResAndOsGovernor.snapshotState(context)
+                    val phySnap = DuyBoxWifiTurboEngine.readLivePhySnapshot(context)
+                    val ramSnap = DuyBoxRamHyperCacheEngine.snapshotTelemetry(context)
+                    val effectiveLinkMbps = if (phySnap.linkSpeedMbps > 0) phySnap.linkSpeedMbps else wifiSnap.linkSpeedMbps
+                    val effectiveRssiDbm = if (phySnap.rssiDbm > -120) phySnap.rssiDbm else wifiSnap.rssiDbm
+                    val wifiPhyJson = JSONObject()
+                        .put("ssid", phySnap.ssid)
+                        .put("bssid", phySnap.bssid)
+                        .put("freq_mhz", phySnap.freqMhz)
+                        .put("channel", phySnap.channelNum)
+                        .put("band", phySnap.bandLabel)
+                        .put("rssi_dbm", effectiveRssiDbm)
+                        .put("link_mbps", effectiveLinkMbps)
+                        .put("tx_mbps", phySnap.txLinkMbps)
+                        .put("rx_mbps", phySnap.rxLinkMbps)
+                        .put("max_mbps", phySnap.maxSupportedMbps)
+                        .put("standard", phySnap.wifiStandard)
+                        .put("hi_perf_locked", phySnap.hiPerfLocked)
+                        .put("steer_count", phySnap.steerCount)
+                        .put("last_steer_note", phySnap.lastSteerNote)
+                    val ramCacheJson = JSONObject()
+                        .put("used_bytes", ramSnap.usedBytes)
+                        .put("budget_bytes", ramSnap.budgetBytes)
+                        .put("entries", ramSnap.cachedEntries)
+                        .put("in_flight", ramSnap.inFlightCount)
+                        .put("hits", ramSnap.hitCount)
+                        .put("coalesced", ramSnap.coalescedCount)
+                        .put("misses", ramSnap.missCount)
+                        .put("prefetched", ramSnap.prefetchedCount)
+                        .put("hit_rate_pct", ramSnap.hitRatePct)
+                        .put("phone_total_ram_mb", ramSnap.phoneTotalRamMb)
+                        .put("phone_avail_ram_mb", ramSnap.phoneAvailRamMb)
+                        .put("jvm_used_mb", ramSnap.jvmHeapUsedMb)
+                        .put("jvm_max_mb", ramSnap.jvmHeapMaxMb)
                     val json = JSONObject()
                         .put("status", "ok")
                         .put("service", "DuyBox-ZeroApp-Proxy")
@@ -1242,7 +1275,7 @@ object ZeroAppTvCasterEngine {
                         .put("local_items", localMediaMap.size)
                         .put("active_proxy_streams", activeProxyStreams.get())
                         .put("total_proxied_bytes", totalProxiedBytes.get())
-                        .put("prefetch_hits", prefetchHitCount.get())
+                        .put("prefetch_hits", maxOf(prefetchHitCount.get(), ramSnap.hitCount))
                         .put("dex_supported", dexProf.samsungKnoxDesktopSupported)
                         .put("dex_active_display_id", dexProf.externalTvDisplayId ?: -1)
                         .put("display_engine_tier", dexProf.activeTier.code)
@@ -1250,10 +1283,12 @@ object ZeroAppTvCasterEngine {
                         .put("router_relay_online", routerRelayUp)
                         .put("router_relay_name", routerName)
                         .put("router_env_mode", routerEnvMode)
-                        .put("wifi_rssi_dbm", wifiSnap.rssiDbm)
-                        .put("wifi_link_mbps", wifiSnap.linkSpeedMbps)
+                        .put("wifi_rssi_dbm", effectiveRssiDbm)
+                        .put("wifi_link_mbps", effectiveLinkMbps)
                         .put("wifi_weak_zerohop", wifiSnap.isWeakOrDistant)
-                        .put("adaptive_bitrate_cap_bps", DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(wifiSnap.rssiDbm, wifiSnap.linkSpeedMbps))
+                        .put("adaptive_bitrate_cap_bps", DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(effectiveRssiDbm, effectiveLinkMbps))
+                        .put("wifi_phy", wifiPhyJson)
+                        .put("ram_hypercache", ramCacheJson)
                         .put("peer_lan_nodes", org.json.JSONArray(DuyBoxRouterRelayEngine.getRegisteredPeerLanIps()))
                         .put("saved_tv_workspaces", PerTvWorkspaceEngine.ensureLoaded(context).size)
                         .put("last_route_mode", DuyBoxRouterRelayEngine.latestRouteDecision()?.mode?.code.orEmpty())
@@ -1305,8 +1340,14 @@ object ZeroAppTvCasterEngine {
                     )
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
+                method == "GET" && rawPath.startsWith("/tv/rooms.json") -> {
+                    val roomsPayload = DuyBoxWebControlCenter.buildRoomsDiscoveryJson(context)
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", roomsPayload.toByteArray(Charsets.UTF_8))
+                }
                 method == "POST" && rawPath.startsWith("/tv/action") -> {
-                    if (reqHeaders["x-duybox-client"] != "tv-os") {
+                    if (reqHeaders["x-duybox-client"] != "tv-os" ||
+                        !DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure(reqHeaders["origin"], reqHeaders["referer"])
+                    ) {
                         writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"csrf_blocked"}""".toByteArray(Charsets.UTF_8))
                     } else {
                         val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 4096)
@@ -1324,13 +1365,11 @@ object ZeroAppTvCasterEngine {
                         writeSimpleHttp(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                     }
                 }
-                method == "GET" && (rawPath == "/remote" || rawPath.startsWith("/remote?")) -> {
+                method == "GET" && (rawPath == "/web" || rawPath.startsWith("/web?") || rawPath == "/remote" || rawPath.startsWith("/remote?")) -> {
                     val tvParam = parseQueryParams(rawPath)["tv"].orEmpty().trim()
                         .ifEmpty { WirelessTvCastEngine.getActiveTargetIp(context) }
-                    val alias = BluetoothRemoteEngine.getCustomTvAlias(tvParam).trim()
-                    val baseName = WirelessTvCastEngine.friendlyTvName(tvParam, tvParam)
-                    val tvLabel = if (alias.isNotEmpty() && !alias.equals(baseName, true)) "$alias · $baseName" else baseName
-                    writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildCrossFloorWifiRemoteHtml(tvParam, tvLabel).toByteArray(Charsets.UTF_8))
+                    val html = DuyBoxWebControlCenter.buildMultiTvControlCenterHtml(context, tvParam)
+                    writeSimpleHttp(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
                 }
                 method == "GET" && (rawPath == "/tv" || rawPath == "/" || rawPath.startsWith("/tv?")) -> {
                     writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml().toByteArray(Charsets.UTF_8))
@@ -1419,26 +1458,57 @@ object ZeroAppTvCasterEngine {
         val ref = params["ref"].orEmpty().trim()
         val ua = params["ua"].orEmpty().trim().ifBlank { DEFAULT_USER_AGENT }
 
-        // Trả tức thì (<2ms từ RAM) nếu phân đoạn mở đầu #0 đã được nạp ấm sẵn và TV không yêu cầu cắt giữa file!
-        if (rangeHeader.isNullOrBlank() || rangeHeader.startsWith("bytes=0-")) {
-            val cachedSeg = synchronized(prefetchedSegmentsLock) {
-                prefetchedSegmentsLru[upstreamUrl]?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < PREFETCH_TTL_MS }
-            }
-            if (cachedSeg != null && rangeHeader.isNullOrBlank()) {
-                prefetchHitCount.incrementAndGet()
-                totalProxiedBytes.addAndGet(cachedSeg.bytes.size.toLong())
-                val hdr = "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: ${cachedSeg.contentType}\r\n" +
-                    "Content-Length: ${cachedSeg.bytes.size}\r\n" +
-                    "Accept-Ranges: bytes\r\n" +
-                    "X-DuyBox-Prefetch: HIT\r\n" +
-                    "transferMode.dlna.org: Streaming\r\n" +
-                    "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
-                    CORS_AND_PNA_HEADERS +
-                    "Connection: close\r\n\r\n"
-                out.write(hdr.toByteArray(Charsets.US_ASCII))
-                if (!headOnly) out.write(cachedSeg.bytes)
-                out.flush()
+        // 1. Trả tức thì (<1ms từ L1 RAM Hyper-Cache 144MB, hỗ trợ cả HTTP 200 và HTTP 206 Byte-Range Zero-Copy)
+        DuyBoxRamHyperCacheEngine.getCachedSegmentCountingHit(upstreamUrl)?.let { ramHit ->
+            prefetchHitCount.incrementAndGet()
+            val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
+                entry = ramHit,
+                rangeHeader = rangeHeader,
+                headOnly = headOnly,
+                cacheBadge = "HIT",
+                corsAndPnaHeaders = CORS_AND_PNA_HEADERS,
+                out = out
+            )
+            totalProxiedBytes.addAndGet(sent)
+            DuyBoxRamHyperCacheEngine.onSegmentServedTriggerLookaheadAsync(
+                context = context,
+                httpClient = noRedirectProxyClient,
+                servedSegmentUrl = upstreamUrl,
+                referer = ref,
+                userAgent = ua
+            )
+            return
+        }
+
+        // 2. Gộp luồng đang tải nền (In-Flight Coalescing cho 2-4 Tivi) hoặc nạp vào RAM Hyper-Cache cho các phân đoạn HLS (.ts/.m4s/.aac <= 10MB)
+        if (!headOnly && DuyBoxRamHyperCacheEngine.isLikelyCacheableHlsSegmentUrlPure(upstreamUrl)) {
+            val (cachedOrFetched, badge) = DuyBoxRamHyperCacheEngine.getOrFetchBlocking(
+                context = context,
+                httpClient = noRedirectProxyClient,
+                url = upstreamUrl,
+                referer = ref,
+                userAgent = ua
+            )
+            if (cachedOrFetched != null) {
+                if (badge == "HIT" || badge == "COALESCED") {
+                    prefetchHitCount.incrementAndGet()
+                }
+                val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
+                    entry = cachedOrFetched,
+                    rangeHeader = rangeHeader,
+                    headOnly = false,
+                    cacheBadge = badge,
+                    corsAndPnaHeaders = CORS_AND_PNA_HEADERS,
+                    out = out
+                )
+                totalProxiedBytes.addAndGet(sent)
+                DuyBoxRamHyperCacheEngine.onSegmentServedTriggerLookaheadAsync(
+                    context = context,
+                    httpClient = noRedirectProxyClient,
+                    servedSegmentUrl = upstreamUrl,
+                    referer = ref,
+                    userAgent = ua
+                )
                 return
             }
         }
@@ -1520,9 +1590,15 @@ object ZeroAppTvCasterEngine {
                         superResSorted
                     }
                     if (!splitMode || ref.isNotBlank()) {
-                        extractFirstHlsMediaSegmentUrl(adaptiveReady, currentUrl)?.let { seg0 ->
-                            scheduleFirstSegmentPrefetchAsync(seg0, ref, ua)
-                        }
+                        DuyBoxRamHyperCacheEngine.scheduleSlidingLookaheadAsync(
+                            context = context,
+                            httpClient = noRedirectProxyClient,
+                            playlistUpstreamUrl = currentUrl,
+                            playlistBody = adaptiveReady,
+                            referer = ref,
+                            userAgent = ua,
+                            lookaheadCount = 4
+                        )
                     }
                     val phoneIp = getLocalPhoneIpv4(context) ?: "127.0.0.1"
                     val rewritten = rewriteHlsPlaylistForProxy(
@@ -1846,6 +1922,31 @@ object ZeroAppTvCasterEngine {
                         val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
                         WirelessTvCastEngine.powerOffTargetTvOrBox(appCtx, ip, tvName, cascadeCompanionTvs = false)
                     }
+                }
+                "power_off_all_tvs" -> {
+                    val allIps = linkedSetOf<String>()
+                    WirelessTvCastEngine.pollKnownTvsQuickStatus(appCtx).forEach { if (it.reachable) allIps.add(it.ip) }
+                    BluetoothRemoteEngine.lockedRoomsFlow.value.forEach { allIps.add(it.tvIp) }
+                    allIps.remove(WirelessTvCastEngine.LOCAL_HOST_IP)
+                    for (ip in allIps) {
+                        val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+                        runCatching { WirelessTvCastEngine.powerOffTargetTvOrBox(appCtx, ip, tvName, cascadeCompanionTvs = false) }
+                    }
+                }
+                "select_tv" -> {
+                    val ip = explicitTvIp ?: return@launch
+                    if (ip != WirelessTvCastEngine.LOCAL_HOST_IP && DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(ip)) {
+                        val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+                        WirelessTvCastEngine.setActiveTarget(appCtx, ip, tvName, lockCurrentSession = true)
+                        if (payload.optBoolean("projectHome", false)) {
+                            DuyBoxTvPresentationEngine.projectDashboardToWifiTvNow(appCtx, explicitTargetIp = ip)
+                        }
+                    }
+                }
+                "wifi_ram_turbo" -> {
+                    val phy = DuyBoxWifiTurboEngine.engageHighThroughputCastingMode(appCtx, forceInteractiveOptimize = true)
+                    DuyBoxRamHyperCacheEngine.warmTopLiveChannelsAsync(appCtx, noRedirectProxyClient, DEFAULT_USER_AGENT)
+                    Log.i(TAG, "Wi-Fi & RAM Hyper-Cache Turbo engaged: ${phy.linkSpeedMbps}Mbps ch=${phy.channelNum} bssid=${phy.bssid}")
                 }
                 "refresh_router_probe" -> {
                     DuyBoxRouterRelayEngine.invalidateRouterProbeCache()
