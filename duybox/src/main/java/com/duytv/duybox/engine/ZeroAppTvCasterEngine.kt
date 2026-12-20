@@ -1236,10 +1236,128 @@ object ZeroAppTvCasterEngine {
                         .put("status", "ok")
                         .put("service", "DuyBox-ZeroApp-Proxy")
                         .put("port", PROXY_PORT)
+                        .put("model", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim())
                         .put("wifi_rssi_dbm", effectiveRssiDbm)
                         .put("wifi_link_mbps", effectiveLinkMbps)
                         .toString()
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "GET" && (rawPath == "/hub/phones.json" || rawPath.startsWith("/hub/phones.json?")) -> {
+                    if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    val force = parseQueryParams(rawPath)["refresh"] == "1"
+                    val json = DuyBoxWebControlCenter.buildHubPhonesDiscoveryJson(context, forceRefresh = force)
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "POST" && rawPath == "/hub/phones" -> {
+                    val sess = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"])
+                    val okAuth = DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                        xDuyBoxClient = reqHeaders["x-duybox-client"],
+                        originHeader = reqHeaders["origin"],
+                        refererHeader = reqHeaders["referer"],
+                        hostHeader = reqHeaders["host"],
+                        submittedCsrfToken = reqHeaders["x-duybox-token"],
+                        sessionCsrfToken = sess?.csrfToken,
+                        payloadType = "hub_phones",
+                        submittedMeshToken = null,
+                        configuredMeshSecret = ""
+                    )
+                    if (!okAuth) {
+                        writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"auth_or_csrf_blocked"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 1024)
+                    val bodyBytes = ByteArray(cLen)
+                    var readTotal = 0
+                    while (readTotal < cLen) {
+                        val r = bis.read(bodyBytes, readTotal, cLen - readTotal)
+                        if (r <= 0) break
+                        readTotal += r
+                    }
+                    val payload = runCatching { JSONObject(String(bodyBytes, 0, readTotal, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+                    val op = payload.optString("op", "add").trim().lowercase(Locale.ROOT)
+                    val ip = payload.optString("ip", "").trim()
+                    val done = if (op == "remove") DuyBoxWebControlCenter.removeSavedHubPhoneIp(context, ip)
+                    else DuyBoxWebControlCenter.addSavedHubPhoneIp(context, ip)
+                    if (done) {
+                        writeSimpleHttp(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                    } else {
+                        writeSimpleHttp(out, 400, "application/json; charset=utf-8", """{"ok":false,"err":"invalid_peer_ip"}""".toByteArray(Charsets.UTF_8))
+                    }
+                }
+                (method == "GET" || method == "POST") && rawPath.startsWith("/peer/") -> {
+                    val sess = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"])
+                    if (sess == null || !DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(reqHeaders["origin"], reqHeaders["referer"], reqHeaders["host"])) {
+                        writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"auth_or_csrf_blocked"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    if (method == "POST" && !DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                            xDuyBoxClient = reqHeaders["x-duybox-client"],
+                            originHeader = reqHeaders["origin"],
+                            refererHeader = reqHeaders["referer"],
+                            hostHeader = reqHeaders["host"],
+                            submittedCsrfToken = reqHeaders["x-duybox-token"],
+                            sessionCsrfToken = sess.csrfToken,
+                            payloadType = "peer_proxy",
+                            submittedMeshToken = null,
+                            configuredMeshSecret = ""
+                        )
+                    ) {
+                        writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"auth_or_csrf_blocked"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    val rest = rawPath.removePrefix("/peer/")
+                    val targetIp = rest.substringBefore("/").trim()
+                    val subPath = "/" + rest.substringAfter("/", "")
+                    val localIp = getLocalPhoneIpv4(context)
+                    if (!DuyBoxWebControlCenter.isAllowedPeerHubTargetPure(localIp, targetIp) ||
+                        !DuyBoxWebControlCenter.isAllowedPeerProxyPathPure(subPath)
+                    ) {
+                        writeSimpleHttp(out, 400, "application/json", """{"ok":false,"err":"peer_target_or_path_blocked"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    val postBody: ByteArray? = if (method == "POST") {
+                        val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 4096)
+                        val buf = ByteArray(cLen)
+                        var readTotal = 0
+                        while (readTotal < cLen) {
+                            val r = bis.read(buf, readTotal, cLen - readTotal)
+                            if (r <= 0) break
+                            readTotal += r
+                        }
+                        buf.copyOf(readTotal)
+                    } else null
+                    val meshSec = DuyBoxPhoneMeshEngine.getConfiguredMeshSecret(context)
+                    val peerReqBuilder = Request.Builder()
+                        .url("http://$targetIp:$PROXY_PORT$subPath")
+                        .header("Connection", "close")
+                        .header("X-DuyBox-Client", "tv-os")
+                    if (meshSec.isNotBlank()) peerReqBuilder.header("X-DuyBox-Mesh-Token", meshSec)
+                    if (method == "POST") {
+                        val bodyObj = okhttp3.RequestBody.create(
+                            "application/json; charset=utf-8".toMediaType(),
+                            postBody ?: ByteArray(0)
+                        )
+                        peerReqBuilder.post(bodyObj)
+                    } else {
+                        peerReqBuilder.get()
+                    }
+                    val peerClient = httpClient.newBuilder()
+                        .connectTimeout(600, TimeUnit.MILLISECONDS)
+                        .readTimeout(2500, TimeUnit.MILLISECONDS)
+                        .followRedirects(false)
+                        .build()
+                    runCatching {
+                        peerClient.newCall(peerReqBuilder.build()).execute().use { pr ->
+                            val ctype = DuyBoxRamHyperCacheEngine.sanitizeContentTypePure(pr.header("Content-Type"), "application/octet-stream")
+                            val rawBytes = pr.body?.bytes() ?: ByteArray(0)
+                            writeSimpleHttp(out, pr.code, ctype, rawBytes)
+                        }
+                    }.onFailure {
+                        writeSimpleHttp(out, 502, "application/json", """{"ok":false,"err":"peer_unreachable"}""".toByteArray(Charsets.UTF_8))
+                    }
                 }
                 method == "GET" && (rawPath == "/status" || rawPath.startsWith("/status?")) -> {
                     if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
