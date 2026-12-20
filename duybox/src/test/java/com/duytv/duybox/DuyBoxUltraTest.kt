@@ -2878,6 +2878,60 @@ class DuyBoxUltraTest {
         assertEquals("SUB_CARD", hitCard.specialZone)
         assertEquals(1, hitCard.snapshot.cursor.contentIndex)
 
+        // 11. Linux kernel mouse button mapping (getevent -ql on Z Flip5 reports BTN_MOUSE for left click!)
+        assertEquals("LEFT", com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("BTN_MOUSE"))
+        assertEquals("LEFT", com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("BTN_LEFT"))
+        assertEquals("RIGHT", com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("BTN_RIGHT"))
+        assertEquals("RIGHT", com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("BTN_SIDE"))
+        assertEquals("RIGHT", com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("BTN_BACK"))
+        assertEquals("MIDDLE", com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("BTN_MIDDLE"))
+        assertNull(com.duytv.duybox.engine.BluetoothRemoteEngine.mapLinuxMouseButtonToActionPure("KEY_ENTER"))
+
+        // 12. Real Z Flip5 /proc/bus/input/devices parsing for F20-BTmouse-1 Mouse (event11) & Consumer Control (event12)
+        val realProcDump = """
+            I: Bus=0005 Vendor=32c2 Product=6621 Version=0111
+            N: Name="F20-BTmouse-1 Mouse"
+            P: Phys=48:bc:e1:d7:0f:87
+            S: Sysfs=/devices/virtual/misc/uhid/0005:32C2:6621.0003/input/input18
+            U: Uniq=cb:4c:3f:65:1c:66
+            H: Handlers=event11 cpufreq sec_key_notifier
+
+            I: Bus=0005 Vendor=32c2 Product=6621 Version=0111
+            N: Name="F20-BTmouse-1 Consumer Control"
+            P: Phys=48:bc:e1:d7:0f:87
+            S: Sysfs=/devices/virtual/misc/uhid/0005:32C2:6621.0003/input/input19
+            U: Uniq=cb:4c:3f:65:1c:66
+            H: Handlers=event12 cpufreq sec_key_notifier
+        """.trimIndent()
+        val parsedNodes = com.duytv.duybox.engine.BluetoothRemoteEngine.parseProcBusInputExternalRemotes(realProcDump)
+        assertEquals(2, parsedNodes.size)
+        assertEquals("F20-BTmouse-1 Mouse", parsedNodes["/dev/input/event11"]?.name)
+        assertEquals("F20-BTmouse-1 Consumer Control", parsedNodes["/dev/input/event12"]?.name)
+        val node11 = parsedNodes["/dev/input/event11"]!!
+        val vp11 = com.duytv.duybox.engine.BluetoothRemoteEngine.buildVendorProductKey(node11.vendorId, node11.productId, node11.name)
+        assertEquals(
+            "192.168.1.218",
+            com.duytv.duybox.engine.BluetoothRemoteEngine.resolveLockedTvIpPure(
+                rooms = listOf(f20Room),
+                descriptor = "bede33df329d30a0a9b63b9d7d284046f601688d",
+                vpKey = vp11,
+                fallbackPrimaryTvIp = "192.168.1.169"
+            )
+        )
+
+        // 13. 4:3 YouTube hqdefault.jpg (480x360) strips 45px baked letterbox bars top & bottom for BOTH 16:9 and 4x2 grid cards
+        val crop16x9 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeCenterCropSrcRectPure(480, 360, 160f, 90f)
+        assertEquals(0, crop16x9[0])
+        assertEquals(45, crop16x9[1])
+        assertEquals(480, crop16x9[2])
+        assertEquals(315, crop16x9[3])
+        val cropGridCard = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeCenterCropSrcRectPure(480, 360, 429.5f, 353f)
+        assertEquals(45, cropGridCard[1])
+        assertEquals(315, cropGridCard[3])
+        assertTrue(cropGridCard[0] > 0 && cropGridCard[2] < 480)
+        val hitPlayCta = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.hitTestProjectedTvMouseDetailed(ytSnap, 180f, 250f, emptyList(), emptyList())
+        assertEquals("SUB_CTA_PLAY", hitPlayCta.specialZone)
+
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
     }
 }

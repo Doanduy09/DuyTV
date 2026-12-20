@@ -1,7 +1,9 @@
 package com.duytv.duybox.engine
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Handler
@@ -9,6 +11,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
 import androidx.compose.foundation.border
@@ -617,6 +620,29 @@ object BluetoothRemoteEngine {
      */
     @Volatile private var lastMouseClickAtMs: Long = 0L
     @Volatile private var consumingMouseClickGesture: Boolean = false
+    @Volatile private var lastForegroundUiMouseConsumeAtMs: Long = 0L
+
+    internal fun mapLinuxMouseButtonToActionPure(linuxKey: String): String? =
+        when (linuxKey.trim().uppercase(Locale.ROOT)) {
+            "BTN_MOUSE", "BTN_LEFT" -> "LEFT"
+            "BTN_RIGHT", "BTN_SIDE", "BTN_BACK", "BTN_EXTRA" -> "RIGHT"
+            "BTN_MIDDLE", "BTN_TASK" -> "MIDDLE"
+            else -> null
+        }
+
+    internal fun shouldHidWatcherCaptureInput(context: Context): Boolean {
+        if (DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value) return true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm?.isInteractive == false) return true
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km?.isKeyguardLocked == true) return true
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val mainDisplay = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (mainDisplay != null && mainDisplay.state != Display.STATE_ON) return true
+        // Samsung Galaxy Z Flip5/3 when folded: displayId 0 becomes cover screen (ON) while inner displayId 1 is OFF
+        if (dm?.displays?.any { it.displayId <= 1 && (it.flags and Display.FLAG_SECURE) != 0 && it.state != Display.STATE_ON } == true) return true
+        return false
+    }
 
     internal fun parseSignedHexEvRelValuePure(hexOrDec: String): Int {
         val clean = hexOrDec.trim().removePrefix("0x").removePrefix("0X")
@@ -641,10 +667,15 @@ object BluetoothRemoteEngine {
         event: android.view.MotionEvent,
         pinnedTvIp: String? = null
     ): Boolean {
-        if ((event.source and InputDevice.SOURCE_MOUSE) == 0) return false
-        if (event.pointerCount <= 0 || event.getToolType(0) != android.view.MotionEvent.TOOL_TYPE_MOUSE) return false
+        val isMouseSource = (event.source and InputDevice.SOURCE_MOUSE) != 0 ||
+            (event.source and InputDevice.SOURCE_MOUSE_RELATIVE) != 0 ||
+            (event.pointerCount > 0 && event.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_MOUSE)
+        if (!isMouseSource) return false
         val devSources = event.device?.sources ?: 0
-        if ((devSources and InputDevice.SOURCE_TOUCHSCREEN) != 0) return false
+        if ((devSources and InputDevice.SOURCE_TOUCHSCREEN) != 0 &&
+            (devSources and InputDevice.SOURCE_MOUSE) == 0 &&
+            (event.source and InputDevice.SOURCE_MOUSE) == 0
+        ) return false
 
         ensureMatrixLoaded(activity)
         val primaryIp = pinnedTvIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(activity)
@@ -665,19 +696,32 @@ object BluetoothRemoteEngine {
         val winH = (activity.window?.decorView?.height?.takeIf { it > 0 } ?: 2400).toFloat()
         val normX = (event.x / winW).coerceIn(0f, 1f)
         val normY = (event.y / winH).coerceIn(0f, 1f)
+        val isCompactCoverDisplay = winW <= 820f && winH <= 820f
+        val isExplicitlyLockedRoom = _lockedRoomsFlow.value.any { r ->
+            r.tvIp == targetIp && (
+                (desc.isNotBlank() && desc in r.lockedRemoteDescriptors) ||
+                    (vpKey.isNotBlank() && r.vendorProductSiblingKey.isNotBlank() &&
+                        vpKey.endsWith(r.vendorProductSiblingKey.substringAfterLast(":")))
+                )
+        }
+        val shouldRouteToTv = isOledBlack || isCompactCoverDisplay || isExplicitlyLockedRoom ||
+            isProjectedOnTv || activity is com.duytv.duybox.TvRoomWindowActivity
+        if (!shouldRouteToTv) return false
 
         when (event.actionMasked) {
             android.view.MotionEvent.ACTION_SCROLL -> {
                 val vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
-                if (kotlin.math.abs(vScroll) >= 0.05f && (isProjectedOnTv || isOledBlack || WirelessTvCastEngine.isWifiSessionActive(activity))) {
+                if (kotlin.math.abs(vScroll) >= 0.05f && (isProjectedOnTv || isOledBlack || isCompactCoverDisplay || isExplicitlyLockedRoom || WirelessTvCastEngine.isWifiSessionActive(activity))) {
+                    lastForegroundUiMouseConsumeAtMs = System.currentTimeMillis()
                     DuyBoxTvPresentationEngine.onExternalMouseScrollAsync(activity, vScroll, targetIp)
                     return true
                 }
             }
             android.view.MotionEvent.ACTION_HOVER_MOVE, android.view.MotionEvent.ACTION_MOVE -> {
                 if (isProjectedOnTv || isOledBlack) {
+                    lastForegroundUiMouseConsumeAtMs = System.currentTimeMillis()
                     DuyBoxTvPresentationEngine.onExternalMouseHoverNormalized(activity, normX, normY, targetIp, pushToCastV2OnSettle = true)
-                    if (consumingMouseClickGesture || isOledBlack) return true
+                    if (consumingMouseClickGesture || isOledBlack || isCompactCoverDisplay) return true
                 }
             }
             android.view.MotionEvent.ACTION_BUTTON_PRESS, android.view.MotionEvent.ACTION_DOWN -> {
@@ -691,6 +735,7 @@ object BluetoothRemoteEngine {
                 if (isRight || isMiddle) {
                     if (now - lastMouseClickAtMs >= 160L) {
                         lastMouseClickAtMs = now
+                        lastForegroundUiMouseConsumeAtMs = now
                         DuyBoxTvPresentationEngine.onExternalMouseClickAsync(
                             context = activity,
                             button = if (isRight) "RIGHT" else "MIDDLE",
@@ -702,9 +747,10 @@ object BluetoothRemoteEngine {
                     consumingMouseClickGesture = true
                     return true
                 }
-                if (isLeft && (isProjectedOnTv || isOledBlack)) {
+                if (isLeft && (isOledBlack || isCompactCoverDisplay || isExplicitlyLockedRoom || activity is com.duytv.duybox.TvRoomWindowActivity)) {
                     if (now - lastMouseClickAtMs >= 160L) {
                         lastMouseClickAtMs = now
+                        lastForegroundUiMouseConsumeAtMs = now
                         DuyBoxTvPresentationEngine.onExternalMouseClickAsync(
                             context = activity,
                             button = "LEFT",
@@ -739,8 +785,8 @@ object BluetoothRemoteEngine {
             var knownNodes = parseProcBusInputExternalRemotes(readProcBusInputDevicesRootOrDirect())
             val negativeInternalNodes = ConcurrentHashMap.newKeySet<String>()
             var lastNodeRefreshMs = System.currentTimeMillis()
-            val getEventLineRx = Regex("""^(/dev/input/event\d+):\s+EV_KEY\s+([A-Z0-9_]+)\s+DOWN$""")
-            val getRelLineRx = Regex("""^(/dev/input/event\d+):\s+EV_REL\s+(REL_X|REL_Y|REL_WHEEL)\s+([0-9a-fA-F]+)$""")
+            val getEventLineRx = Regex("""^\s*(/dev/input/event\d+):\s+EV_KEY\s+([A-Z0-9_]+)\s+DOWN\s*$""")
+            val getRelLineRx = Regex("""^\s*(/dev/input/event\d+):\s+EV_REL\s+(REL_X|REL_Y|REL_WHEEL)\s+([0-9a-fA-F]+)\s*$""")
             val proc = try {
                 Runtime.getRuntime().exec(arrayOf("su", "-c", "getevent -ql"))
             } catch (_: Exception) {
@@ -748,7 +794,6 @@ object BluetoothRemoteEngine {
             }
             rootedHidProcess = proc
             try {
-                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 var pendingDx = 0f
                 var pendingDy = 0f
                 var lastRelFlushMs = 0L
@@ -756,7 +801,9 @@ object BluetoothRemoteEngine {
                 proc.inputStream.bufferedReader().useLines { lines ->
                     for (raw in lines) {
                         if (!isActive) break
-                        if (pm?.isInteractive != false) continue
+                        if (!shouldHidWatcherCaptureInput(appCtx) ||
+                            System.currentTimeMillis() - lastForegroundUiMouseConsumeAtMs < 280L
+                        ) continue
                         val trimmed = raw.trim()
                         val relMatch = getRelLineRx.find(trimmed)
                         if (relMatch != null) {
@@ -818,19 +865,16 @@ object BluetoothRemoteEngine {
                         }
                         if (node == null) continue
                         val (desc, vpKey) = resolveDescriptorForHidNode(node)
-                        if (linuxKey == "BTN_LEFT" || linuxKey == "BTN_RIGHT" || linuxKey == "BTN_MIDDLE") {
+                        val mouseBtn = mapLinuxMouseButtonToActionPure(linuxKey)
+                        if (mouseBtn != null) {
                             val targetIp = resolveLockedTvIpPure(
                                 rooms = _lockedRoomsFlow.value,
                                 descriptor = desc,
                                 vpKey = vpKey,
                                 fallbackPrimaryTvIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
                             )
-                            val btnName = when (linuxKey) {
-                                "BTN_RIGHT" -> "RIGHT"
-                                "BTN_MIDDLE" -> "MIDDLE"
-                                else -> "LEFT"
-                            }
-                            DuyBoxTvPresentationEngine.onExternalMouseClickAsync(appCtx, btnName, null, null, targetIp)
+                            Log.i("BtRemoteHidMouse", "HID mouse $linuxKey -> $mouseBtn remote='${node.name}' -> $targetIp")
+                            DuyBoxTvPresentationEngine.onExternalMouseClickAsync(appCtx, mouseBtn, null, null, targetIp)
                             continue
                         }
                         val androidKey = mapLinuxEvKeyNameToAndroidKeyCode(linuxKey)

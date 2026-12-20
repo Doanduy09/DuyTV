@@ -299,10 +299,12 @@ object YouTubeAndLiveTvCatalogEngine {
     }
 
     suspend fun preloadYouTubeThumbnailsForTv(videos: List<YouTubeVideoItem>, limit: Int = 8) = withContext(Dispatchers.IO) {
-        coroutineScope {
-            videos.take(limit)
-                .map { v -> async { DuyBoxMovieCatalogEngine.loadPosterBitmap(v.thumbnailUrl) } }
-                .awaitAll()
+        kotlinx.coroutines.withTimeoutOrNull(2800L) {
+            coroutineScope {
+                videos.take(limit)
+                    .map { v -> async { DuyBoxMovieCatalogEngine.loadPosterBitmap(v.thumbnailUrl) } }
+                    .awaitAll()
+            }
         }
     }
 
