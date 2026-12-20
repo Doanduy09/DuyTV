@@ -419,7 +419,7 @@ object DuyBoxTvPresentationEngine {
 
         // Nếu Tivi rảnh và CÓ cài DuyTV (:8888): tự đánh thức thẳng giao diện DuyTV 4K gốc 60fps trên Tivi!
         if (!WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(ip)) {
-            val (ok8888, _) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K")
+            val (ok8888, _) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K", native8888Only = true)
             if (ok8888) {
                 lastAutoBootIpMap[ip] = now
                 return@withContext
@@ -509,7 +509,14 @@ object DuyBoxTvPresentationEngine {
                     }
                 }
                 if (!skip8888NativeAppCheck && !WirelessTvCastEngine.shouldBypass8888AndScheduleReprobe(targetIp)) {
-                    val (ok8888, msg8888) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K", explicitTargetIp = targetIp, explicitTargetName = tvName)
+                    val (ok8888, msg8888) = WirelessTvCastEngine.openAppOnActiveTv(
+                        appCtx,
+                        "duytv",
+                        "DuyTV 4K",
+                        explicitTargetIp = targetIp,
+                        explicitTargetName = tvName,
+                        native8888Only = silentIfBusy
+                    )
                     if (ok8888) return@withContext true to msg8888
                 }
                 projectDashboardToWifiTvNow(appCtx, explicitTargetIp = targetIp, explicitTargetName = tvName, abortIfReceiverBusy = silentIfBusy)
@@ -1575,6 +1582,7 @@ object DuyBoxTvPresentationEngine {
         val clipPath = Path().apply { addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW) }
         canvas.clipPath(clipPath)
         paint.style = Paint.Style.FILL
+        paint.color = 0xFFFFFFFF.toInt()
         paint.shader = null
         if (blurredBackdrop != null && !blurredBackdrop.isRecycled) {
             val sx = blurredBackdrop.width / 1920f
