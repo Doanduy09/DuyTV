@@ -38,6 +38,13 @@ object DuyBoxWifiTurboEngine {
     private const val ROAM_COOLDOWN_MS = 90_000L
     private const val SCAN_THROTTLE_MS = 75_000L
     private const val ORIG_TXQ_BACKUP_FILE = "/data/local/tmp/duybox_wlan0_orig_txq"
+    private const val READ_SINGLE_POS_INT_SH =
+        "read_single_pos_int() {\n" +
+            "  [ -f \"\$1\" ] || return 1\n" +
+            "  v=\$(awk 'NR==1 { sub(/\\r\$/, \"\"); s=\$0 } NR>1 { bad=1 } END { if (!bad && NR==1 && s ~ /^[1-9][0-9]*\$/) print s }' \"\$1\" 2>/dev/null)\n" +
+            "  [ -n \"\$v\" ] || return 1\n" +
+            "  printf '%s' \"\$v\"\n" +
+            "}\n"
 
     data class ScanBssidCandidate(
         val bssid: String,
@@ -311,16 +318,14 @@ object DuyBoxWifiTurboEngine {
             val script = buildString {
                 append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then echo 'ROOT_OK=0'; exit 13; fi\n")
                 append("echo 'ROOT_OK=1'\n")
+                append(READ_SINGLE_POS_INT_SH)
                 append("if cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1; then echo 'HIPERF_OK=1'; else echo 'HIPERF_OK=0'; fi\n")
                 append("qd=\$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)\n")
-                append("cur_qlen=\$(tr -d ' \\r\\n' < /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
-                append("case \"\$cur_qlen\" in ''|*[!0-9]*) cur_qlen='' ;; esac\n")
-                append("saved_qlen=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
-                append("case \"\$saved_qlen\" in ''|*[!0-9]*) saved_qlen='' ;; esac\n")
+                append("cur_qlen=\$(read_single_pos_int /sys/class/net/wlan0/tx_queue_len) || cur_qlen=''\n")
+                append("saved_qlen=\$(read_single_pos_int '$ORIG_TXQ_BACKUP_FILE') || saved_qlen=''\n")
                 append("if [ -z \"\$saved_qlen\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
                 append("  printf '%s\\n' \"\$cur_qlen\" > '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null && mv -f '$ORIG_TXQ_BACKUP_FILE.tmp' '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || rm -f '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null\n")
-                append("  saved_qlen=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
-                append("  case \"\$saved_qlen\" in ''|*[!0-9]*) saved_qlen='' ;; esac\n")
+                append("  saved_qlen=\$(read_single_pos_int '$ORIG_TXQ_BACKUP_FILE') || saved_qlen=''\n")
                 append("fi\n")
                 append("echo \"ORIG_QLEN=\$saved_qlen CUR_QLEN=\$cur_qlen QD=\$qd\"\n")
                 append("if [ \"\$qd\" = \"pfifo_fast\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] && [ -n \"\$saved_qlen\" ] && [ \"\$saved_qlen\" -gt 250 ] 2>/dev/null; then\n")
@@ -438,19 +443,19 @@ object DuyBoxWifiTurboEngine {
             val restoreCmd = buildString {
                 append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then echo 'ROOT_OK=0'; echo 'RESTORE_OK=0'; exit 13; fi\n")
                 append("echo 'ROOT_OK=1'\n")
+                append(READ_SINGLE_POS_INT_SH)
                 append("backup_present=0\n")
                 append("if [ -e '$ORIG_TXQ_BACKUP_FILE' ]; then backup_present=1; fi\n")
-                append("rq=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
-                append("case \"\$rq\" in ''|*[!0-9]*) rq='' ;; esac\n")
+                append("rq=\$(read_single_pos_int '$ORIG_TXQ_BACKUP_FILE') || rq=''\n")
                 append("if [ -z \"\$rq\" ] && [ $fallbackQlen -gt 0 ]; then rq=$fallbackQlen; fi\n")
-                append("if [ \"\$backup_present\" = \"1\" ] && { [ -z \"\$rq\" ] || [ \"\$rq\" -le 0 ] 2>/dev/null; }; then\n")
+                append("if [ \"\$backup_present\" = \"1\" ] && [ -z \"\$rq\" ]; then\n")
                 append("  echo 'RESTORE_INVALID_BACKUP=1'; echo 'RESTORE_OK=0'; exit 17\n")
                 append("fi\n")
-                append("if [ -n \"\$rq\" ] && [ \"\$rq\" -gt 0 ] 2>/dev/null; then\n")
+                append("if [ -n \"\$rq\" ]; then\n")
                 append("  if ! (echo \"\$rq\" > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen \"\$rq\" 2>/dev/null); then\n")
                 append("    echo 'RESTORE_OK=0'; exit 14\n")
                 append("  fi\n")
-                append("  now_q=\$(tr -d ' \\r\\n' < /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
+                append("  now_q=\$(read_single_pos_int /sys/class/net/wlan0/tx_queue_len) || now_q=''\n")
                 append("  if [ \"\$now_q\" != \"\$rq\" ]; then\n")
                 append("    echo \"RESTORE_MISMATCH=\$now_q!=\$rq\"; echo 'RESTORE_OK=0'; exit 15\n")
                 append("  fi\n")
