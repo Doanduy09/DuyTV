@@ -24,4 +24,3 @@ dependencyResolutionManagement {
 rootProject.name = "DuyTV"
 include(":app")
 include(":launcher")
-include(":duybox")
