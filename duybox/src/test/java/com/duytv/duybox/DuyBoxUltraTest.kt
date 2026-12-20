@@ -2298,5 +2298,18 @@ class DuyBoxUltraTest {
                 """{"type":"RECEIVER_STATUS","status":{"isStandBy":true}}"""
             )
         )
+        // 6f. Khớp chính xác requestId của GET_STATUS (chặn gói broadcast cũ requestId=0 từ CONNECT!):
+        assertFalse(
+            com.duytv.duybox.engine.GoogleCastV2Client.matchesReceiverStatusRequestIdPure(
+                """{"requestId":0,"type":"RECEIVER_STATUS","status":{"isStandBy":false}}""",
+                905
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.GoogleCastV2Client.matchesReceiverStatusRequestIdPure(
+                """{"requestId":905,"type":"RECEIVER_STATUS","status":{"isStandBy":false}}""",
+                905
+            )
+        )
     }
 }
