@@ -1319,7 +1319,7 @@ async function pollStatus() {
     fetch(apiUrl('/tv/action?tv=' + encodeURIComponent(activeTv)), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
-      body: JSON.stringify({ type: 'mouse_event', tvIp: activeTv, action: 'move', ensureProjected: true, normX: nx, normY: ny })
+      body: JSON.stringify({ type: 'mouse_event', tvIp: activeTv, action: 'move', ensureProjected: false, normX: nx, normY: ny })
     }).then(() => setTimeout(() => refreshPreview(false), 180)).catch(() => {});
   }
 
@@ -1339,10 +1339,8 @@ async function pollStatus() {
     if (e.button === 2) return;
     const c = normCoords(e.clientX, e.clientY);
     if (!c) return;
-    if (!moved || Date.now() - downAt < 260) {
+    if (!moved && Date.now() - downAt < 450) {
       act({ type: 'mouse_event', action: 'click', button: 'LEFT', normX: c.nx, normY: c.ny }, 'Click chuột (' + Math.round(c.nx * 1920) + ',' + Math.round(c.ny * 1080) + ')');
-    } else {
-      sendMoveThrottled(c.nx, c.ny);
     }
   });
   pad.addEventListener('contextmenu', e => { e.preventDefault(); mouseRightBack(); });
