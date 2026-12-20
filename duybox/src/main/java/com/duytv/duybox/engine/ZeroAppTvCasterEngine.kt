@@ -2137,6 +2137,9 @@ object ZeroAppTvCasterEngine {
                     DuyBoxRamHyperCacheEngine.warmTopLiveChannelsAsync(appCtx, noRedirectProxyClient, DEFAULT_USER_AGENT)
                     Log.i(TAG, "Wi-Fi & RAM Hyper-Cache Turbo engaged: ${phy.linkSpeedMbps}Mbps ch=${phy.channelNum} bssid=${phy.bssid}")
                 }
+                "wifi_turbo_release" -> {
+                    DuyBoxWifiTurboEngine.releaseHighThroughputCastingMode()
+                }
                 "refresh_router_probe" -> {
                     DuyBoxRouterRelayEngine.invalidateRouterProbeCache()
                     DuyBoxRouterRelayEngine.clearCorsProbeCache()
