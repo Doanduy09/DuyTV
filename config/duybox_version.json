@@ -1,7 +1,7 @@
 {
-  "versionCode": 66,
-  "versionName": "6.3.5",
-  "sha256": "AADD4CFA3A5FD72308EFBBA944F6B7A8C8888FC4F428961A1CF0A7856123E7BD",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.46-build-188/DuyBox-Ultra-Latest.apk",
+  "versionCode": 67,
+  "versionName": "6.4.0",
+  "sha256": "1B879012E35C0CF64C4EB17ECB1958CCA004F1B274332AEC4D3C1E6E815257EA",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.47-build-189/DuyBox-Ultra-Latest.apk",
   "releaseNotes": "DuyBox Ultra v6.3.5 (Build #66)"
 }
