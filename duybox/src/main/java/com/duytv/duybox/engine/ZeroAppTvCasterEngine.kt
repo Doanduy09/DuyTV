@@ -1626,7 +1626,7 @@ object ZeroAppTvCasterEngine {
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/tvbox-screen.jpg") -> {
                     val params = parseQueryParams(rawPath)
                     val hasSession = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) != null
-                    val hasCastSig = DuyBoxWebControlCenter.constantTimeEqualsPure(params["sig"], DuyBoxWebControlCenter.castMediaToken)
+                    val hasCastSig = DuyBoxWebControlCenter.constantTimeEqualsPure(params["sig"], DuyBoxWebControlCenter.getOrCreateCastMediaToken(context))
                     if (!hasSession && !hasCastSig) {
                         writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
                         return

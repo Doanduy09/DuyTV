@@ -56,7 +56,21 @@ object DuyBoxWebControlCenter {
     internal data class AuthAttemptWindow(val count: Int, val windowStartMs: Long)
 
     private val rng = SecureRandom()
-    val castMediaToken: String = randomHex128()
+    @Volatile var castMediaToken: String = randomHex128()
+    private const val KEY_CAST_MEDIA_TOKEN = "cast_media_token_128"
+
+    fun getOrCreateCastMediaToken(context: Context): String {
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val existing = sp.getString(KEY_CAST_MEDIA_TOKEN, "").orEmpty().trim()
+        if (existing.length >= 32) {
+            castMediaToken = existing
+            return existing
+        }
+        val fresh = randomHex128()
+        sp.edit().putString(KEY_CAST_MEDIA_TOKEN, fresh).apply()
+        castMediaToken = fresh
+        return fresh
+    }
     private val sessionsLock = Any()
     private val sessionsLru = object : LinkedHashMap<String, WebAuthSession>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WebAuthSession>?): Boolean = size > 32
@@ -551,16 +565,28 @@ button{width:100%;background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;
 .tet-box{background:rgba(120,53,15,.36);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:9px 13px;text-align:center;min-width:170px}
 .tet-lbl{font-size:10.5px;color:#fde68a;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
 .tet-val{font-size:16px;font-weight:900;color:#fff;margin-top:3px}
-.tv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
-.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:11px 6px;font-size:13px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
+.tv-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+@media(min-width:760px){.tv-grid{grid-template-columns:repeat(8,1fr)}}
+.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:10px 6px;font-size:12.5px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
 .tile-ch:hover,.tile-ch:active{background:rgba(2,132,199,.38);border-color:var(--cyan);transform:translateY(-1px)}
 .tile-ch small{display:block;font-size:10px;color:#94a3b8;font-weight:700;margin-top:3px}
-.app-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
-.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:13px 8px;text-align:center;font-size:12.5px;font-weight:900;color:#f8fafc;cursor:pointer}
-.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35)}
-.tile-app .ico{font-size:20px;display:block;margin-bottom:4px}
+.app-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+@media(min-width:760px){.app-grid{grid-template-columns:repeat(8,1fr)}}
+.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:11px 6px;text-align:center;font-size:11.5px;font-weight:900;color:#f8fafc;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
+.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35);transform:translateY(-1px)}
+.tile-app .ico{font-size:19px;display:block;margin-bottom:4px}
 .tile-yt{background:linear-gradient(135deg,rgba(255,255,255,.92),rgba(241,245,249,.9));color:#0f172a;border-color:#fff}
 .tile-duytv{background:linear-gradient(135deg,#0284c7,#1d4ed8);border-color:#7dd3fc}
+.drawer{display:none;margin-top:10px;padding:11px;background:rgba(6,13,26,.94);border:1.5px solid rgba(0,240,255,.32);border-radius:14px}
+.drawer.open{display:block}
+.drawer-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12.5px;font-weight:900;color:var(--cyan)}
+.drawer-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:7px}
+details.adv{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+details.adv>summary{list-style:none;cursor:pointer;padding:11px 14px;font-size:12.5px;font-weight:800;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;background:rgba(15,23,42,.6)}
+details.adv>summary::-webkit-details-marker{display:none}
+details.adv[open]>summary{color:var(--cyan);border-bottom:1px solid var(--line)}
+details.adv .adv-body{padding:12px}
+.pill-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
 </style>
 </head>
 <body>
@@ -653,16 +679,28 @@ button:active{transform:scale(.97);background:var(--blue)}
 .tet-box{background:rgba(120,53,15,.36);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:9px 13px;text-align:center;min-width:170px}
 .tet-lbl{font-size:10.5px;color:#fde68a;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
 .tet-val{font-size:16px;font-weight:900;color:#fff;margin-top:3px}
-.tv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
-.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:11px 6px;font-size:13px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
+.tv-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+@media(min-width:760px){.tv-grid{grid-template-columns:repeat(8,1fr)}}
+.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:10px 6px;font-size:12.5px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
 .tile-ch:hover,.tile-ch:active{background:rgba(2,132,199,.38);border-color:var(--cyan);transform:translateY(-1px)}
 .tile-ch small{display:block;font-size:10px;color:#94a3b8;font-weight:700;margin-top:3px}
-.app-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
-.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:13px 8px;text-align:center;font-size:12.5px;font-weight:900;color:#f8fafc;cursor:pointer}
-.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35)}
-.tile-app .ico{font-size:20px;display:block;margin-bottom:4px}
+.app-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+@media(min-width:760px){.app-grid{grid-template-columns:repeat(8,1fr)}}
+.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:11px 6px;text-align:center;font-size:11.5px;font-weight:900;color:#f8fafc;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
+.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35);transform:translateY(-1px)}
+.tile-app .ico{font-size:19px;display:block;margin-bottom:4px}
 .tile-yt{background:linear-gradient(135deg,rgba(255,255,255,.92),rgba(241,245,249,.9));color:#0f172a;border-color:#fff}
 .tile-duytv{background:linear-gradient(135deg,#0284c7,#1d4ed8);border-color:#7dd3fc}
+.drawer{display:none;margin-top:10px;padding:11px;background:rgba(6,13,26,.94);border:1.5px solid rgba(0,240,255,.32);border-radius:14px}
+.drawer.open{display:block}
+.drawer-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12.5px;font-weight:900;color:var(--cyan)}
+.drawer-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:7px}
+details.adv{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+details.adv>summary{list-style:none;cursor:pointer;padding:11px 14px;font-size:12.5px;font-weight:800;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;background:rgba(15,23,42,.6)}
+details.adv>summary::-webkit-details-marker{display:none}
+details.adv[open]>summary{color:var(--cyan);border-bottom:1px solid var(--line)}
+details.adv .adv-body{padding:12px}
+.pill-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
 </style>
 </head>
 <body>
@@ -691,23 +729,8 @@ button:active{transform:scale(.97);background:var(--blue)}
   </div>
 
   <div class="card">
-    <div class="stitle"><span>0. Máy Phát DuyBox (Hợp Nhất Nhiều Phone IP)</span><span class="hi" id="activePhoneBadge">$safeHost</span></div>
-    <div class="chips" id="phoneChips"></div>
-    <div class="ai-bar" style="margin-top:9px">
-      <input id="addPhoneIp" type="text" inputmode="decimal" placeholder="Thêm Phone IP thủ công (vd: 192.168.1.240)..." onkeydown="if(event.key==='Enter')addManualPhone()">
-      <button class="btn-cyan" style="padding:10px 14px" onclick="addManualPhone()">➕ Thêm IP</button>
-      <button style="padding:10px 12px" onclick="pollPhones(true)">🔄 Quét Máy</button>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="stitle"><span>1. Tab Tivi &amp; Tivi Box (Quản Lý Độc Lập Từng Phòng)</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
+    <div class="stitle"><span>📺 Tab Tivi &amp; Tivi Box</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
     <div class="chips" id="tvChips"></div>
-    <div class="ai-bar" style="margin-top:9px">
-      <input id="addTvIp" type="text" inputmode="decimal" placeholder="Thêm IP Tivi / Box mới (vd: 192.168.1.169)..." onkeydown="if(event.key==='Enter')addCustomTvTab()">
-      <button class="btn-cyan" style="padding:10px 13px" onclick="addCustomTvTab()">➕ Thêm Tab Tivi</button>
-      <button style="padding:10px 12px" onclick="pollRooms()">🔄 Quét Tivi</button>
-    </div>
     <div class="row c3" style="margin-top:9px">
       <button class="btn-cyan" onclick="projectHome()">📺 Chiếu Màn Hình 16:9</button>
       <button class="btn-red" onclick="powerOffSelected()">🔴 Tắt Tivi Này</button>
@@ -716,7 +739,7 @@ button:active{transform:scale(.97);background:var(--blue)}
   </div>
 
   <div class="card">
-    <div class="stitle"><span>📺 Truyền Hình Trực Tiếp (Đồng Bộ Như Màn Hình Tivi)</span><span class="hi">Bấm mở tức thì trên Tivi đang chọn</span></div>
+    <div class="stitle"><span>📺 Truyền Hình Trực Tiếp</span><span class="hi">Chạm mở tức thì</span></div>
     <div class="tv-grid">
       <div class="tile-ch" onclick="sendCmd('mở vtv1')">VTV1 HD<small>Kênh #1</small></div>
       <div class="tile-ch" onclick="sendCmd('mở vtv2')">VTV2 HD<small>Kênh #2</small></div>
@@ -725,22 +748,25 @@ button:active{transform:scale(.97);background:var(--blue)}
       <div class="tile-ch" onclick="sendCmd('mở vtv5')">VTV5 HD<small>Kênh #5</small></div>
       <div class="tile-ch" onclick="sendCmd('mở vtv7')">VTV7 HD<small>Kênh #6</small></div>
       <div class="tile-ch" onclick="sendCmd('mở htv7')">HTV7 HD<small>Kênh #7</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở htv9')">HTV9 HD<small>Kênh #8</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở thvl1')">THVL1 HD<small>Kênh #9</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở thvl1')">THVL1 HD<small>Kênh #8</small></div>
     </div>
   </div>
 
   <div class="card">
-    <div class="stitle"><span>⚽ Lịch Bóng Đá Trực Tiếp &amp; Ứng Dụng Phòng Khách</span><span class="hi">Cinema Glass 1:1</span></div>
-    <div class="app-grid" style="margin-bottom:9px">
+    <div class="stitle"><span>🎬 Ứng Dụng · Kho Phim · Bóng Đá</span><span class="hi">Bấm mở danh sách ngay tại đây</span></div>
+    <div class="app-grid">
       <div class="tile-app tile-yt" onclick="sendCmd('mở youtube')"><span class="ico">▶️</span>YouTube</div>
       <div class="tile-app tile-duytv" onclick="projectHome()"><span class="ico">📺</span>DUYTV 4K</div>
-      <div class="tile-app" onclick="act({type:'tab',idx:2},'Phim Chiếu Rạp')"><span class="ico">🎬</span>Phim Chiếu Rạp</div>
-      <div class="tile-app" onclick="act({type:'tab',idx:3},'Phim Bộ & Lẻ')"><span class="ico">🎞</span>Phim Bộ &amp; Lẻ</div>
-      <div class="tile-app" onclick="act({type:'tab',idx:1},'Bảng 47 Kênh')"><span class="ico">📡</span>Bảng 47 Kênh</div>
-      <div class="tile-app" onclick="sendCmd('mở youtube 4k')"><span class="ico">🎵</span>Nhạc &amp; 4K/8K</div>
-      <div class="tile-app" onclick="act({type:'play_football'},'Đá Banh Live')"><span class="ico">⚽</span>Đá Banh Live</div>
-      <div class="tile-app" onclick="document.getElementById('perTvMgmt').scrollIntoView({behavior:'smooth'})"><span class="ico">⚙️</span>Cài Đặt &amp; BT</div>
+      <div class="tile-app" onclick="openSubDrawer('movies_theater')"><span class="ico">🎬</span>Phim Rạp</div>
+      <div class="tile-app" onclick="openSubDrawer('movies_series')"><span class="ico">🎞</span>Phim Bộ/Lẻ</div>
+      <div class="tile-app" onclick="openSubDrawer('channels_all')"><span class="ico">📡</span>47 Kênh</div>
+      <div class="tile-app" onclick="openSubDrawer('music_4k')"><span class="ico">🎵</span>4K / 8K</div>
+      <div class="tile-app" onclick="openSubDrawer('football')"><span class="ico">⚽</span>Đá Banh</div>
+      <div class="tile-app" onclick="openAdvSection('advMgmt')"><span class="ico">⚙️</span>Cài Đặt</div>
+    </div>
+    <div class="drawer" id="subDrawer">
+      <div class="drawer-hdr"><span id="drawerTitle">Danh mục</span><button style="padding:4px 10px;font-size:11.5px" onclick="closeSubDrawer()">✕ Đóng</button></div>
+      <div class="drawer-grid" id="drawerGrid"></div>
     </div>
   </div>
 
@@ -810,35 +836,55 @@ button:active{transform:scale(.97);background:var(--blue)}
     </div>
   </div>
 
-  <div class="card">
-    <div class="stitle"><span>6. Tốc Độ Wi-Fi PHY &amp; Bộ Đệm RAM Hyper-Cache</span><span class="hi" id="steerNote">Đang đo...</span></div>
-    <div class="tele">
-      <div class="tbox">
-        <div class="tlbl">Tốc Độ Wi-Fi PHY</div>
-        <div class="tval" id="tWifiMbps">-- Mbps</div>
-        <div class="tsub" id="tWifiSub">Tx -- / Rx -- Mbps</div>
+  <details class="adv" id="advPhones">
+    <summary><span>📱 Máy Phát DuyBox &amp; Thêm Tivi/Box Mới</span><span style="font-size:11.5px;color:#94a3b8" id="activePhoneBadge">$safeHost ▾</span></summary>
+    <div class="adv-body">
+      <div class="chips" id="phoneChips"></div>
+      <div class="ai-bar" style="margin-top:8px">
+        <input id="addPhoneIp" type="text" inputmode="decimal" placeholder="Thêm Phone IP thủ công (vd: 192.168.1.240)..." onkeydown="if(event.key==='Enter')addManualPhone()">
+        <button class="btn-cyan" style="padding:10px 14px" onclick="addManualPhone()">➕ Thêm IP</button>
+        <button style="padding:10px 12px" onclick="pollPhones(true)">🔄 Quét Máy</button>
       </div>
-      <div class="tbox">
-        <div class="tlbl">Kênh 5GHz &amp; BSSID</div>
-        <div class="tval" id="tWifiBand">CH --</div>
-        <div class="tsub" id="tWifiBssid">--</div>
-      </div>
-      <div class="tbox">
-        <div class="tlbl">RAM Hyper-Cache</div>
-        <div class="tval" id="tRamCache">-- / -- MB</div>
-        <div class="tsub" id="tRamSub">Trúng --% · Trống -- MB</div>
-      </div>
-      <div class="tbox">
-        <div class="tlbl">Nhiệt Độ &amp; Vision AI</div>
-        <div class="tval" id="tTempAi">--°C</div>
-        <div class="tsub" id="tAiTier">--</div>
+      <div class="ai-bar" style="margin-top:8px">
+        <input id="addTvIp" type="text" inputmode="decimal" placeholder="Thêm IP Tivi / Box mới (vd: 192.168.1.169)..." onkeydown="if(event.key==='Enter')addCustomTvTab()">
+        <button class="btn-cyan" style="padding:10px 13px" onclick="addCustomTvTab()">➕ Thêm Tab Tivi</button>
+        <button style="padding:10px 12px" onclick="pollRooms()">🔄 Quét Tivi</button>
       </div>
     </div>
-    <button class="btn-ok" style="width:100%;padding:13px;font-size:14.5px" onclick="runWifiRamTurbo()">🚀 Tối Ưu Wi-Fi Kịch Trần (802.11ax 2x2) &amp; Nạp Ấm RAM Hyper-Cache</button>
-  </div>
+  </details>
 
-  <div class="card" id="perTvMgmt">
-    <div class="stitle"><span>7. Quản Lý Riêng Tivi Đang Chọn (Remote Bluetooth · Loa Bluetooth/Bose · Mesh · Router)</span><span class="hi" id="mgmtTvLabel">$safeTv</span></div>
+  <details class="adv" id="advTele">
+    <summary><span>📡 Thông Số Kỹ Thuật: Wi-Fi PHY · RAM Hyper-Cache · Nhiệt Độ</span><span style="font-size:11.5px;color:#94a3b8" id="steerNote">Đang đo... ▾</span></summary>
+    <div class="adv-body">
+      <div class="tele">
+        <div class="tbox">
+          <div class="tlbl">Tốc Độ Wi-Fi PHY</div>
+          <div class="tval" id="tWifiMbps">-- Mbps</div>
+          <div class="tsub" id="tWifiSub">Tx -- / Rx -- Mbps</div>
+        </div>
+        <div class="tbox">
+          <div class="tlbl">Kênh 5GHz &amp; BSSID</div>
+          <div class="tval" id="tWifiBand">CH --</div>
+          <div class="tsub" id="tWifiBssid">--</div>
+        </div>
+        <div class="tbox">
+          <div class="tlbl">RAM Hyper-Cache</div>
+          <div class="tval" id="tRamCache">-- / -- MB</div>
+          <div class="tsub" id="tRamSub">Trúng --% · Trống -- MB</div>
+        </div>
+        <div class="tbox">
+          <div class="tlbl">Nhiệt Độ &amp; Vision AI</div>
+          <div class="tval" id="tTempAi">--°C</div>
+          <div class="tsub" id="tAiTier">--</div>
+        </div>
+      </div>
+      <button class="btn-ok" style="width:100%;padding:12px;font-size:14px" onclick="runWifiRamTurbo()">🚀 Tối Ưu Wi-Fi Kịch Trần (802.11ax 2x2) &amp; Nạp Ấm RAM Hyper-Cache</button>
+    </div>
+  </details>
+
+  <details class="adv" id="advMgmt">
+    <summary><span>⚙️ Quản Lý Riêng Tivi Đang Chọn · Remote BT · Loa Bose · Mesh · Mã PIN</span><span style="font-size:11.5px;color:#94a3b8" id="mgmtTvLabel">$safeTv ▾</span></summary>
+    <div class="adv-body">
     <div class="ai-bar" style="margin-bottom:8px">
       <input id="tvAliasInput" type="text" placeholder="Đổi tên Tivi đang chọn (vd: Phòng Ngủ Tầng 2)...">
       <button class="btn-cyan" style="padding:10px 14px" onclick="renameSelectedTv()">✏️ Lưu Tên</button>
@@ -864,7 +910,8 @@ button:active{transform:scale(.97);background:var(--blue)}
       <input id="newWebPin" type="text" inputmode="numeric" maxlength="6" placeholder="Đổi mã PIN Web 6 số (mặc định: 090386)...">
       <button class="btn-gold" style="padding:10px 14px" onclick="changeWebPin()">🔐 Lưu Mã PIN</button>
     </div>
-  </div>
+    </div>
+  </details>
 </div>
 
 <script>
@@ -939,6 +986,96 @@ async function runWifiRamTurbo() {
   setToast('🚀 Đang chuyển vùng BSSID 5GHz mạnh nhất, khóa 2x2 Hi-Perf & nạp ấm RAM Hyper-Cache...');
   await act({ type: 'wifi_ram_turbo' }, 'Tối ưu Wi-Fi & Nạp ấm RAM');
   setTimeout(pollStatus, 1600);
+}
+
+function openAdvSection(id) {
+  const d = document.getElementById(id);
+  if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+}
+
+const DRAWER_DATA = {
+  movies_theater: {
+    title: '🎬 Phim Chiếu Rạp · Bấm mở ngay lên Tivi',
+    tab: 2,
+    items: [
+      ['🔥 Phim Hành Động 4K', 'mở phim hành động'],
+      ['😂 Phim Hài Chiếu Rạp', 'mở phim hài'],
+      ['❤️ Phim Tình Cảm', 'mở phim tình cảm'],
+      ['👻 Phim Kinh Dị', 'mở phim kinh dị'],
+      ['🚀 Khoa Học Viễn Tưởng', 'mở phim viễn tưởng'],
+      ['🥋 Phim Võ Thuật', 'mở phim võ thuật'],
+      ['🎬 Mở Kho Phim Chiếu Rạp', '__TAB2__']
+    ]
+  },
+  movies_series: {
+    title: '🎞 Phim Bộ & Phim Lẻ · Bấm mở ngay lên Tivi',
+    tab: 3,
+    items: [
+      ['🇰🇷 Phim Bộ Hàn Quốc', 'mở phim hàn quốc'],
+      ['🇨🇳 Phim Cổ Trang Trung', 'mở phim cổ trang'],
+      ['🇺🇸 Phim Bộ Mỹ', 'mở phim mỹ'],
+      ['🇻🇳 Phim Việt Nam', 'mở phim việt nam'],
+      ['🧒 Hoạt Hình Thiếu Nhi', 'mở phim hoạt hình'],
+      ['🎞 Mở Toàn Bộ Phim Bộ/Lẻ', '__TAB3__']
+    ]
+  },
+  channels_all: {
+    title: '📡 Bảng Kênh Truyền Hình Đầy Đủ',
+    tab: 1,
+    items: [
+      ['VTV1 HD', 'mở vtv1'], ['VTV2 HD', 'mở vtv2'], ['VTV3 HD', 'mở vtv3'],
+      ['VTV4 HD', 'mở vtv4'], ['VTV5 HD', 'mở vtv5'], ['VTV7 HD', 'mở vtv7'],
+      ['VTV8 HD', 'mở vtv8'], ['VTV9 HD', 'mở vtv9'], ['HTV7 HD', 'mở htv7'],
+      ['HTV9 HD', 'mở htv9'], ['THVL1 HD', 'mở thvl1'], ['THVL2 HD', 'mở thvl2']
+    ]
+  },
+  music_4k: {
+    title: '🎵 YouTube Nhạc & Demo 4K / 8K HDR',
+    tab: null,
+    items: [
+      ['▶️ YouTube 4K HDR', 'mở youtube 4k'],
+      ['▶️ YouTube 8K Ultra', 'mở youtube 8k'],
+      ['🎵 Nhạc Bolero Trữ Tình', 'mở nhạc bolero'],
+      ['🎧 Nhạc Không Lời Thư Giãn', 'mở nhạc thư giãn'],
+      ['🎤 Karaoke Gia Đình', 'mở karaoke']
+    ]
+  },
+  football: {
+    title: '⚽ Lịch Bóng Đá Trực Tiếp',
+    tab: null,
+    items: [
+      ['⚽ Phát Trận Đang Đá Live', '__FB__'],
+      ['📋 Mở Bảng Lịch Trên Tivi', 'mở bóng đá']
+    ]
+  }
+};
+
+function openSubDrawer(key) {
+  const cfg = DRAWER_DATA[key];
+  if (!cfg) return;
+  document.getElementById('drawerTitle').textContent = cfg.title;
+  const grid = document.getElementById('drawerGrid');
+  grid.textContent = '';
+  cfg.items.forEach(([label, cmd]) => {
+    const b = document.createElement('button');
+    b.className = 'btn-cyan';
+    b.style.padding = '10px 8px';
+    b.style.fontSize = '12.5px';
+    b.textContent = label;
+    b.onclick = () => {
+      if (cmd === '__TAB2__') act({ type: 'tab', idx: 2 }, label);
+      else if (cmd === '__TAB3__') act({ type: 'tab', idx: 3 }, label);
+      else if (cmd === '__FB__') act({ type: 'play_football' }, label);
+      else sendCmd(cmd);
+    };
+    grid.appendChild(b);
+  });
+  document.getElementById('subDrawer').classList.add('open');
+  if (cfg.tab !== null) act({ type: 'tab', idx: cfg.tab }, cfg.title);
+}
+
+function closeSubDrawer() {
+  document.getElementById('subDrawer').classList.remove('open');
 }
 
 function updateCinemaClock() {
