@@ -201,6 +201,23 @@ class YouTubeTvWebActivity : ComponentActivity() {
                 e.preventDefault();
                 sendKey('Escape', 'Escape', 27);
               });
+              // Hỗ trợ click chuột trái trên YouTube TV Cobalt SPA (vì Cobalt thuần D-Pad Enter)
+              document.addEventListener('click', function(e){
+                if (e.button !== 0) return;
+                var prevHref = location.href;
+                var target = e.target && e.target.closest
+                  ? e.target.closest('ytlr-tile-renderer, ytlr-video-card-renderer, ytlr-button, ytlr-compact-link-renderer, ytlr-pivot-tab, [role="button"], [tabindex], button, a')
+                  : null;
+                if (target) {
+                  try { target.focus(); } catch(_){}
+                  setTimeout(function(){
+                    if (location.href === prevHref) {
+                      try { target.focus(); } catch(_){}
+                      sendKey('Enter', 'Enter', 13);
+                    }
+                  }, 140);
+                }
+              }, true);
               function report(){
                 try {
                   var href = location.href || '';
@@ -256,6 +273,13 @@ class YouTubeTvWebActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        val w = window?.decorView?.width ?: 0
+        val h = window?.decorView?.height ?: 0
+        if (w in 1..820 && h in 1..820 &&
+            com.duytv.duybox.engine.BluetoothRemoteEngine.interceptExternalMouseForProjectedTv(this, ev)
+        ) {
+            return true
+        }
         if (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
             val btn = ev.actionButton
             if (btn == MotionEvent.BUTTON_SECONDARY || btn == MotionEvent.BUTTON_BACK) {
@@ -263,6 +287,17 @@ class YouTubeTvWebActivity : ComponentActivity() {
             }
         }
         return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val w = window?.decorView?.width ?: 0
+        val h = window?.decorView?.height ?: 0
+        if (w in 1..820 && h in 1..820 &&
+            com.duytv.duybox.engine.BluetoothRemoteEngine.interceptExternalMouseForProjectedTv(this, ev)
+        ) {
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun hideSystemBars() {
