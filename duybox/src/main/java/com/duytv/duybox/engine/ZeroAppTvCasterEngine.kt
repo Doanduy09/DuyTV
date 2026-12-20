@@ -2196,6 +2196,21 @@ object ZeroAppTvCasterEngine {
                         DuyBoxWebControlCenter.unlockBtDevice(appCtx, mac)
                     }
                 }
+                "atv_pair_start" -> {
+                    val ip = explicitTvIp ?: payload.optString("tvIp", "").trim()
+                    if (ip.isNotBlank()) {
+                        val (ok, msg) = AtvRemoteV2Client.startPairing(appCtx, ip, 6467)
+                        Log.i(TAG, "atv_pair_start($ip) -> ok=$ok $msg")
+                    }
+                }
+                "atv_pair_finish" -> {
+                    val ip = explicitTvIp ?: payload.optString("tvIp", "").trim()
+                    val code = payload.optString("code", "").trim()
+                    if (ip.isNotBlank() && code.isNotBlank()) {
+                        val (ok, msg) = AtvRemoteV2Client.finishPairing(appCtx, ip, code)
+                        Log.i(TAG, "atv_pair_finish($ip) -> ok=$ok $msg")
+                    }
+                }
                 "rename_tv" -> {
                     val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
                     val alias = payload.optString("alias", "").trim()
