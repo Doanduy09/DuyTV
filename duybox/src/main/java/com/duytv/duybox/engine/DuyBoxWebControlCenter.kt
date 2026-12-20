@@ -535,6 +535,23 @@ p{font-size:13px;color:#94a3b8;line-height:1.45;margin-bottom:16px}
 input{width:100%;background:#070d1a;color:#fff;border:1.5px solid #38bdf8;border-radius:12px;padding:13px;font-size:18px;font-weight:800;letter-spacing:.18em;text-align:center;margin-bottom:12px;outline:none}
 button{width:100%;background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;border:1px solid #7dd3fc;border-radius:12px;padding:13px;font-size:15px;font-weight:900;cursor:pointer}
 #msg{margin-top:11px;font-size:12.5px;color:#fca5a5;font-weight:700;min-height:18px;text-align:center}
+.hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px;background:linear-gradient(135deg,rgba(15,35,66,.92),rgba(8,14,28,.92));border:1.5px solid rgba(125,211,252,.28);border-radius:18px;box-shadow:0 12px 32px rgba(0,0,0,.42)}
+.hero-clock{font-size:38px;font-weight:900;line-height:1;letter-spacing:.02em;color:#fff;text-shadow:0 2px 16px rgba(0,240,255,.35)}
+.hero-meta{font-size:12.5px;color:#cbd5e1;margin-top:4px;font-weight:600}
+.hero-badge{display:inline-block;background:linear-gradient(135deg,#059669,#10b981);color:#fff;font-size:11px;font-weight:900;padding:3px 9px;border-radius:999px;margin-left:8px;vertical-align:middle}
+.tet-box{background:rgba(120,53,15,.36);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:9px 13px;text-align:center;min-width:170px}
+.tet-lbl{font-size:10.5px;color:#fde68a;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.tet-val{font-size:16px;font-weight:900;color:#fff;margin-top:3px}
+.tv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:11px 6px;font-size:13px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
+.tile-ch:hover,.tile-ch:active{background:rgba(2,132,199,.38);border-color:var(--cyan);transform:translateY(-1px)}
+.tile-ch small{display:block;font-size:10px;color:#94a3b8;font-weight:700;margin-top:3px}
+.app-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
+.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:13px 8px;text-align:center;font-size:12.5px;font-weight:900;color:#f8fafc;cursor:pointer}
+.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35)}
+.tile-app .ico{font-size:20px;display:block;margin-bottom:4px}
+.tile-yt{background:linear-gradient(135deg,rgba(255,255,255,.92),rgba(241,245,249,.9));color:#0f172a;border-color:#fff}
+.tile-duytv{background:linear-gradient(135deg,#0284c7,#1d4ed8);border-color:#7dd3fc}
 </style>
 </head>
 <body>
@@ -620,6 +637,23 @@ button:active{transform:scale(.97);background:var(--blue)}
 .tlbl{font-size:11px;color:var(--sub);font-weight:700}
 .tval{font-size:14.5px;font-weight:900;color:var(--cyan);margin-top:3px}
 .tsub{font-size:11px;color:#cbd5e1;margin-top:2px}
+.hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px;background:linear-gradient(135deg,rgba(15,35,66,.92),rgba(8,14,28,.92));border:1.5px solid rgba(125,211,252,.28);border-radius:18px;box-shadow:0 12px 32px rgba(0,0,0,.42)}
+.hero-clock{font-size:38px;font-weight:900;line-height:1;letter-spacing:.02em;color:#fff;text-shadow:0 2px 16px rgba(0,240,255,.35)}
+.hero-meta{font-size:12.5px;color:#cbd5e1;margin-top:4px;font-weight:600}
+.hero-badge{display:inline-block;background:linear-gradient(135deg,#059669,#10b981);color:#fff;font-size:11px;font-weight:900;padding:3px 9px;border-radius:999px;margin-left:8px;vertical-align:middle}
+.tet-box{background:rgba(120,53,15,.36);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:9px 13px;text-align:center;min-width:170px}
+.tet-lbl{font-size:10.5px;color:#fde68a;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
+.tet-val{font-size:16px;font-weight:900;color:#fff;margin-top:3px}
+.tv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:11px 6px;font-size:13px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
+.tile-ch:hover,.tile-ch:active{background:rgba(2,132,199,.38);border-color:var(--cyan);transform:translateY(-1px)}
+.tile-ch small{display:block;font-size:10px;color:#94a3b8;font-weight:700;margin-top:3px}
+.app-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
+.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:13px 8px;text-align:center;font-size:12.5px;font-weight:900;color:#f8fafc;cursor:pointer}
+.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35)}
+.tile-app .ico{font-size:20px;display:block;margin-bottom:4px}
+.tile-yt{background:linear-gradient(135deg,rgba(255,255,255,.92),rgba(241,245,249,.9));color:#0f172a;border-color:#fff}
+.tile-duytv{background:linear-gradient(135deg,#0284c7,#1d4ed8);border-color:#7dd3fc}
 </style>
 </head>
 <body>
@@ -630,6 +664,22 @@ button:active{transform:scale(.97);background:var(--blue)}
 
 <div class="wrap">
   <div id="toast">⚡ Đã xác thực phiên LAN an toàn · Đang đồng bộ danh sách Máy Phát DuyBox &amp; Tivi...</div>
+
+  <div class="hero">
+    <div>
+      <div>
+        <span class="brand" style="font-size:18px"><b>DUY</b>TV</span>
+        <span class="hero-badge" id="seasonBadge">🎄 GIÁNG SINH</span>
+      </div>
+      <div class="hero-clock" id="heroClock">--:--</div>
+      <div class="hero-meta" id="heroDate">Đang cập nhật lịch ngày...</div>
+    </div>
+    <div class="tet-box">
+      <div class="tet-lbl">Đếm ngược Tết Đinh Mùi</div>
+      <div class="tet-val" id="tetCountdown">-- ngày -- giờ</div>
+      <div class="hero-meta" style="margin-top:2px;font-size:10.5px;color:#fcd34d">Mùng 1: 06/02/2027</div>
+    </div>
+  </div>
 
   <div class="card">
     <div class="stitle"><span>0. Máy Phát DuyBox (Hợp Nhất Nhiều Phone IP)</span><span class="hi" id="activePhoneBadge">$safeHost</span></div>
@@ -642,12 +692,46 @@ button:active{transform:scale(.97);background:var(--blue)}
   </div>
 
   <div class="card">
-    <div class="stitle"><span>1. Chọn Tivi Điều Khiển Độc Lập</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
+    <div class="stitle"><span>1. Tab Tivi &amp; Tivi Box (Quản Lý Độc Lập Từng Phòng)</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
     <div class="chips" id="tvChips"></div>
+    <div class="ai-bar" style="margin-top:9px">
+      <input id="addTvIp" type="text" inputmode="decimal" placeholder="Thêm IP Tivi / Box mới (vd: 192.168.1.169)..." onkeydown="if(event.key==='Enter')addCustomTvTab()">
+      <button class="btn-cyan" style="padding:10px 13px" onclick="addCustomTvTab()">➕ Thêm Tab Tivi</button>
+      <button style="padding:10px 12px" onclick="pollRooms()">🔄 Quét Tivi</button>
+    </div>
     <div class="row c3" style="margin-top:9px">
       <button class="btn-cyan" onclick="projectHome()">📺 Chiếu Màn Hình 16:9</button>
       <button class="btn-red" onclick="powerOffSelected()">🔴 Tắt Tivi Này</button>
       <button class="btn-red-solid" onclick="powerOffAll()">🌙 Tắt Tất Cả Tivi</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stitle"><span>📺 Truyền Hình Trực Tiếp (Đồng Bộ Như Màn Hình Tivi)</span><span class="hi">Bấm mở tức thì trên Tivi đang chọn</span></div>
+    <div class="tv-grid">
+      <div class="tile-ch" onclick="sendCmd('mở vtv1')">VTV1 HD<small>Kênh #1</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở vtv2')">VTV2 HD<small>Kênh #2</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở vtv3')">VTV3 HD<small>Kênh #3</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở vtv4')">VTV4 HD<small>Kênh #4</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở vtv5')">VTV5 HD<small>Kênh #5</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở vtv7')">VTV7 HD<small>Kênh #6</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở htv7')">HTV7 HD<small>Kênh #7</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở htv9')">HTV9 HD<small>Kênh #8</small></div>
+      <div class="tile-ch" onclick="sendCmd('mở thvl1')">THVL1 HD<small>Kênh #9</small></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="stitle"><span>⚽ Lịch Bóng Đá Trực Tiếp &amp; Ứng Dụng Phòng Khách</span><span class="hi">Cinema Glass 1:1</span></div>
+    <div class="app-grid" style="margin-bottom:9px">
+      <div class="tile-app tile-yt" onclick="sendCmd('mở youtube')"><span class="ico">▶️</span>YouTube</div>
+      <div class="tile-app tile-duytv" onclick="projectHome()"><span class="ico">📺</span>DUYTV 4K</div>
+      <div class="tile-app" onclick="act({type:'tab',idx:2},'Phim Chiếu Rạp')"><span class="ico">🎬</span>Phim Chiếu Rạp</div>
+      <div class="tile-app" onclick="act({type:'tab',idx:3},'Phim Bộ & Lẻ')"><span class="ico">🎞</span>Phim Bộ &amp; Lẻ</div>
+      <div class="tile-app" onclick="act({type:'tab',idx:1},'Bảng 47 Kênh')"><span class="ico">📡</span>Bảng 47 Kênh</div>
+      <div class="tile-app" onclick="sendCmd('mở youtube 4k')"><span class="ico">🎵</span>Nhạc &amp; 4K/8K</div>
+      <div class="tile-app" onclick="act({type:'play_football'},'Đá Banh Live')"><span class="ico">⚽</span>Đá Banh Live</div>
+      <div class="tile-app" onclick="document.getElementById('perTvMgmt').scrollIntoView({behavior:'smooth'})"><span class="ico">⚙️</span>Cài Đặt &amp; BT</div>
     </div>
   </div>
 
@@ -744,8 +828,8 @@ button:active{transform:scale(.97);background:var(--blue)}
     <button class="btn-ok" style="width:100%;padding:13px;font-size:14.5px" onclick="runWifiRamTurbo()">🚀 Tối Ưu Wi-Fi Kịch Trần (802.11ax 2x2) &amp; Nạp Ấm RAM Hyper-Cache</button>
   </div>
 
-  <div class="card">
-    <div class="stitle"><span>7. Tinh Chỉnh Remote Bluetooth · Âm Thanh Bose · Phone Mesh · Router</span><span class="hi">Đồng bộ 1:1 với LuCI</span></div>
+  <div class="card" id="perTvMgmt">
+    <div class="stitle"><span>7. Quản Lý Riêng Tivi Đang Chọn (Remote Bluetooth · Loa Bluetooth/Bose · Mesh · Router)</span><span class="hi" id="mgmtTvLabel">$safeTv</span></div>
     <div class="ai-bar" style="margin-bottom:8px">
       <input id="tvAliasInput" type="text" placeholder="Đổi tên Tivi đang chọn (vd: Phòng Ngủ Tầng 2)...">
       <button class="btn-cyan" style="padding:10px 14px" onclick="renameSelectedTv()">✏️ Lưu Tên</button>
@@ -842,6 +926,46 @@ async function runWifiRamTurbo() {
   setToast('🚀 Đang chuyển vùng BSSID 5GHz mạnh nhất, khóa 2x2 Hi-Perf & nạp ấm RAM Hyper-Cache...');
   await act({ type: 'wifi_ram_turbo' }, 'Tối ưu Wi-Fi & Nạp ấm RAM');
   setTimeout(pollStatus, 1600);
+}
+
+function updateCinemaClock() {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const elC = document.getElementById('heroClock');
+  if (elC) elC.textContent = hh + ':' + mm;
+  const days = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+  const elD = document.getElementById('heroDate');
+  if (elD) elD.textContent = days[now.getDay()] + ', ' + now.getDate() + '/' + (now.getMonth() + 1) + '/' + now.getFullYear() + ' · DuyTV Cinema Glass';
+  const tet = new Date('2027-02-06T00:00:00+07:00').getTime() - now.getTime();
+  const elT = document.getElementById('tetCountdown');
+  if (elT) {
+    if (tet > 0) {
+      const dd = Math.floor(tet / 86400000);
+      const hr = Math.floor((tet % 86400000) / 3600000);
+      const mn = Math.floor((tet % 3600000) / 60000);
+      elT.textContent = dd + ' ngày ' + hr + ' giờ ' + mn + ' phút';
+    } else {
+      elT.textContent = 'Chúc Mừng Năm Mới!';
+    }
+  }
+}
+setInterval(updateCinemaClock, 10000);
+updateCinemaClock();
+
+function addCustomTvTab() {
+  const el = document.getElementById('addTvIp');
+  const ip = (el && el.value || '').trim();
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) { setToast('⚠️ Nhập đúng địa chỉ IPv4 LAN của Tivi / Box'); return; }
+  el.value = '';
+  activeTv = ip;
+  if (!rooms.some(r => r.ip === ip)) {
+    rooms.push({ ip, name: 'TV ' + ip, alias: '', label: 'TV ' + ip, reachable: false, duytv_online: false, is_active: true, remote_name: '' });
+  }
+  const b = document.getElementById('activeTvBadge'); if (b) b.textContent = ip;
+  const m = document.getElementById('mgmtTvLabel'); if (m) m.textContent = ip;
+  renderRooms();
+  act({ type: 'select_tv', tvIp: ip, projectHome: true }, 'Mở Tab Tivi ' + ip);
 }
 
 function renameSelectedTv() {
