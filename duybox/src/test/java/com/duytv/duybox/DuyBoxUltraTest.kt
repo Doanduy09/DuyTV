@@ -2143,7 +2143,8 @@ class DuyBoxUltraTest {
         val hMc1 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap, 0, 1, mc1)
         val hMc2 = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap, 0, 1, mc2)
         assertTrue(hNoCursor != hMc1)
-        assertTrue(hMc1 != hMc2)
+        // Moving/hovering mouse MUST NOT invalidate CastV2 frame hash (prevents Default Media Receiver black flash on TV!)
+        assertEquals(hMc1, hMc2)
         val hNoAi = com.duytv.duybox.engine.DuyBoxTvPresentationEngine.computeStructuralFrameHash(snap.copy(aiConciergeCard = null), 0, 1, mc1)
         assertTrue(hMc1 != hNoAi)
 
