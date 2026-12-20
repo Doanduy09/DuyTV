@@ -2814,6 +2814,18 @@ class DuyBoxUltraTest {
         assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/web/auth"))
         assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/proxy?url=http://1.1.1.1"))
         assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/local/abc"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isAllowedPeerProxyPathPure("/bt/devices.json"))
+        // 7. Strict Exclusive 1-to-1 Bluetooth Device Lock (prevents speaker/remote leaking to another TV!)
+        val bose = com.duytv.duybox.engine.DuyBoxWebControlCenter.LockedBtDevice("aa:bb:cc:11:22:33", "Loa Bose", "SPEAKER")
+        val lock1 = com.duytv.duybox.engine.DuyBoxWebControlCenter.assignExclusiveBtDevicePure(emptyMap(), "192.168.1.169", bose)
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isBtDeviceAllowedForTvPure(lock1, "AA:BB:CC:11:22:33", "192.168.1.169"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isBtDeviceAllowedForTvPure(lock1, "AA:BB:CC:11:22:33", "192.168.1.218"))
+        val lock2 = com.duytv.duybox.engine.DuyBoxWebControlCenter.assignExclusiveBtDevicePure(lock1, "192.168.1.218", bose)
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isBtDeviceAllowedForTvPure(lock2, "AA:BB:CC:11:22:33", "192.168.1.169"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isBtDeviceAllowedForTvPure(lock2, "AA:BB:CC:11:22:33", "192.168.1.218"))
+        assertEquals(0, lock2["192.168.1.169"].orEmpty().size)
+        val lock3 = com.duytv.duybox.engine.DuyBoxWebControlCenter.removeBtDeviceLockPure(lock2, "aa:bb:cc:11:22:33")
+        assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isBtDeviceAllowedForTvPure(lock3, "AA:BB:CC:11:22:33", "192.168.1.169"))
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
     }
 }
