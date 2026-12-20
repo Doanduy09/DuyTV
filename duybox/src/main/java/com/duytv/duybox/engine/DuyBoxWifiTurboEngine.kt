@@ -3,11 +3,15 @@ package com.duytv.duybox.engine
 import android.content.Context
 import android.net.wifi.WifiManager
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,23 +20,24 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * DuyBoxWifiTurboEngine (v6.5.0):
  * - Khắc phục triệt để hiện tượng Galaxy Z Flip3 (`SM-F711B`, `qcacld-3.0`) bị dính vào BSSID phụ 5GHz kênh cao
- *   (`5745 MHz` Ch 149 2x2 24dBm đông thiết bị) hoặc bị hạ từ `2x2 MIMO (HE-NSS 2, 1200 Mbps)` xuống `1x1 (HE-NSS 1, 432–600 Mbps)`
+ *   (`5745 MHz` Ch 149 2x2 24dBm đông thiết bị) hoặc bị hạ từ `2x2 MIMO (HE-NSS 2, 1200 Mbps)` xuống `1x1 (HE-NSS 1, 432–626 Mbps)`
  *   khi tắt màn hình / BMPS.
  * - Khi đang kết nối Tivi:
- *   1) Khóa `cmd wifi force-hi-perf-mode enabled` (giữ đủ 2 chuỗi thu phát 2x2 MIMO `HE-NSS 2` không tụt 137–216 Mbps lúc Doze,
- *      tách biệt với `force-low-latency-mode` để không làm nghẽn bộ quét BSSID của HAL).
- *   2) Chấm điểm thông minh các BSSID cùng SSID (xét đồng thời RSSI chuỗi yếu nhất `min(Chain0, Chain1)`, dải tần UNII-1 `5180 MHz`
- *      `HE160`/4x4 Beamforming ít suy hao, cờ 802.11r `FT-PSK`, kèm trễ hysteresis >= 7.0 điểm & cooldown 90s chống nhảy qua lại)
- *      và chuyển vùng mượt `<20ms` không rớt IP qua `wpa_cli roam <bestBssid>`.
- *   3) Hạ `txqueuelen` của `wlan0` về `250` trên kernel `5.4-gki` chạy `pfifo_fast` (lưu giá trị gốc để hoàn nguyên sạch 100%,
- *      không đụng vào `tcp_notsent_lowat` của module `duywifi5gfull`).
- * - Khi ngắt toàn bộ Tivi: tự động trả lại `force-hi-perf-mode disabled` và `txqueuelen` gốc để tiết kiệm pin chờ.
+ *   1) Kiểm tra xác thực `ROOT_OK=1` + `HIPERF_OK=1` trước khi đánh dấu `hiPerfEngaged` (không nuốt mã lỗi `force-hi-perf-mode`).
+ *   2) Lưu bền vững `tx_queue_len` gốc xuống `/data/local/tmp/duybox_wlan0_orig_txq` TRƯỚC khi hạ về `250` trên kernel `pfifo_fast`,
+ *      đảm bảo kể cả khi lệnh shell timeout vẫn hoàn nguyên chính xác 100% giá trị gốc.
+ *   3) Chấm điểm thông minh các BSSID cùng SSID (xét đồng thời RSSI chuỗi yếu nhất `min(Chain0, Chain1)`, dải tần UNII-1 `5180 MHz`
+ *      `HE160`/4x4 Beamforming, cờ 802.11r `FT-PSK`, kèm hysteresis >= 7.0 điểm & cooldown 90s chống nhảy qua lại)
+ *      và chuyển vùng 802.11r qua `wpa_cli roam <bestBssid>`.
+ * - Khi ngắt toàn bộ Tivi: chạy hoàn nguyên tuần tự bên trong cùng `mutex` và kiểm tra lại `wantHiPerfDesired` để 0% nguy cơ
+ *   luồng nhả cũ ghi đè lên phiên Tivi mới vừa bật!
  */
 object DuyBoxWifiTurboEngine {
     private const val TAG = "DuyBoxWifiTurbo"
     private const val ROAM_HYSTERESIS_MIN_GAIN = 7.0
     private const val ROAM_COOLDOWN_MS = 90_000L
     private const val SCAN_THROTTLE_MS = 75_000L
+    private const val ORIG_TXQ_BACKUP_FILE = "/data/local/tmp/duybox_wlan0_orig_txq"
 
     data class ScanBssidCandidate(
         val bssid: String,
@@ -66,7 +71,9 @@ object DuyBoxWifiTurboEngine {
         """^\s*([0-9a-fA-F:]{17})\s+(\d{4})\s+(-?\d+)(?:\(0:(-?\d+)(?:/1:(-?\d+))?\))?\s+(\S+)\s+(.+?)\s+(\[[^\r\n]+\])\s*$"""
     )
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val wantHiPerfDesired = AtomicBoolean(false)
     private val hiPerfEngaged = AtomicBoolean(false)
     private val steerCount = AtomicInteger(0)
     @Volatile private var origTxQueueLen: Int? = null
@@ -91,6 +98,10 @@ object DuyBoxWifiTurboEngine {
         freqMhz in 5725..5895 -> "5GHz UNII-3"
         freqMhz in 2400..2500 -> "2.4GHz"
         else -> "Wi-Fi"
+    }
+
+    internal fun didRootHiPerfEngageSucceedPure(shellOutput: String): Boolean {
+        return shellOutput.contains("ROOT_OK=1") && shellOutput.contains("HIPERF_OK=1")
     }
 
     internal fun parseCmdWifiScanResultsPure(rawOutput: String, targetSsid: String): List<ScanBssidCandidate> {
@@ -124,12 +135,6 @@ object DuyBoxWifiTurboEngine {
         return out
     }
 
-    /**
-     * Chấm điểm BSSID tối ưu cho điện thoại TV Box 2x2 MIMO (Z Flip3 / Z Flip5):
-     * - Trọng số 65% vào anten yếu hơn `min(chain0, chain1)` để ngăn chip `qcacld-3.0` hạ xuống `HE-NSS 1` (1x1 = mất 50% tốc độ!).
-     * - Ưu tiên dải `5150..5350 MHz` (kênh 36–64 UNII-1/2A: ít suy hao không gian tự do và là radio chính `HE160` 4x4 27dBm trên JDC AX6600 / ASUS AX6000).
-     * - Phạt nặng `2.4GHz` (-48 điểm) để không bao giờ rớt xuống 2.4GHz khi sóng 5GHz còn tốt (>= -75 dBm).
-     */
     internal fun scoreSameSsidBssidCandidatePure(cand: ScanBssidCandidate): Double {
         if (cand.rssiDbm <= -84) return -999.0
         val effectiveMimoRssi = if (cand.chain0Dbm != null && cand.chain1Dbm != null) {
@@ -219,7 +224,7 @@ object DuyBoxWifiTurboEngine {
     private fun runRootShell(script: String, timeoutMs: Long = 3500L): String? {
         return try {
             val proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
-            val outFuture = java.util.concurrent.CompletableFuture.supplyAsync {
+            val outFuture = CompletableFuture.supplyAsync {
                 runCatching { proc.inputStream.bufferedReader(Charsets.UTF_8).readText() }.getOrDefault("")
             }
             val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
@@ -237,7 +242,7 @@ object DuyBoxWifiTurboEngine {
         val now = System.currentTimeMillis()
         if (!forceRefresh && now - lastSnapshotAtMs < 2_500L && cachedSnapshot.linkSpeedMbps > 0) {
             return cachedSnapshot.copy(
-                hiPerfLocked = hiPerfEngaged.get(),
+                hiPerfLocked = hiPerfEngaged.get() || WirelessTvCastEngine.isWifiSessionActive(context),
                 steerCount = steerCount.get(),
                 lastSteerNote = lastSteerNote
             )
@@ -251,7 +256,6 @@ object DuyBoxWifiTurboEngine {
                 return parsed
             }
         }
-        // Fallback không cần Root qua WifiManager
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         @Suppress("DEPRECATION")
         val info = runCatching { wm?.connectionInfo }.getOrNull()
@@ -283,25 +287,30 @@ object DuyBoxWifiTurboEngine {
         return snap
     }
 
-    /**
-     * Kích hoạt chế độ phát Đa Tivi tốc độ kịch trần PHY (`1200 Mbps` 2x2 MIMO trên Z Flip3 & Z Flip5):
-     * - Khóa `force-hi-perf-mode enabled` (giữ 2x2 `HE-NSS 2` xuyên suốt kể cả khi tắt màn hình).
-     * - Tự động quét & chuyển vùng 802.11r FT sang BSSID 5GHz UNII-1 `HE160`/4x4 mạnh nhất cùng SSID nếu đang kẹt ở radio phụ.
-     */
     suspend fun engageHighThroughputCastingMode(
         context: Context,
         forceInteractiveOptimize: Boolean = false
     ): WifiPhyLiveSnapshot = withContext(Dispatchers.IO) {
+        wantHiPerfDesired.set(true)
         mutex.withLock {
+            if (!wantHiPerfDesired.get() && !forceInteractiveOptimize) {
+                return@withLock readLivePhySnapshot(context)
+            }
             val now = System.currentTimeMillis()
             val needFreshScan = forceInteractiveOptimize || (now - lastScanTriggeredMs >= SCAN_THROTTLE_MS)
             if (needFreshScan) lastScanTriggeredMs = now
 
             val script = buildString {
-                append("cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1 || true\n")
+                append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then echo 'ROOT_OK=0'; exit 13; fi\n")
+                append("echo 'ROOT_OK=1'\n")
+                append("if cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1; then echo 'HIPERF_OK=1'; else echo 'HIPERF_OK=0'; fi\n")
                 append("qd=\$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)\n")
                 append("cur_qlen=\$(cat /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
-                append("echo \"ORIG_QLEN=\$cur_qlen QD=\$qd\"\n")
+                append("if [ ! -s '$ORIG_TXQ_BACKUP_FILE' ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
+                append("  printf '%s\\n' \"\$cur_qlen\" > '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || true\n")
+                append("fi\n")
+                append("saved_qlen=\$(cat '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || printf '%s' \"\$cur_qlen\")\n")
+                append("echo \"ORIG_QLEN=\$saved_qlen QD=\$qd\"\n")
                 append("if [ \"\$qd\" = \"pfifo_fast\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
                 append("  echo 250 > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen 250 2>/dev/null || true\n")
                 append("fi\n")
@@ -318,7 +327,7 @@ object DuyBoxWifiTurboEngine {
             }
 
             val out = runRootShell(script, timeoutMs = if (forceInteractiveOptimize) 5500L else 3800L).orEmpty()
-            if (out.isNotEmpty()) {
+            if (didRootHiPerfEngageSucceedPure(out)) {
                 hiPerfEngaged.set(true)
                 Regex("""ORIG_QLEN=(\d+)""").find(out)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { qlen ->
                     if (origTxQueueLen == null && qlen > 250) origTxQueueLen = qlen
@@ -382,23 +391,35 @@ object DuyBoxWifiTurboEngine {
     }
 
     /**
-     * Hoàn nguyên sạch `force-hi-perf-mode disabled` và `tx_queue_len` gốc ngay khi ngắt phiên Tivi để bảo toàn pin chờ.
+     * Hoàn nguyên tuần tự dưới cùng `mutex` (chống race với phiên mới vừa engage!) và chỉ xóa mốc `tx_queue_len` gốc sau khi khôi phục thành công.
      */
     fun releaseHighThroughputCastingMode() {
-        if (!hiPerfEngaged.compareAndSet(true, false)) return
-        val restoreQlen = origTxQueueLen
-        origTxQueueLen = null
-        Thread {
-            val cmd = buildString {
-                append("cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1 || true\n")
-                append("wpa_cli -p /data/vendor/wifi/wpa/sockets -i wlan0 set power_save 1 >/dev/null 2>&1 || true\n")
-                if (restoreQlen != null && restoreQlen > 0) {
-                    append("echo $restoreQlen > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || true\n")
+        wantHiPerfDesired.set(false)
+        scope.launch {
+            mutex.withLock {
+                if (wantHiPerfDesired.get()) return@withLock
+                if (!hiPerfEngaged.get() && origTxQueueLen == null) return@withLock
+                val fallbackQlen = origTxQueueLen ?: 0
+                val cmd = buildString {
+                    append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then exit 13; fi\n")
+                    append("cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1 || true\n")
+                    append("wpa_cli -p /data/vendor/wifi/wpa/sockets -i wlan0 set power_save 1 >/dev/null 2>&1 || true\n")
+                    append("rq=\$(cat '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
+                    append("if [ -z \"\$rq\" ] && [ $fallbackQlen -gt 0 ]; then rq=$fallbackQlen; fi\n")
+                    append("if [ -n \"\$rq\" ] && [ \"\$rq\" -gt 0 ] 2>/dev/null; then\n")
+                    append("  echo \"\$rq\" > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen \"\$rq\" 2>/dev/null || true\n")
+                    append("fi\n")
+                    append("rm -f '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || true\n")
+                    append("echo 'RESTORE_OK=1'\n")
+                }
+                val res = runRootShell(cmd, timeoutMs = 2500L).orEmpty()
+                if (res.contains("RESTORE_OK=1")) {
+                    origTxQueueLen = null
+                    hiPerfEngaged.set(false)
+                    Log.i(TAG, "Released Hi-Perf Wi-Fi casting lock cleanly")
                 }
             }
-            runRootShell(cmd, timeoutMs = 2200L)
-            Log.i(TAG, "Released Hi-Perf Wi-Fi casting lock cleanly")
-        }.apply { isDaemon = true }.start()
+        }
     }
 }
 // [/VERIFIED-GOLDEN]

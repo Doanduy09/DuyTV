@@ -4012,6 +4012,7 @@ private fun SmartTvRemoteContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val phoneIp = remember { ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) }
+    val webPin = remember { com.duytv.duybox.engine.DuyBoxWebControlCenter.getOrCreateWebPairingPin(context) }
     Column(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.SpaceBetween
@@ -4130,15 +4131,16 @@ private fun SmartTvRemoteContent(
             SmallBtn("⏰ Hẹn giờ") { onOpenTimers() }
             SmallBtn("🎬 Kho Phim") { onOpenMovies() }
             SmallBtn("▶️ YouTube") { onOpenYouTube() }
-            SmallBtn(if (phoneIp != null) "🌐 Web TV ($phoneIp:8899/web)" else "🌐 Web Đa Tivi") {
+            SmallBtn(if (phoneIp != null) "🌐 Web TV ($phoneIp:8899 · PIN $webPin)" else "🌐 Web Đa Tivi (PIN $webPin)") {
                 ZeroAppTvCasterEngine.ensureServerRunning(context)
                 val ip = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: "127.0.0.1"
-                val url = "http://$ip:${ZeroAppTvCasterEngine.PROXY_PORT}/web"
+                val key = com.duytv.duybox.engine.DuyBoxWebControlCenter.getOrCreateWebAccessKey(context)
+                val url = "http://$ip:${ZeroAppTvCasterEngine.PROXY_PORT}/web?k=$key"
                 runCatching {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                     cm?.setPrimaryClip(android.content.ClipData.newPlainText("DuyBox Web Control", url))
                 }
-                Toast.makeText(context, "🌐 Đã chép & mở Trung Tâm Web Đa Tivi: $url", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, "🌐 Đã chép link Web Đa Tivi (hoặc nhập PIN $webPin tại http://$ip:8899/web)", Toast.LENGTH_LONG).show()
                 runCatching {
                     context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
@@ -4992,7 +4994,8 @@ private fun WirelessTvCompanionOverlay(
             }
 
             if (phoneIp != null) {
-                Text("🌐 Web Điều Khiển Đa Tivi (Laptop/iPad/iPhone): http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/web · TV Web Receiver: /tv", color = Color(0xFF93C5FD), fontSize = 11.sp)
+                val pin6 = remember { com.duytv.duybox.engine.DuyBoxWebControlCenter.getOrCreateWebPairingPin(context) }
+                Text("🌐 Web Điều Khiển Đa Tivi: http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/web (Mã PIN: $pin6) · TV Web Receiver: /tv", color = Color(0xFF93C5FD), fontSize = 11.sp)
             }
 
             devices.forEach { dev ->

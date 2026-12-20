@@ -62,6 +62,10 @@ object DuyBoxPhoneMeshEngine {
     fun getForwardedMeshEventCount(): Long = forwardedCount.get()
     fun getReceivedMeshEventCount(): Long = receivedMeshCount.get()
 
+    fun getConfiguredMeshSecret(context: Context): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("mesh_shared_secret", "").orEmpty().trim()
+
     fun readConfig(context: Context): MeshConfig {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val roleStr = sp.getString(KEY_ROLE, MeshRole.MASTER_HUB.code).orEmpty()
@@ -79,19 +83,23 @@ object DuyBoxPhoneMeshEngine {
         role: MeshRole,
         masterHubIp: String = "",
         assignedFloorTvIp: String = "",
-        floorLabel: String = ""
+        floorLabel: String = "",
+        meshSharedSecret: String = ""
     ): MeshConfig {
         val cleanMaster = masterHubIp.trim()
         val cleanTv = assignedFloorTvIp.trim()
         val cleanLabel = floorLabel.trim().ifEmpty {
             if (role == MeshRole.MASTER_HUB) "Tầng Trệt (Master)" else "Lầu 2 (Vệ Tinh)"
         }
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val ed = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_ROLE, role.code)
             .putString(KEY_MASTER_IP, cleanMaster)
             .putString(KEY_ASSIGNED_TV_IP, cleanTv)
             .putString(KEY_FLOOR_LABEL, cleanLabel)
-            .apply()
+        if (meshSharedSecret.isNotBlank()) {
+            ed.putString("mesh_shared_secret", meshSharedSecret.trim())
+        }
+        ed.apply()
         if (role == MeshRole.MASTER_HUB && DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(cleanMaster)) {
             DuyBoxRouterRelayEngine.registerPeerLanNode(cleanMaster, makePreferred = false)
         }
@@ -282,9 +290,11 @@ object DuyBoxPhoneMeshEngine {
             .toRequestBody("application/json; charset=utf-8".toMediaType())
 
         return try {
+            val secret = getConfiguredMeshSecret(context)
             val req = Request.Builder()
                 .url("http://$masterIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tv/action")
                 .header("X-DuyBox-Client", "tv-os")
+                .apply { if (secret.isNotEmpty()) header("X-DuyBox-Mesh-Token", secret) }
                 .post(payload)
                 .build()
             val ok = meshFastClient.newCall(req).execute().use { it.isSuccessful }
@@ -306,9 +316,11 @@ object DuyBoxPhoneMeshEngine {
             .toString()
             .toRequestBody("application/json; charset=utf-8".toMediaType())
         return try {
+            val secret = getConfiguredMeshSecret(context)
             val req = Request.Builder()
                 .url("http://$masterIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tv/action")
                 .header("X-DuyBox-Client", "tv-os")
+                .apply { if (secret.isNotEmpty()) header("X-DuyBox-Mesh-Token", secret) }
                 .post(relayed)
                 .build()
             val ok = meshFastClient.newCall(req).execute().use { it.isSuccessful }

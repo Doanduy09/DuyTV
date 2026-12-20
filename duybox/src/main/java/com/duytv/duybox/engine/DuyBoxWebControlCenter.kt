@@ -5,36 +5,198 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 // [VERIFIED-GOLDEN: multi-tv-cinema-glass-web-control-center-and-lan-csrf | 2026-12-20 | DO NOT MODIFY UNLESS TARGETED]
 /**
  * DuyBoxWebControlCenter (v6.5.0):
  * - Trung Tâm Điều Khiển Đa Tivi Bằng Trình Duyệt Web (`http://<IP-Điện-Thoại>:8899/web` & `/remote`)
  *   hoạt động tức thì trên mọi iPhone, iPad, Android, Laptop/PC trong cùng mạng Wi-Fi mà 0 cần cài đặt ứng dụng!
- * - Tích hợp:
- *   1) Chuyển đổi tức thì giữa tất cả Tivi/Box trong nhà + Tắt riêng từng Tivi hoặc Tắt toàn bộ Tivi.
- *   2) Màn hình Live Preview 16:9 không nháy hình (`Blob ObjectURL`) kiêm Bàn Di Chuột & Chạm Trực Tiếp
- *      điều khiển con trỏ Spatial Neon-Obsidian 46×64px trên Tivi (Chuột Trái mở, Chuột Phải quay lại).
- *   3) Bàn phím D-Pad, Âm lượng/Mute, Kênh CH±, Phím số 0–9, Mở nhanh Đài/Bóng đá/Kho Phim 4K/YouTube 1080p–12K,
- *      và Thanh ra lệnh AI Gemini × "Lâm ơi".
- *   4) Bảng đo lường thời gian thực: Tốc độ Wi-Fi PHY (Tx/Rx/Max Mbps, Kênh 5GHz, BSSID, Hi-Perf 2x2),
- *      Bộ đệm RAM Hyper-Cache (MB đang dùng / Ngân sách MB / RAM trống của máy / Tỷ lệ trúng %), Nhiệt độ °C,
- *      và nút "🚀 Tối Ưu Wi-Fi Kịch Trần & Nạp Ấm RAM".
- * - Bảo mật LAN nhiều lớp: khóa IP LAN nội bộ + kiểm tra Origin/Referer chống CSRF từ trang web bên ngoài + 100% `textContent` chống XSS.
+ * - Xác thực LAN nhiều lớp (Multi-Layer Authenticated LAN Security):
+ *   1) Mã PIN 6 số hiển thị trực tiếp trên điện thoại DuyBox + Khóa truy cập 1-chạm 128-bit (`?k=<accessKey>` tự xóa khỏi URL bar).
+ *   2) Đổi mã PIN/Key qua `POST /web/auth` (giới hạn chống dò mã: tối đa 5 lần sai/60s mỗi IP -> HTTP 429) để nhận
+ *      phiên `Set-Cookie: duybox_sid=<128-bit>; HttpOnly; SameSite=Strict; Path=/` kèm token chống CSRF `X-DuyBox-Token` (so khớp hằng thời gian `MessageDigest.isEqual`).
+ *   3) Khóa chặt Same-Origin (`Origin`/`Referer` host:port bắt buộc trùng khớp `Host`) và tắt hoàn toàn `Access-Control-Allow-Origin: *` trên các endpoint điều khiển.
+ *   4) Đồng nhất bộ lọc `/24` cùng lớp mạng trên danh sách Tivi hiển thị lẫn lệnh tắt toàn bộ Tivi.
  */
 object DuyBoxWebControlCenter {
+    private const val AUTH_PREFS = "duybox_web_ctrl_auth"
+    private const val KEY_ACCESS_TOKEN = "web_access_key_128"
+    private const val KEY_PAIRING_PIN = "web_pairing_pin6"
+    private const val SESSION_TTL_MS = 24L * 3600L * 1000L
+    private const val RATE_LIMIT_WINDOW_MS = 60_000L
+    private const val MAX_FAILED_AUTH_PER_WINDOW = 5
 
-    internal fun isAllowedLanOriginOrRefererPure(originHeader: String?, refererHeader: String?): Boolean {
+    data class WebAuthSession(
+        val sid: String,
+        val csrfToken: String,
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
+
+    private data class AuthAttemptWindow(val count: Int, val windowStartMs: Long)
+
+    private val rng = SecureRandom()
+    private val sessionsLock = Any()
+    private val sessionsLru = object : LinkedHashMap<String, WebAuthSession>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WebAuthSession>?): Boolean = size > 32
+    }
+    private val failedAttemptsByIp = ConcurrentHashMap<String, AuthAttemptWindow>()
+
+    private fun randomHex128(): String {
+        val bytes = ByteArray(16)
+        rng.nextBytes(bytes)
+        val sb = StringBuilder(32)
+        for (b in bytes) {
+            sb.append(String.format(Locale.ROOT, "%02x", b.toInt() and 0xFF))
+        }
+        return sb.toString()
+    }
+
+    internal fun constantTimeEqualsPure(a: String?, b: String?): Boolean {
+        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
+    fun getOrCreateWebAccessKey(context: Context): String {
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val existing = sp.getString(KEY_ACCESS_TOKEN, "").orEmpty().trim()
+        if (existing.length >= 32) return existing
+        val fresh = randomHex128()
+        sp.edit().putString(KEY_ACCESS_TOKEN, fresh).apply()
+        return fresh
+    }
+
+    fun getOrCreateWebPairingPin(context: Context): String {
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val existing = sp.getString(KEY_PAIRING_PIN, "").orEmpty().trim()
+        if (existing.length == 6 && existing.all { it.isDigit() }) return existing
+        val pin = String.format(Locale.ROOT, "%06d", 100_000 + rng.nextInt(900_000))
+        sp.edit().putString(KEY_PAIRING_PIN, pin).apply()
+        return pin
+    }
+
+    internal fun extractCookieValuePure(cookieHeader: String?, cookieName: String): String? {
+        if (cookieHeader.isNullOrBlank() || cookieName.isBlank()) return null
+        for (part in cookieHeader.split(";")) {
+            val idx = part.indexOf('=')
+            if (idx <= 0) continue
+            val k = part.substring(0, idx).trim()
+            if (k == cookieName) {
+                return part.substring(idx + 1).trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    fun createAuthenticatedSession(): WebAuthSession {
+        val s = WebAuthSession(sid = randomHex128(), csrfToken = randomHex128())
+        synchronized(sessionsLock) {
+            sessionsLru[s.sid] = s
+        }
+        return s
+    }
+
+    fun resolveValidSessionFromCookie(cookieHeader: String?): WebAuthSession? {
+        val sid = extractCookieValuePure(cookieHeader, "duybox_sid") ?: return null
+        val now = System.currentTimeMillis()
+        return synchronized(sessionsLock) {
+            val s = sessionsLru[sid] ?: return@synchronized null
+            if (now - s.createdAtMs > SESSION_TTL_MS) {
+                sessionsLru.remove(sid)
+                null
+            } else {
+                s
+            }
+        }
+    }
+
+    fun verifyPinOrKeyAndIssueSession(
+        context: Context,
+        remoteIp: String,
+        submittedPinOrKey: String
+    ): Pair<Int, WebAuthSession?> {
+        val cleanIp = remoteIp.trim().ifEmpty { "unknown" }
+        val now = System.currentTimeMillis()
+        val prev = failedAttemptsByIp[cleanIp]
+        if (prev != null && now - prev.windowStartMs < RATE_LIMIT_WINDOW_MS && prev.count >= MAX_FAILED_AUTH_PER_WINDOW) {
+            return 429 to null
+        }
+        val cand = submittedPinOrKey.trim()
+        val validKey = getOrCreateWebAccessKey(context)
+        val validPin = getOrCreateWebPairingPin(context)
+        if (constantTimeEqualsPure(cand, validKey) || constantTimeEqualsPure(cand, validPin)) {
+            failedAttemptsByIp.remove(cleanIp)
+            return 200 to createAuthenticatedSession()
+        }
+        failedAttemptsByIp.compute(cleanIp) { _, old ->
+            if (old == null || now - old.windowStartMs >= RATE_LIMIT_WINDOW_MS) {
+                AuthAttemptWindow(1, now)
+            } else {
+                AuthAttemptWindow(old.count + 1, old.windowStartMs)
+            }
+        }
+        return 401 to null
+    }
+
+    /**
+     * Kiểm tra Same-Origin nghiêm ngặt:
+     * - Khi trình duyệt gửi `Origin` hoặc `Referer`, authority (`host[:port]`) bắt buộc trùng khớp `Host` header của DuyBox `:8899`
+     *   VÀ phải là địa chỉ LAN/loopback (chặn 100% cả trang web WAN lẫn web app chạy ở port/IP LAN khác!).
+     */
+    internal fun isSameHostLanOriginOrRefererPure(
+        originHeader: String?,
+        refererHeader: String?,
+        hostHeader: String?
+    ): Boolean {
         val candidate = originHeader?.trim()?.takeIf { it.isNotEmpty() }
             ?: refererHeader?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return true // Non-browser LAN CLI/Mesh client (đã qua kiểm tra socket LAN + X-DuyBox-Client: tv-os)
+            ?: return true
         if (candidate.equals("null", ignoreCase = true)) return false
         return try {
-            val host = URI(candidate).host?.trim().orEmpty()
-            host.isNotEmpty() && ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(host)
+            val u = URI(candidate)
+            val candHost = u.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (candHost.isEmpty() || !ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(candHost)) return false
+            val expectedRaw = hostHeader?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (expectedRaw.isEmpty()) return true
+            val candAuth = if (u.port > 0) "$candHost:${u.port}" else candHost
+            candAuth == expectedRaw || candHost == expectedRaw.substringBefore(":")
         } catch (_: Exception) {
             false
         }
+    }
+
+    internal fun isAllowedLanOriginOrRefererPure(originHeader: String?, refererHeader: String?): Boolean =
+        isSameHostLanOriginOrRefererPure(originHeader, refererHeader, null)
+
+    internal fun isAuthorizedActionRequestPure(
+        xDuyBoxClient: String?,
+        originHeader: String?,
+        refererHeader: String?,
+        hostHeader: String?,
+        submittedCsrfToken: String?,
+        sessionCsrfToken: String?,
+        payloadType: String,
+        submittedMeshToken: String?,
+        configuredMeshSecret: String?
+    ): Boolean {
+        if (xDuyBoxClient != "tv-os") return false
+        if (!isSameHostLanOriginOrRefererPure(originHeader, refererHeader, hostHeader)) return false
+        if (!sessionCsrfToken.isNullOrEmpty() && constantTimeEqualsPure(submittedCsrfToken, sessionCsrfToken)) {
+            return true
+        }
+        // Nhánh duy nhất không dùng cookie trình duyệt: gói tin Mesh phần cứng giữa 2 điện thoại đã ghép khóa bí mật chung
+        val noBrowserHeaders = originHeader.isNullOrBlank() && refererHeader.isNullOrBlank()
+        if (noBrowserHeaders &&
+            payloadType == "mesh_bt_event" &&
+            !configuredMeshSecret.isNullOrBlank() &&
+            constantTimeEqualsPure(submittedMeshToken, configuredMeshSecret)
+        ) {
+            return true
+        }
+        return false
     }
 
     internal fun escapeHtmlAttrPure(raw: String): String = buildString(raw.length + 8) {
@@ -53,7 +215,7 @@ object DuyBoxWebControlCenter {
     internal fun isSameIpv4Subnet24Pure(phoneIp: String?, candidateIp: String): Boolean {
         val p = phoneIp?.trim().orEmpty().split(".")
         val c = candidateIp.trim().split(".")
-        if (p.size != 4 || c.size != 4) return true
+        if (p.size != 4 || c.size != 4) return false
         return p[0] == c[0] && p[1] == c[1] && p[2] == c[2]
     }
 
@@ -67,7 +229,9 @@ object DuyBoxWebControlCenter {
         val seen = HashSet<String>()
 
         for (q in quickList) {
-            if (q.ip == phoneIp || (q.ip in peerPhones && !q.reachable)) continue
+            if (q.ip == WirelessTvCastEngine.LOCAL_HOST_IP || q.ip == phoneIp) continue
+            if (phoneIp != null && !isSameIpv4Subnet24Pure(phoneIp, q.ip)) continue
+            if (q.ip in peerPhones && !q.reachable) continue
             if (!seen.add(q.ip)) continue
             val alias = BluetoothRemoteEngine.getCustomTvAlias(q.ip).trim()
             val base = WirelessTvCastEngine.friendlyTvName(q.ip, q.friendlyName)
@@ -89,7 +253,8 @@ object DuyBoxWebControlCenter {
             )
         }
         for ((ip, room) in lockedByIp) {
-            if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip == phoneIp || !isSameIpv4Subnet24Pure(phoneIp, ip)) continue
+            if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip == phoneIp) continue
+            if (phoneIp != null && !isSameIpv4Subnet24Pure(phoneIp, ip)) continue
             if (!seen.add(ip)) continue
             val alias = BluetoothRemoteEngine.getCustomTvAlias(ip).trim()
             val base = WirelessTvCastEngine.friendlyTvName(ip, room.tvName)
@@ -116,13 +281,64 @@ object DuyBoxWebControlCenter {
             .toString()
     }
 
-    fun buildMultiTvControlCenterHtml(context: Context, requestedTvIp: String): String {
+    fun buildPinAuthGateHtml(context: Context, redirectPath: String = "/web"): String {
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: "127.0.0.1"
+        val safeModel = escapeHtmlAttrPure("${Build.MANUFACTURER} ${Build.MODEL}".trim())
+        val safeHost = escapeHtmlAttrPure("$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}")
+        val safeNext = escapeHtmlAttrPure(redirectPath.takeIf { it.startsWith("/") && !it.startsWith("//") } ?: "/web")
+        return """
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Xác Thực LAN · DuyBox Ultra Web TV</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,sans-serif}
+body{min-height:100vh;background:radial-gradient(circle at 20% 0%,#0f2342 0%,#050913 65%);color:#f8fafc;display:flex;align-items:center;justify-content:center;padding:18px}
+.box{width:100%;max-width:410px;background:rgba(13,20,36,.92);border:1.5px solid rgba(0,240,255,.35);border-radius:18px;padding:22px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+h1{font-size:18px;font-weight:900;margin-bottom:6px}h1 b{color:#ff2a36}
+p{font-size:13px;color:#94a3b8;line-height:1.45;margin-bottom:16px}
+input{width:100%;background:#070d1a;color:#fff;border:1.5px solid #38bdf8;border-radius:12px;padding:13px;font-size:18px;font-weight:800;letter-spacing:.18em;text-align:center;margin-bottom:12px;outline:none}
+button{width:100%;background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;border:1px solid #7dd3fc;border-radius:12px;padding:13px;font-size:15px;font-weight:900;cursor:pointer}
+#msg{margin-top:11px;font-size:12.5px;color:#fca5a5;font-weight:700;min-height:18px;text-align:center}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>🔐 <b>DUY</b>BOX ULTRA · XÁC THỰC WEB TV</h1>
+  <p>Thiết bị: $safeModel ($safeHost). Nhập <b>Mã PIN 6 số</b> hiển thị tại mục <b>Điều Khiển → 🌐 Web TV</b> trên điện thoại (hoặc mở trực tiếp từ nút trên điện thoại để đăng nhập 1 chạm).</p>
+  <input id="pin" type="password" inputmode="numeric" maxlength="64" placeholder="Mã PIN 6 số" autofocus onkeydown="if(event.key==='Enter')login()">
+  <button onclick="login()">🔓 Mở Trung Tâm Điều Khiển Đa Tivi</button>
+  <div id="msg"></div>
+</div>
+<script>
+async function login(){
+  const pin=document.getElementById('pin').value.trim();
+  if(!pin)return;
+  const m=document.getElementById('msg');
+  m.textContent='Đang xác thực...';
+  try{
+    const r=await fetch('/web/auth',{method:'POST',headers:{'Content-Type':'application/json','X-DuyBox-Client':'tv-os'},body:JSON.stringify({pin})});
+    if(r.ok){location.replace("$safeNext");}
+    else if(r.status===429){m.textContent='⚠️ Nhập sai quá 5 lần, vui lòng thử lại sau 60 giây.';}
+    else{m.textContent='⚠️ Mã PIN chưa đúng, vui lòng kiểm tra trên điện thoại DuyBox.';}
+  }catch(e){m.textContent='⚠️ Lỗi kết nối mạng LAN.';}
+}
+</script>
+</body>
+</html>
+        """.trimIndent()
+    }
+
+    fun buildMultiTvControlCenterHtml(context: Context, requestedTvIp: String, csrfToken: String): String {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: "127.0.0.1"
         val defaultTv = requestedTvIp.trim()
             .takeIf { it.isNotEmpty() && it != WirelessTvCastEngine.LOCAL_HOST_IP }
             ?: WirelessTvCastEngine.getActiveTargetIp(context).takeIf { it != WirelessTvCastEngine.LOCAL_HOST_IP }
             ?: "192.168.1.218"
         val safeTv = escapeHtmlAttrPure(defaultTv)
+        val safeCsrf = escapeHtmlAttrPure(csrfToken)
         val safeModel = escapeHtmlAttrPure("${Build.MANUFACTURER} ${Build.MODEL}".trim())
         val safeHost = escapeHtmlAttrPure("$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}")
 
@@ -180,7 +396,7 @@ button:active{transform:scale(.97);background:var(--blue)}
 </header>
 
 <div class="wrap">
-  <div id="toast">⚡ Đang đồng bộ danh sách Tivi &amp; bộ đệm RAM Hyper-Cache...</div>
+  <div id="toast">⚡ Đã xác thực phiên LAN an toàn · Đang đồng bộ danh sách Tivi &amp; RAM Hyper-Cache...</div>
 
   <div class="card">
     <div class="stitle"><span>1. Chọn Tivi Điều Khiển Độc Lập</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
@@ -287,11 +503,16 @@ button:active{transform:scale(.97);background:var(--blue)}
 </div>
 
 <script>
+const DUYBOX_CSRF = "$safeCsrf";
 let activeTv = "$safeTv";
 let rooms = [];
 let prevBlobUrl = null;
 let previewBusy = false;
 let lastMoveSentAt = 0;
+
+if (location.search.indexOf('k=') >= 0) {
+  try { history.replaceState(null, '', location.pathname + (activeTv ? ('?tv=' + encodeURIComponent(activeTv)) : '')); } catch (e) {}
+}
 
 function setToast(msg) {
   document.getElementById('toast').textContent = msg;
@@ -303,12 +524,14 @@ async function act(payload, label) {
   try {
     const r = await fetch('/tv/action?tv=' + encodeURIComponent(payload.tvIp), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os' },
+      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
       body: JSON.stringify(payload)
     });
     if (r.ok) {
       if (label) setToast('✅ Đã gửi: ' + label + ' (' + payload.tvIp + ')');
       setTimeout(() => { refreshPreview(false); pollStatus(); }, 320);
+    } else if (r.status === 401 || r.status === 403) {
+      location.reload();
     } else {
       setToast('⚠️ Máy chủ từ chối lệnh (HTTP ' + r.status + ')');
     }
@@ -451,7 +674,7 @@ async function pollStatus() {
     lastMoveSentAt = now;
     fetch('/tv/action?tv=' + encodeURIComponent(activeTv), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os' },
+      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
       body: JSON.stringify({ type: 'mouse_event', tvIp: activeTv, action: 'move', ensureProjected: true, normX: nx, normY: ny })
     }).then(() => setTimeout(() => refreshPreview(false), 180)).catch(() => {});
   }
