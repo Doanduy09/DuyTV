@@ -284,13 +284,23 @@ object DuyBoxTvPresentationEngine {
         activeAppId: String,
         activeContentId: String,
         elapsedSinceLastMediaCastMs: Long,
-        activeMediaTitle: String = ""
+        activeMediaTitle: String = "",
+        activeAppName: String = ""
     ): Boolean {
         if (elapsedSinceLastMediaCastMs in 0L..12_000L) return false
         if (activeContentId.contains("/tvbox-screen.jpg", ignoreCase = true)) return false
         val st = playerState.trim().uppercase(Locale.ROOT)
         if (st in setOf("PLAYING", "BUFFERING", "LOADING", "PAUSED")) return false
-        if (activeAppId.equals(GoogleCastV2Client.APP_YOUTUBE, ignoreCase = true)) return false
+        // Chặn tuyệt đối việc bắn đè lên YouTube Android TV (2C6A6E3D / 233637DE) hoặc bất kỳ ứng dụng thứ 3 nào đang mở trên Tivi!
+        if (activeAppId.equals(GoogleCastV2Client.APP_YOUTUBE, ignoreCase = true) ||
+            activeAppId.equals("2C6A6E3D", ignoreCase = true) ||
+            activeAppName.contains("YouTube", ignoreCase = true)
+        ) return false
+        if (activeAppName.isNotBlank() &&
+            !activeAppName.equals("Backdrop", ignoreCase = true) &&
+            !activeAppName.equals("Idle", ignoreCase = true) &&
+            !activeAppName.equals("Default Media Receiver", ignoreCase = true)
+        ) return false
         if (activeMediaTitle.isNotBlank() && !activeMediaTitle.contains("DUYTV Cinema Glass", ignoreCase = true)) return false
         if (activeAppId.equals(GoogleCastV2Client.APP_DEFAULT_MEDIA_RECEIVER, ignoreCase = true) && st.isEmpty()) return false
         return true
@@ -389,9 +399,11 @@ object DuyBoxTvPresentationEngine {
         val ip = WirelessTvCastEngine.getActiveTargetIp(appCtx)
         if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip.isBlank() || _isPresentationMountedFlow.value) return@withContext
         if (WirelessTvCastEngine.isTvManuallyPoweredOff(ip)) return@withContext
+        val pm = appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm?.isInteractive == false) return@withContext
         val now = System.currentTimeMillis()
         val lastAuto = lastAutoBootIpMap[ip] ?: 0L
-        if (now - lastAuto < 45_000L) return@withContext
+        if (now - lastAuto < 180_000L) return@withContext
 
         val live = GoogleCastV2Client.queryLiveStatusViaCastV2(ip) ?: return@withContext
         if (live.isStandBy) return@withContext
@@ -400,7 +412,8 @@ object DuyBoxTvPresentationEngine {
             activeAppId = live.activeAppId,
             activeContentId = live.contentId,
             elapsedSinceLastMediaCastMs = (now - lastMediaCastMs.get()).coerceAtLeast(0L),
-            activeMediaTitle = live.mediaTitle
+            activeMediaTitle = live.mediaTitle,
+            activeAppName = live.activeAppName
         )
         if (!canAutoShow) return@withContext
 
