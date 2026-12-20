@@ -655,16 +655,34 @@ object DuyAiBrainEngine {
         ) {
             return AiDispatchResult.OpenTvApp(target = "youtube", label = "Trang Chủ YouTube TV")
         }
-        if (folded.contains("youtube 8k") || folded.contains("mo youtube 8k")) {
+        if (folded.contains("youtube 12k") || folded.contains("youtube 16k") || folded.contains("mo youtube 12k") || folded.contains("mo youtube 16k")) {
+            return AiDispatchResult.CastYouTube(
+                url = "https://www.youtube.com/watch?v=7PIji8OubXU",
+                label = "YouTube 12K Ultra HDR 120fps"
+            )
+        }
+        if (folded.contains("youtube 8k") || folded.contains("youtube 4320") || folded.contains("mo youtube 8k")) {
             return AiDispatchResult.CastYouTube(
                 url = "https://www.youtube.com/watch?v=ChOhcHD8fBA",
                 label = "YouTube 8K 60fps HDR"
             )
         }
-        if (folded.contains("youtube 4k") || folded.contains("mo youtube 4k")) {
+        if (folded.contains("youtube 4k") || folded.contains("youtube 2160") || folded.contains("mo youtube 4k")) {
             return AiDispatchResult.CastYouTube(
                 url = "https://www.youtube.com/watch?v=LXb3EKWsInQ",
                 label = "YouTube 4K 60fps HDR"
+            )
+        }
+        if (folded.contains("youtube 2k") || folded.contains("youtube 1440") || folded.contains("youtube qhd") || folded.contains("mo youtube 2k")) {
+            return AiDispatchResult.CastYouTube(
+                url = "https://www.youtube.com/watch?v=es4x5R-rV9s",
+                label = "YouTube 2K QHD 60fps HDR"
+            )
+        }
+        if (folded.contains("youtube full hd") || folded.contains("youtube 1080") || folded.contains("youtube fhd") || folded.contains("mo youtube full hd")) {
+            return AiDispatchResult.CastYouTube(
+                url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ",
+                label = "YouTube Full HD 1080p 60fps"
             )
         }
         val ytCleanCasePreserved = rawAfterWake

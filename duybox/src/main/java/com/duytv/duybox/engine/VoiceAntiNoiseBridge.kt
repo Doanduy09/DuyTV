@@ -1618,9 +1618,11 @@ object VoiceAntiNoiseBridge {
         question: String,
         targetName: String
     ): CommandExecutionOutcome {
-        val liveStatus = WirelessTvCastEngine.pollActiveTvStatus(context)
+        val appCtx = context.applicationContext
+        val targetIp = WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val liveStatus = WirelessTvCastEngine.pollActiveTvStatus(appCtx)
         val brain = PhoneGeminiBridgeEngine.queryGeminiBrain(
-            context = context,
+            context = appCtx,
             userQuestion = question,
             targetTvName = targetName,
             nowPlayingTitle = liveStatus.title
@@ -1629,44 +1631,69 @@ object VoiceAntiNoiseBridge {
             val logs = mutableListOf<String>()
             if (brain.subActions.isNotEmpty()) {
                 for (sub in brain.subActions) {
-                    val m = executeSingleGeminiAction(context, sub.action, sub.query, sub.target)
+                    val m = executeSingleGeminiAction(appCtx, sub.action, sub.query, sub.target)
                     if (m.isNotBlank()) logs.add(m)
                     delay(220L)
                 }
             } else if (brain.action != "chat") {
-                val m = executeSingleGeminiAction(context, brain.action, brain.query, brain.target)
+                val m = executeSingleGeminiAction(appCtx, brain.action, brain.query, brain.target)
                 if (m.isNotBlank()) logs.add(m)
             }
             val spoken = brain.ttsReply.ifBlank {
                 if (logs.isNotEmpty()) "Dạ, Gemini đã thực hiện yêu cầu trên $targetName cho anh ạ."
                 else "Dạ, em đã xử lý yêu cầu của anh ạ."
             }
+            if (brain.action == "chat") {
+                DuyBoxTvPresentationEngine.publishAiConciergeCardToTv(
+                    context = appCtx,
+                    card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                        badge = "✨ GEMINI 2.5 BRAIN · ${targetName.uppercase(Locale.ROOT)}",
+                        question = question,
+                        answerBody = spoken,
+                        bulletHighlights = listOf("📺 Phòng đang điều khiển: $targetName")
+                    ),
+                    explicitTargetIp = targetIp,
+                    projectNowIfNotPlayingVideo = DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(targetIp)
+                )
+            }
             val banner = if (logs.isNotEmpty()) "✨ Gemini: $spoken (${logs.joinToString(" · ")})" else "✨ Gemini: $spoken"
             return CommandExecutionOutcome(uiBanner = banner, spokenReply = spoken)
         }
 
-        // Khi màn hình điện thoại đang TẮT ĐEN 0-nit (chế độ Headless TV Box), KHÔNG tự mở giao diện trên điện thoại đang tối,
-        // mà chiếu thông báo & trả lời giọng nói lịch sự thẳng ra phòng khách!
         val isScreenOn = try {
-            (context.applicationContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
+            (appCtx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive != false
         } catch (_: Exception) { true }
-        if (!isScreenOn) {
-            val hud = "✨ DuyAI: Đang giữ màn hình ĐT tắt tiết kiệm pin. Anh hỏi Thời tiết, Âm lịch, Bóng đá, Tóm tắt phim, hoặc nhập LAN Ollama để hỏi tự do nhé!"
-            DuyBoxTvPresentationEngine.publishVoiceHudToTv(context, hud, autoClearMs = 6500L)
-            return CommandExecutionOutcome(
-                uiBanner = hud,
-                spokenReply = "Dạ, màn hình điện thoại đang tắt nên em giữ nguyên Tivi cho anh. Anh có thể hỏi thời tiết, âm lịch, lịch bóng đá, tóm tắt phim đang xem, hoặc kết nối AI nội bộ để trò chuyện tự do ạ."
+        val foldedQ = DuyAiBrainEngine.foldVietnamese(question)
+        val explicitlyWantsPhoneGeminiUi = isScreenOn && (
+            foldedQ.contains("tren may") || foldedQ.contains("mo app gemini") || foldedQ.contains("bang app gemini")
             )
+        if (explicitlyWantsPhoneGeminiUi) {
+            val (_, msg) = PhoneGeminiBridgeEngine.handoffQuestionToPhoneGemini(
+                context = appCtx,
+                userQuestion = question,
+                targetTvName = targetName,
+                nowPlayingTitle = liveStatus.title
+            )
+            return CommandExecutionOutcome(uiBanner = msg, spokenReply = "")
         }
 
-        // Không cần API Key: chuyển thẳng sang ứng dụng Google Gemini chính chủ cài sẵn trên điện thoại!
-        val (_, msg) = PhoneGeminiBridgeEngine.handoffQuestionToPhoneGemini(
-            context = context,
+        // Trợ lý Cognitive TV AI Concierge 0-Key: hoạt động mượt 100% cả khi TẮT lẫn MỞ màn hình điện thoại,
+        // chiếu thẳng Bảng Visual AI Card 2.5K lên màn hình Tivi + đọc giọng nói tiếng Việt!
+        val concierge = PhoneGeminiBridgeEngine.synthesizeCognitiveTvConcierge(
+            context = appCtx,
             userQuestion = question,
+            targetTvIp = targetIp,
             targetTvName = targetName,
             nowPlayingTitle = liveStatus.title
         )
-        return CommandExecutionOutcome(uiBanner = msg, spokenReply = "")
+        DuyBoxTvPresentationEngine.publishAiConciergeCardToTv(
+            context = appCtx,
+            card = concierge.card,
+            explicitTargetIp = targetIp,
+            projectNowIfNotPlayingVideo = (targetIp != WirelessTvCastEngine.LOCAL_HOST_IP && (!liveStatus.playing || DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(targetIp)))
+        )
+        DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, concierge.uiBanner, autoClearMs = 8000L)
+        return CommandExecutionOutcome(uiBanner = concierge.uiBanner, spokenReply = concierge.spokenReply)
     }
 
     suspend fun executeGeminiSuggestionOnTv(

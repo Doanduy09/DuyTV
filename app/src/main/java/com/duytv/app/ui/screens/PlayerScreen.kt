@@ -668,7 +668,9 @@ private fun PlayerScreenContent(
     val isMagnet = streamUrl.startsWith("magnet:?")
 
     val exoPlayer = remember(streamUrl) {
-        if (isMagnet) null else createConfiguredExoPlayer(context, streamUrl, isLive, subtitleUrl, resolvedInitialPositionMs)
+        if (isMagnet) null else createConfiguredExoPlayer(context, streamUrl, isLive, subtitleUrl, resolvedInitialPositionMs).also { p ->
+            com.duytv.app.util.AiSuperResolutionEngine.attachAdaptiveRcasIfEligible(context, p, currentTitle)
+        }
     }
 
     // Tự động bật phụ đề thông minh khi xem phim khuya hoặc khi giảm âm lượng nhỏ (< 15%)
@@ -1365,7 +1367,7 @@ private fun PlayerScreenContent(
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 val width = videoSize.width
                 val height = videoSize.height
-                videoResolution = when {
+                val baseRes = when {
                     width >= 11520 || height >= 6480 -> "12K Ultra HD"
                     width >= 7680 || height >= 4320 -> "8K Ultra HD"
                     width >= 5120 || height >= 2880 -> "5K / 6K Ultra HD"
@@ -1375,6 +1377,12 @@ private fun PlayerScreenContent(
                     width >= 1280 || height >= 720 -> "720p HD"
                     else -> if (width > 0) "${width}x${height}" else "Auto HD"
                 }
+                videoResolution = com.duytv.app.util.AiSuperResolutionEngine.formatUpscaledResolutionBadge(
+                    context = context,
+                    sourceWidth = width,
+                    sourceHeight = height,
+                    baseLabel = baseRes
+                )
             }
 
             override fun onPlayerError(error: PlaybackException) {

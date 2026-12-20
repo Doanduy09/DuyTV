@@ -1201,6 +1201,7 @@ object ZeroAppTvCasterEngine {
                     val roomsJson = JSONObject()
                     for (r in BluetoothRemoteEngine.lockedRoomsFlow.value) {
                         val ws = webStateByTvIp[r.tvIp]
+                        val mc = DuyBoxTvPresentationEngine.peekProjectedMouseCursor(r.tvIp)
                         roomsJson.put(
                             r.tvIp,
                             JSONObject()
@@ -1210,6 +1211,11 @@ object ZeroAppTvCasterEngine {
                                 .put("descriptors", org.json.JSONArray(r.lockedRemoteDescriptors.toList()))
                                 .put("media_title", ws?.title.orEmpty())
                                 .put("media_url", ws?.mediaUrl.orEmpty())
+                                .put("dashboard_projected", DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(r.tvIp))
+                                .put("mouse_x", mc?.x?.toInt() ?: -1)
+                                .put("mouse_y", mc?.y?.toInt() ?: -1)
+                                .put("mouse_hover", mc?.hoverLabel.orEmpty())
+                                .put("mouse_zone", mc?.specialZone.orEmpty())
                         )
                     }
                     val dexProf = DuyBoxDexHybridEngine.detectProfile(context, WirelessTvCastEngine.getActiveTargetIp(context))
@@ -1221,10 +1227,18 @@ object ZeroAppTvCasterEngine {
                     val boseJson = JSONObject()
                     GoogleCastV2Client.getExternalSpeakerFullAudioIps().forEach { (k, v) -> boseJson.put(k, v) }
                     val routerEnvMode = if (routerRelayUp) "HOME_OPENWRT_EDGE_RELAY" else "FOREIGN_STANDARD_ROUTER_NAT_OFFLOAD"
+                    val aiSt = DuyBoxAiSuperResAndOsGovernor.snapshotState(context)
                     val json = JSONObject()
                         .put("status", "ok")
                         .put("service", "DuyBox-ZeroApp-Proxy")
                         .put("port", PROXY_PORT)
+                        .put("ai_superres_mode", aiSt.mode.code)
+                        .put("ai_detected_tv_tier", aiSt.detectedTvTier.shortBadge)
+                        .put("ai_target_output_tier", aiSt.targetOutputTier.shortBadge)
+                        .put("ai_scene_genre", aiSt.activeGenre.badgeVi)
+                        .put("ai_hls_upgrades", aiSt.hlsManifestUpgradedCount)
+                        .put("battery_temp_c", aiSt.batteryTempC.toDouble())
+                        .put("thermal_healthy", aiSt.thermalHealthy)
                         .put("local_items", localMediaMap.size)
                         .put("active_proxy_streams", activeProxyStreams.get())
                         .put("total_proxied_bytes", totalProxiedBytes.get())
@@ -1254,6 +1268,7 @@ object ZeroAppTvCasterEngine {
                         .put("mesh_received_count", DuyBoxPhoneMeshEngine.getReceivedMeshEventCount())
                         .put("mesh_satellites", meshSatJson)
                         .put("oled_blackout", DuyBoxTvPresentationEngine.oledBlackoutRemoteModeFlow.value)
+                        .put("phone_ai_summary", PhoneGeminiBridgeEngine.detectInstalledPhoneAi(context).summaryBadge())
                         .put("backdrop_blur_us", DuyBoxTvPresentationEngine.getLastBackdropBlurMicros())
                         .put("backdrop_blur_render_us", DuyBoxTvPresentationEngine.getLastBackdropBlurRenderMicros())
                         .put("auto_screen_off_sec", DuyBoxTvPresentationEngine.getAutoPhoneScreenOffDelaySec(context))
@@ -1486,12 +1501,23 @@ object ZeroAppTvCasterEngine {
                     }
                     val splitMode = params["split"] == "1"
                     val adCleaned = DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(bodyText, currentUrl)
+                    val snap = DuyBoxRouterRelayEngine.readLiveWifiSignalAndGateway(context)
+                    val capBps = DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(snap.rssiDbm, snap.linkSpeedMbps)
+                    val tvIpHint = params["tv"].orEmpty().trim().ifEmpty { WirelessTvCastEngine.getActiveTargetIp(context) }
+                    val tvTier = DuyBoxAiSuperResAndOsGovernor.detectTvResolutionTierPure(
+                        WirelessTvCastEngine.friendlyTvName(tvIpHint, tvIpHint),
+                        tvIpHint
+                    )
+                    val superResSorted = DuyBoxAiSuperResAndOsGovernor.optimizeMasterHlsForTvSuperResPure(
+                        playlistBody = adCleaned,
+                        maxSafeBitrateBps = if (splitMode) Long.MAX_VALUE / 4 else capBps,
+                        tvTier = tvTier,
+                        mode = DuyBoxAiSuperResAndOsGovernor.getMode(context)
+                    )
                     val adaptiveReady = if (!splitMode) {
-                        val snap = DuyBoxRouterRelayEngine.readLiveWifiSignalAndGateway(context)
-                        val capBps = DuyBoxRouterRelayEngine.computeMaxSafeProxyBitrateBpsPure(snap.rssiDbm, snap.linkSpeedMbps)
-                        DuyBoxRouterRelayEngine.capMasterHlsVariantsByWifiPure(adCleaned, capBps)
+                        DuyBoxRouterRelayEngine.capMasterHlsVariantsByWifiPure(superResSorted, capBps)
                     } else {
-                        adCleaned
+                        superResSorted
                     }
                     if (!splitMode || ref.isNotBlank()) {
                         extractFirstHlsMediaSegmentUrl(adaptiveReady, currentUrl)?.let { seg0 ->
@@ -1757,7 +1783,10 @@ object ZeroAppTvCasterEngine {
                     val normX = payload.optDouble("normX", -1.0).takeIf { it in 0.0..1.0 }?.toFloat()
                     val normY = payload.optDouble("normY", -1.0).takeIf { it in 0.0..1.0 }?.toFloat()
                     when (evKind) {
-                        "hover" -> if (normX != null && normY != null) {
+                        "hover", "move" -> if (normX != null && normY != null) {
+                            if (!DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(ip) && payload.optBoolean("ensureProjected", false)) {
+                                DuyBoxTvPresentationEngine.projectDashboardToWifiTvNow(appCtx, explicitTargetIp = ip)
+                            }
                             DuyBoxTvPresentationEngine.onExternalMouseHoverNormalized(appCtx, normX, normY, ip)
                         }
                         "delta" -> {
@@ -1774,6 +1803,28 @@ object ZeroAppTvCasterEngine {
                             DuyBoxTvPresentationEngine.onExternalMouseScrollAsync(appCtx, v, ip)
                         }
                     }
+                }
+                "ask_ai_concierge" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+                    val q = payload.optString("question", "").trim().ifBlank { "Gợi ý phim 4K và lịch bóng đá hôm nay" }
+                    val res = PhoneGeminiBridgeEngine.synthesizeCognitiveTvConcierge(
+                        context = appCtx,
+                        userQuestion = q,
+                        targetTvIp = ip,
+                        targetTvName = tvName,
+                        nowPlayingTitle = webStateByTvIp[ip]?.title.orEmpty()
+                    )
+                    DuyBoxTvPresentationEngine.publishAiConciergeCardToTv(
+                        context = appCtx,
+                        card = res.card,
+                        explicitTargetIp = ip,
+                        projectNowIfNotPlayingVideo = payload.optBoolean("projectNow", true)
+                    )
+                    if (payload.optBoolean("speakTts", false) && res.spokenReply.isNotBlank()) {
+                        VoiceAntiNoiseBridge.speakVietnamese(appCtx, res.spokenReply)
+                    }
+                    Log.i(TAG, "AI Concierge on $ip ('$q') -> ${res.uiBanner}")
                 }
                 "play_football" -> {
                     val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)

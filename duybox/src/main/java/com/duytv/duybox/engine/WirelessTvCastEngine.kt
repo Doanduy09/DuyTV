@@ -601,6 +601,8 @@ object WirelessTvCastEngine {
             }
         }
 
+        GoogleCastV2Client.invalidatePersistentSession(cleanIp)
+        DuyBoxTvPresentationEngine.markVideoPlaybackStartedOnCastV2(cleanIp)
         if (CecAndTvControlBridge.sendEsp32CecAction(context, "/api/cec/standby")) {
             anySuccess = true
         }
@@ -1179,7 +1181,8 @@ object WirelessTvCastEngine {
                         val awake = !liveCast.isStandBy
                         VoiceAntiNoiseBridge.noteTvOnlineObservation(awake)
                         if (!awake) {
-                            // Nếu người dùng tự tắt Tivi bằng Remote gốc -> tự hủy hẹn giờ tắt mồ côi
+                            // Nếu Tivi đã chuyển sang Standby -> giải phóng ngay phiên TLS cũ & hủy hẹn giờ tắt mồ côi để lần gọi "Lâm ơi mở Tivi" sau đó kết nối mới 0ms!
+                            GoogleCastV2Client.invalidatePersistentSession(ip)
                             DuyBoxSmartFeaturesEngine.cancelSleepTimer(context)
                         }
                         if (!liveCast.streamType.equals("LIVE", true) && liveCast.contentId.isNotBlank()) {
@@ -1458,18 +1461,29 @@ object WirelessTvCastEngine {
                     mainHandler.post { Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show() }
                 }
                 return
-            } else if (geminiSuggestions.size > 1) {
-                PhoneGeminiBridgeEngine.publishSharedSuggestions(geminiSuggestions)
-                try {
-                    val pickerIntent = Intent(appCtx, com.duytv.duybox.MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            } else if (!sharedText.isNullOrBlank()) {
+                if (geminiSuggestions.size > 1) {
+                    PhoneGeminiBridgeEngine.publishSharedSuggestions(geminiSuggestions)
+                }
+                val card = PhoneGeminiBridgeEngine.buildTvCardFromSharedGeminiText(
+                    sharedText = sharedText,
+                    sharedSubject = sharedSubject,
+                    suggestions = geminiSuggestions,
+                    targetTvName = initialTargetName
+                )
+                mainHandler.post {
+                    Toast.makeText(appCtx, "✨ Đã chiếu bảng trả lời Gemini AI lên $initialTargetName!", Toast.LENGTH_SHORT).show()
+                }
+                bgBeamScope.launch {
+                    if (!isSessionLocked() && isAutoConnectTvEnabled(appCtx)) {
+                        try { tryAutoReconnectSavedTv(appCtx) } catch (_: Exception) {}
                     }
-                    appCtx.startActivity(pickerIntent)
-                } catch (_: Exception) {}
+                    DuyBoxTvPresentationEngine.publishAiConciergeCardToTv(appCtx, card, projectNowIfNotPlayingVideo = true)
+                }
                 return
             }
             mainHandler.post {
-                Toast.makeText(appCtx, "⚠️ Không tìm thấy link video hoặc gợi ý phim để chiếu lên Tivi", Toast.LENGTH_SHORT).show()
+                Toast.makeText(appCtx, "⚠️ Không tìm thấy nội dung để chiếu lên Tivi", Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -1965,6 +1979,9 @@ object WirelessTvCastEngine {
                 cleanUrl.startsWith("http://", ignoreCase = true)
             )
         val isInternalDashboardJpeg = cleanUrl.contains("/tvbox-screen.jpg")
+        if (!isInternalDashboardJpeg && ip != LOCAL_HOST_IP) {
+            DuyBoxAiSuperResAndOsGovernor.noteContentSwitchedOnTv(context, ip, title)
+        }
         val routeDecision = if (!isYt && !isInternalDashboardJpeg && ZeroAppTvCasterEngine.isAllowedPublicUpstreamUrl(cleanUrl)) {
             DuyBoxRouterRelayEngine.resolveOptimalMediaRoute(
                 context = context,

@@ -645,6 +645,11 @@ object DuyBoxSuperIntelligenceEngine {
         val f = DuyAiBrainEngine.foldVietnamese(strippedText)
         if (f.isEmpty()) return null
 
+        // 0. Gemini Vision AI Siêu Phân Giải (1080p -> 2K / 4K / 8K / 12K theo Tivi) & AI Quản Trị Hệ Điều Hành Tivi
+        DuyBoxAiSuperResAndOsGovernor.tryHandleVisionAiVoiceCommand(appCtx, strippedText, targetIp, targetName)?.let {
+            return it
+        }
+
         // A. Google TV Streamer "AI Enhance Dialogue" ("bật rõ lời thoại", "tiếng diễn viên nhỏ quá", "lời thoại khó nghe")
         val asksDialogueClear = f.contains("ro loi thoai") ||
             ((f.contains("loi thoai") || f.contains("tieng noi") || f.contains("tieng nhan vat") || f.contains("tieng dien vien")) &&
@@ -739,22 +744,53 @@ object DuyBoxSuperIntelligenceEngine {
             }
         }
 
-        // D. Thời tiết trực tiếp 0-Key chiếu thẳng HUD 2560x1440 lên Tivi ("thời tiết hôm nay thế nào", "ngoài trời có mưa không")
+        // D. Thời tiết trực tiếp 0-Key chiếu thẳng HUD + Visual AI Card 2560x1440 lên Tivi ("thời tiết hôm nay thế nào", "ngoài trời có mưa không")
         if (f.contains("thoi tiet") || f.contains("nhiet do ngoai troi") || f.contains("troi co mua khong")) {
             val weather = queryRealtimeVietnamWeather(f)
             if (weather != null) {
                 val (hud, spoken) = weather
                 latestInSightOverlayText = hud
                 DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, hud, autoClearMs = 7500L)
+                if (DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(targetIp)) {
+                    val (_, lunarSpoken) = buildVietnameseClockAndLunarSummary()
+                    DuyBoxTvPresentationEngine.publishAiConciergeCardToTv(
+                        context = appCtx,
+                        card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                            badge = "✨ DUYAI × GEMINI THỜI TIẾT · ${targetName.uppercase(Locale.ROOT)}",
+                            question = strippedText,
+                            answerBody = "${hud.removePrefix("🌤️ ")}. ${lunarSpoken.removePrefix("Dạ, ")}",
+                            bulletHighlights = listOf("🌤️ Nguồn thực tế Open-Meteo · Cập nhật trực tiếp cho $targetName"),
+                            actionLabel = "Xem Thời Sự VTV1 HD",
+                            actionCommand = "mở kênh vtv1"
+                        ),
+                        explicitTargetIp = targetIp,
+                        projectNowIfNotPlayingVideo = true
+                    )
+                }
                 return VoiceAntiNoiseBridge.CommandExecutionOutcome(uiBanner = hud, spokenReply = spoken)
             }
         }
 
-        // E. Âm lịch & Giờ Việt Nam chiếu thẳng HUD Tivi ("hôm nay âm lịch ngày mấy", "hôm nay ngày mấy", "mấy giờ rồi")
+        // E. Âm lịch & Giờ Việt Nam chiếu thẳng HUD + Visual AI Card Tivi ("hôm nay âm lịch ngày mấy", "hôm nay ngày mấy", "mấy giờ rồi")
         if (f.contains("am lich") || f.contains("hom nay ngay may") || f.contains("hom nay thu may") || f.contains("may gio roi")) {
             val (hud, spoken) = buildVietnameseClockAndLunarSummary()
             latestInSightOverlayText = hud
             DuyBoxTvPresentationEngine.publishVoiceHudToTv(appCtx, hud, autoClearMs = 7000L)
+            if (DuyBoxTvPresentationEngine.isTvShowingProjectedDashboard(targetIp)) {
+                DuyBoxTvPresentationEngine.publishAiConciergeCardToTv(
+                    context = appCtx,
+                    card = DuyBoxTvPresentationEngine.TvAiConciergeCard(
+                        badge = "✨ DUYAI × GEMINI LỊCH ÂM · ${targetName.uppercase(Locale.ROOT)}",
+                        question = strippedText,
+                        answerBody = spoken.removePrefix("Dạ, "),
+                        bulletHighlights = listOf(hud),
+                        actionLabel = "Mở Kho Phim 4K Mới Nhất",
+                        actionCommand = "vào kho phim"
+                    ),
+                    explicitTargetIp = targetIp,
+                    projectNowIfNotPlayingVideo = true
+                )
+            }
             return VoiceAntiNoiseBridge.CommandExecutionOutcome(uiBanner = hud, spokenReply = spoken)
         }
 

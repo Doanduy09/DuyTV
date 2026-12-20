@@ -91,6 +91,16 @@ object DuyBoxTvPresentationEngine {
         val isSeries: Boolean = false
     )
 
+    data class TvAiConciergeCard(
+        val badge: String = "✨ DUYAI × GEMINI TV",
+        val question: String,
+        val answerBody: String,
+        val bulletHighlights: List<String> = emptyList(),
+        val actionLabel: String = "",
+        val actionCommand: String = "",
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
+
     data class TvDashboardSnapshot(
         val tvName: String = "Tivi Phòng Khách",
         val remoteLabel: String = "Remote Bluetooth · Giọng nói 'Lâm ơi'",
@@ -107,7 +117,8 @@ object DuyBoxTvPresentationEngine {
         val voiceHudBanner: String = "",
         val statusBanner: String = "Sẵn sàng điều khiển bằng Giọng nói 'Lâm ơi' (kể cả tắt màn hình) & Remote Bluetooth",
         val homeRow: Int = 0,
-        val homeCol: Int = 0
+        val homeCol: Int = 0,
+        val aiConciergeCard: TvAiConciergeCard? = null
     )
 
     data class LivingRoomTvApp(
@@ -619,6 +630,11 @@ object DuyBoxTvPresentationEngine {
             return@withContext navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = cleanIp)
         }
         if (norm == "BACK") {
+            if (snap.aiConciergeCard != null) {
+                val cleared = snap.copy(aiConciergeCard = null, clockStr = nowClockStr())
+                updateDashboardSnapshot(appCtx, cleared, triggerZeroAppRefresh = true, explicitTargetIp = cleanIp)
+                return@withContext true to "✨ [$targetName] Đã đóng bảng Trợ lý AI Gemini"
+            }
             return@withContext if (snap.activeTabIdx != 0) {
                 navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = cleanIp)
             } else {
@@ -996,7 +1012,38 @@ object DuyBoxTvPresentationEngine {
             .toString()
     }
 
-    internal fun computeStructuralFrameHash(snap: TvDashboardSnapshot, wpIdx: Int, matchCount: Int): Int {
+    fun publishAiConciergeCardToTv(
+        context: Context,
+        card: TvAiConciergeCard,
+        explicitTargetIp: String? = null,
+        projectNowIfNotPlayingVideo: Boolean = true
+    ) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        val cleanIp = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+        val base = if (cleanIp.isNotEmpty() && cleanIp != WirelessTvCastEngine.LOCAL_HOST_IP) {
+            roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value.copy(
+                tvName = WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp)
+            )
+        } else {
+            _snapshotFlow.value
+        }
+        val next = base.copy(aiConciergeCard = card, clockStr = nowClockStr())
+        updateDashboardSnapshot(appCtx, next, triggerZeroAppRefresh = false, explicitTargetIp = cleanIp)
+        if (projectNowIfNotPlayingVideo && cleanIp.isNotEmpty() && cleanIp != WirelessTvCastEngine.LOCAL_HOST_IP && !_isPresentationMountedFlow.value) {
+            scope.launch {
+                val tvName = WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp)
+                pushDashboardFrameToWifiTv(appCtx, cleanIp, tvName, forceReload = true)
+            }
+        }
+    }
+
+    internal fun computeStructuralFrameHash(
+        snap: TvDashboardSnapshot,
+        wpIdx: Int,
+        matchCount: Int,
+        mc: TvMouseCursor? = null
+    ): Int {
         var h = 17
         h = 31 * h + snap.activeTabIdx
         h = 31 * h + snap.selectedFilterIdx
@@ -1009,6 +1056,9 @@ object DuyBoxTvPresentationEngine {
         h = 31 * h + wpIdx
         h = 31 * h + (if (matchCount > 0) 1 else 0)
         h = 31 * h + snap.cards.size
+        h = 31 * h + (snap.aiConciergeCard?.hashCode() ?: 0)
+        val mcVis = mc != null && mc.visible && (System.currentTimeMillis() - mc.updatedAtMs < 45_000L)
+        h = 31 * h + if (mcVis) (((mc!!.x.toInt() / 12) shl 16) xor (mc.y.toInt() / 12) xor mc.hoverLabel.hashCode()) else -1
         return h
     }
 
@@ -1070,7 +1120,8 @@ object DuyBoxTvPresentationEngine {
     ): Boolean {
         if (targetIp == WirelessTvCastEngine.LOCAL_HOST_IP || targetIp.isBlank()) return false
         val snap = roomSnapshotsByIp[targetIp] ?: _snapshotFlow.value
-        val structHash = computeStructuralFrameHash(snap, activeWallpaperIdx, DuyTvLiveSyncEngine.peekCachedHub().liveMatches.size)
+        val mc = mouseCursorByIp[targetIp]
+        val structHash = computeStructuralFrameHash(snap, activeWallpaperIdx, DuyTvLiveSyncEngine.peekCachedHub().liveMatches.size, mc)
         val now = System.currentTimeMillis()
         val prevHash = lastPushedStructuralHashByIp[targetIp]
         val prevAt = lastPushedAtMsByIp[targetIp] ?: 0L
@@ -1907,7 +1958,15 @@ object DuyBoxTvPresentationEngine {
         val x: Float = 960f,
         val y: Float = 640f,
         val visible: Boolean = false,
-        val updatedAtMs: Long = 0L
+        val updatedAtMs: Long = 0L,
+        val hoverLabel: String = "",
+        val specialZone: String = ""
+    )
+
+    data class MouseHitOutcome(
+        val snapshot: TvDashboardSnapshot,
+        val hoverLabel: String = "",
+        val specialZone: String = ""
     )
 
     private val mouseCursorByIp = java.util.concurrent.ConcurrentHashMap<String, TvMouseCursor>()
@@ -1916,7 +1975,11 @@ object DuyBoxTvPresentationEngine {
     fun getTvMouseCursor(targetTvIp: String): TvMouseCursor? = mouseCursorByIp[targetTvIp.trim()]
 
     /**
-     * Hit-test tọa độ Chuột Máy Tính (1920x1080) trực tiếp lên Màn Hình Phản Chiếu DUYTV Cinema Glass của Tivi:
+     * Hit-test tọa độ Chuột Máy Tính (1920x1080) toàn màn hình lên Màn Hình Phản Chiếu DUYTV Cinema Glass của Tivi:
+     * - Thanh 7 nút Kính góc phải trên (Y = 20..86, X = 1428..1852)
+     * - Bảng Trợ Lý AI Gemini nổi (X = 564..1212, Y = 132..438 khi đang bật)
+     * - Khối Thời Tiết & Đếm Ngược Lễ Tết (X = 1236..1852, Y = 132..438)
+     * - Nút Hero '▶ XEM TRỰC TIẾP' (X = 68..620, Y = 486..542)
      * - Kệ 1 (Y = 558..712): 7 ô Kênh Truyền Hình Trực Tiếp
      * - Kệ 2 (Y = 726..882): 5 ô Lịch Đá Banh Trực Tiếp
      * - Kệ 3 (Y = 894..1058): 7 ô Ứng Dụng Phòng Khách (YouTube, DUYTV, Phim Chiếu Rạp, Phim Bộ & Lẻ, Bảng 47 Kênh...)
@@ -1932,56 +1995,113 @@ object DuyBoxTvPresentationEngine {
     private const val ROW3_TOP = 910f
     private const val ROW3_BOTTOM = 1032f
 
-    internal fun hitTestProjectedTvMousePure(
+    internal fun hitTestProjectedTvMouseDetailed(
         snap: TvDashboardSnapshot,
         tvX: Float,
         tvY: Float,
-        channelCount: Int,
-        matchCount: Int
-    ): TvDashboardSnapshot {
+        channels: List<YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem>,
+        matches: List<DuyTvLiveSyncEngine.LiveFootballEntry>
+    ): MouseHitOutcome {
         val cx = tvX.coerceIn(0f, 1920f)
         val cy = tvY.coerceIn(0f, 1080f)
+        val channelCount = channels.size
+
+        // 0. Thanh 7 Nút Kính Góc Phải Trên (X = 1428..1852, Y = 18..88)
+        if (cy in 18f..88f && cx in 1428f..1852f) {
+            val idx = (((cx - 1428f) / (424f / 7f)).toInt()).coerceIn(0, 6)
+            val lbl = when (idx) {
+                0 -> "Bảng 48 Kênh HD"
+                1 -> "Rõ Lời Thoại AI"
+                2 -> "Làm Mới Lịch Live"
+                3 -> "✨ Trợ Lý AI Gemini"
+                4 -> "Đổi Cảnh Nền 4K"
+                5 -> "Chế Độ Tắt Màn ĐT"
+                else -> "Kho Phim 4K · 8K"
+            }
+            return MouseHitOutcome(snap, lbl, "TOP_ICON_$idx")
+        }
+
         if (snap.activeTabIdx == 0) {
-            if (cx !in LAYOUT_MARGIN_X..(LAYOUT_MARGIN_X + LAYOUT_CONTENT_W)) return snap
+            // 0b. Bảng Trợ Lý AI Gemini Nổi (X = 564..1212, Y = 132..438)
+            val aiCard = snap.aiConciergeCard
+            if (aiCard != null && cx in 564f..1212f && cy in 132f..438f) {
+                return if (cy <= 184f && cx >= 1136f) {
+                    MouseHitOutcome(snap, "Đóng Bảng AI", "AI_CARD_CLOSE")
+                } else if (aiCard.actionCommand.isNotBlank() && cy >= 372f) {
+                    MouseHitOutcome(snap, aiCard.actionLabel.ifBlank { "Mở gợi ý AI ngay" }, "AI_CARD_PLAY")
+                } else {
+                    MouseHitOutcome(snap, "✨ Trợ Lý AI Gemini", "AI_CARD_PLAY")
+                }
+            }
+
+            // 0c. Khối Thời Tiết & Đếm Ngược Lễ Tết (X = 1236..1852, Y = 130..442)
+            if (cx in 1236f..1852f && cy in 130f..442f) {
+                return MouseHitOutcome(snap, "✨ Xem Báo Cáo AI Thời Tiết & Lịch Âm", "WEATHER_HOLIDAY")
+            }
+
+            // 0d. Nút Hero '▶ XEM TRỰC TIẾP' (X = 68..620, Y = 486..542)
+            if (cx in 68f..620f && cy in 486f..542f) {
+                return MouseHitOutcome(snap, "▶ Phát Ngay Mục Đang Chọn", "HERO_CTA")
+            }
+
+            if (cx !in LAYOUT_MARGIN_X..(LAYOUT_MARGIN_X + LAYOUT_CONTENT_W)) {
+                return MouseHitOutcome(snap, "", "")
+            }
             return when {
                 cy in (ROW1_TOP - 10f)..(ROW1_BOTTOM + 8f) -> {
                     val effCh = channelCount.coerceAtLeast(1)
                     val curCh = if (snap.homeRow == 0) snap.homeCol.coerceIn(0, effCh - 1) else 0
                     val pageStart = (curCh / 7) * 7
-                    val pitch = (LAYOUT_CONTENT_W - 16f * 6f) / 7f + 16f // 257.14285f
+                    val pitch = (LAYOUT_CONTENT_W - 16f * 6f) / 7f + 16f
                     val rel = cx - LAYOUT_MARGIN_X
                     val col = (rel / pitch).toInt().coerceIn(0, 6)
-                    if (rel - col * pitch > pitch - 10f) snap // Bỏ qua khe hở giữa 2 ô
-                    else snap.copy(homeRow = 0, homeCol = (pageStart + col).coerceIn(0, effCh - 1))
+                    if (rel - col * pitch > pitch - 10f) MouseHitOutcome(snap)
+                    else {
+                        val nextCol = (pageStart + col).coerceIn(0, effCh - 1)
+                        val title = channels.getOrNull(nextCol)?.title ?: "Kênh #${nextCol + 1}"
+                        MouseHitOutcome(snap.copy(homeRow = 0, homeCol = nextCol), "📺 $title", "SHELF_ROW_0")
+                    }
                 }
                 cy in (ROW2_TOP - 10f)..(ROW2_BOTTOM + 8f) -> {
-                    val effM = matchCount.coerceAtLeast(1)
+                    val effM = matches.size.coerceAtLeast(1)
                     val curM = if (snap.homeRow == 1) snap.homeCol.coerceIn(0, effM - 1) else 0
                     val pageStart = (curM / 5) * 5
-                    val pitch = (LAYOUT_CONTENT_W - 16f * 4f) / 5f + 16f // 360.0f
+                    val pitch = (LAYOUT_CONTENT_W - 16f * 4f) / 5f + 16f
                     val rel = cx - LAYOUT_MARGIN_X
                     val col = (rel / pitch).toInt().coerceIn(0, 4)
-                    if (rel - col * pitch > pitch - 10f) snap
-                    else snap.copy(homeRow = 1, homeCol = (pageStart + col).coerceIn(0, effM - 1))
+                    if (rel - col * pitch > pitch - 10f) MouseHitOutcome(snap)
+                    else {
+                        val nextCol = (pageStart + col).coerceIn(0, effM - 1)
+                        val mTitle = matches.getOrNull(nextCol)?.let { "${it.homeTeam} vs ${it.awayTeam}" } ?: "Bóng Đá Live"
+                        MouseHitOutcome(snap.copy(homeRow = 1, homeCol = nextCol), "⚽ $mTitle", "SHELF_ROW_1")
+                    }
                 }
                 cy in (ROW3_TOP - 10f)..(ROW3_BOTTOM + 12f) -> {
                     val pitch = (LAYOUT_CONTENT_W - 16f * 6f) / 7f + 16f
                     val rel = cx - LAYOUT_MARGIN_X
                     val col = (rel / pitch).toInt().coerceIn(0, (LIVING_ROOM_APPS.size - 1).coerceAtLeast(0))
-                    if (rel - col * pitch > pitch - 10f) snap
-                    else snap.copy(homeRow = 2, homeCol = col)
+                    if (rel - col * pitch > pitch - 10f) MouseHitOutcome(snap)
+                    else {
+                        val aTitle = LIVING_ROOM_APPS.getOrNull(col)?.title ?: "Ứng dụng"
+                        MouseHitOutcome(snap.copy(homeRow = 2, homeCol = col), "⊞ $aTitle", "SHELF_ROW_2")
+                    }
                 }
-                else -> snap
+                else -> MouseHitOutcome(snap, "", "")
             }
         }
         if (cy in 220f..292f && cx >= 305f && snap.filterLabels.isNotEmpty()) {
             val fIdx = ((cx - 305f) / 190f).toInt().coerceIn(0, snap.filterLabels.size - 1)
-            return snap.copy(
-                cursor = snap.cursor.copy(
-                    zone = BluetoothRemoteEngine.ZONE_FILTER_ROW,
-                    filterIndex = fIdx,
-                    cursorVisible = true
-                )
+            val lbl = snap.filterLabels.getOrNull(fIdx).orEmpty()
+            return MouseHitOutcome(
+                snap.copy(
+                    cursor = snap.cursor.copy(
+                        zone = BluetoothRemoteEngine.ZONE_FILTER_ROW,
+                        filterIndex = fIdx,
+                        cursorVisible = true
+                    )
+                ),
+                "Lọc: $lbl",
+                "SUB_FILTER"
             )
         }
         if (cy >= 298f && snap.cards.isNotEmpty()) {
@@ -1990,15 +2110,37 @@ object DuyBoxTvPresentationEngine {
             val col = ((cx - 68f) / 451.5f).toInt().coerceIn(0, 3)
             val row = if (cy < 668f) 0 else 1
             val nextIdx = (pageStart + row * 4 + col).coerceIn(0, snap.cards.size - 1)
-            return snap.copy(
-                cursor = snap.cursor.copy(
-                    zone = BluetoothRemoteEngine.ZONE_CONTENT,
-                    contentIndex = nextIdx,
-                    cursorVisible = true
-                )
+            val cTitle = snap.cards.getOrNull(nextIdx)?.title.orEmpty()
+            return MouseHitOutcome(
+                snap.copy(
+                    cursor = snap.cursor.copy(
+                        zone = BluetoothRemoteEngine.ZONE_CONTENT,
+                        contentIndex = nextIdx,
+                        cursorVisible = true
+                    )
+                ),
+                cTitle,
+                "SUB_CARD"
             )
         }
-        return snap
+        return MouseHitOutcome(snap, "", "")
+    }
+
+    internal fun hitTestProjectedTvMousePure(
+        snap: TvDashboardSnapshot,
+        tvX: Float,
+        tvY: Float,
+        channelCount: Int,
+        matchCount: Int
+    ): TvDashboardSnapshot {
+        val fakeCh = if (cachedTvChannels.size == channelCount && channelCount > 0) cachedTvChannels
+        else List(channelCount.coerceAtLeast(1)) { YouTubeAndLiveTvCatalogEngine.LiveTvChannelItem("ch$it", "Kênh #${it + 1}", "", "", "") }
+        val realMatches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
+        val fakeM = if (realMatches.size == matchCount) realMatches
+        else List(matchCount.coerceAtLeast(0)) {
+            DuyTvLiveSyncEngine.LiveFootballEntry("m$it", "Đội A", "Đội B", "20:00", "", "", false, "", "", 1)
+        }
+        return hitTestProjectedTvMouseDetailed(snap, tvX, tvY, fakeCh, fakeM).snapshot
     }
 
     private fun applyProjectedMousePosition(
@@ -2011,29 +2153,48 @@ object DuyBoxTvPresentationEngine {
         if (cleanIp.isEmpty() || cleanIp == WirelessTvCastEngine.LOCAL_HOST_IP) return
         val clampedX = newX.coerceIn(24f, 1896f)
         val clampedY = newY.coerceIn(24f, 1056f)
-        mouseCursorByIp[cleanIp] = TvMouseCursor(clampedX, clampedY, visible = true, updatedAtMs = System.currentTimeMillis())
-
+        val prevCursor = mouseCursorByIp[cleanIp]
         val prevSnap = roomSnapshotsByIp[cleanIp] ?: _snapshotFlow.value
         val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
         val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
-        val nextSnap = hitTestProjectedTvMousePure(prevSnap, clampedX, clampedY, channels.size, matches.size)
+        val hit = hitTestProjectedTvMouseDetailed(prevSnap, clampedX, clampedY, channels, matches)
+        val nextSnap = hit.snapshot
+
+        val movedDist = if (prevCursor == null || !prevCursor.visible) 999f
+        else kotlin.math.hypot((clampedX - prevCursor.x).toDouble(), (clampedY - prevCursor.y).toDouble()).toFloat()
+        val hoverChanged = (prevCursor?.hoverLabel != hit.hoverLabel) || (prevCursor.specialZone != hit.specialZone)
         val tileChanged = nextSnap.homeRow != prevSnap.homeRow ||
             nextSnap.homeCol != prevSnap.homeCol ||
             nextSnap.cursor != prevSnap.cursor
+
+        mouseCursorByIp[cleanIp] = TvMouseCursor(
+            x = clampedX,
+            y = clampedY,
+            visible = true,
+            updatedAtMs = System.currentTimeMillis(),
+            hoverLabel = hit.hoverLabel,
+            specialZone = hit.specialZone
+        )
+
         if (tileChanged) {
             roomSnapshotsByIp[cleanIp] = nextSnap.copy(clockStr = nowClockStr())
             if (cleanIp == WirelessTvCastEngine.getActiveTargetIp(context)) {
                 _snapshotFlow.value = roomSnapshotsByIp[cleanIp]!!
             }
-            // Coalesce 180ms để lướt chuột mượt qua nhiều ô mà không chớp màn hình Tivi
+        }
+
+        // Luôn đẩy con trỏ chuột Neon-Obsidian lên màn hình Tivi kể cả khi rê ở nửa trên màn hình hoặc trong cùng 1 ô (coalesce 185ms mượt 0 chớp!)
+        if (tileChanged || hoverChanged || movedDist >= 16f) {
             mouseHoverPushJobByIp[cleanIp]?.cancel()
             mouseHoverPushJobByIp[cleanIp] = scope.launch {
-                kotlinx.coroutines.delay(180L)
+                kotlinx.coroutines.delay(if (tileChanged || hoverChanged) 150L else 195L)
                 val tvName = WirelessTvCastEngine.friendlyTvName(cleanIp, cleanIp)
                 pushDashboardFrameToWifiTv(context.applicationContext, cleanIp, tvName, forceReload = true)
             }
         }
     }
+
+    fun peekProjectedMouseCursor(targetTvIp: String): TvMouseCursor? = mouseCursorByIp[targetTvIp.trim()]
 
     fun onExternalMouseHoverNormalized(context: Context, normX: Float, normY: Float, explicitTargetIp: String? = null) {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: WirelessTvCastEngine.getActiveTargetIp(context)
@@ -2060,15 +2221,24 @@ object DuyBoxTvPresentationEngine {
         val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
         val normBtn = button.trim().uppercase(Locale.ROOT)
 
+        var clickedZone = mouseCursorByIp[ip]?.specialZone.orEmpty()
         if (normX != null && normY != null && (isTvShowingProjectedDashboard(ip) || _isPresentationMountedFlow.value)) {
             val tvX = normX.coerceIn(0f, 1f) * 1920f
             val tvY = normY.coerceIn(0f, 1f) * 1080f
-            mouseCursorByIp[ip] = TvMouseCursor(tvX, tvY, visible = true, updatedAtMs = System.currentTimeMillis())
             val prevSnap = roomSnapshotsByIp[ip] ?: _snapshotFlow.value
             val channels = cachedTvChannels.ifEmpty { YouTubeAndLiveTvCatalogEngine.builtInChannels }
             val matches = DuyTvLiveSyncEngine.peekCachedHub().liveMatches
-            val nextSnap = hitTestProjectedTvMousePure(prevSnap, tvX, tvY, channels.size, matches.size)
-            roomSnapshotsByIp[ip] = nextSnap.copy(clockStr = nowClockStr())
+            val hit = hitTestProjectedTvMouseDetailed(prevSnap, tvX, tvY, channels, matches)
+            clickedZone = hit.specialZone
+            mouseCursorByIp[ip] = TvMouseCursor(
+                x = tvX,
+                y = tvY,
+                visible = true,
+                updatedAtMs = System.currentTimeMillis(),
+                hoverLabel = hit.hoverLabel,
+                specialZone = hit.specialZone
+            )
+            roomSnapshotsByIp[ip] = hit.snapshot.copy(clockStr = nowClockStr())
         }
 
         scope.launch {
@@ -2090,7 +2260,35 @@ object DuyBoxTvPresentationEngine {
                     if (!isTvShowingProjectedDashboard(ip)) {
                         navigateHeadlessToHomeAndProject(appCtx, silentIfBusy = false, explicitTargetIp = ip)
                     } else {
-                        navigateProjectedScreenByDpad(appCtx, ip, tvName, "OK")
+                        when {
+                            clickedZone == "AI_CARD_CLOSE" -> {
+                                val cur = roomSnapshotsByIp[ip] ?: _snapshotFlow.value
+                                updateDashboardSnapshot(appCtx, cur.copy(aiConciergeCard = null, clockStr = nowClockStr()), triggerZeroAppRefresh = true, explicitTargetIp = ip)
+                            }
+                            clickedZone == "AI_CARD_PLAY" -> {
+                                val cur = roomSnapshotsByIp[ip] ?: _snapshotFlow.value
+                                val cmd = cur.aiConciergeCard?.actionCommand.orEmpty()
+                                if (cmd.isNotBlank()) {
+                                    updateDashboardSnapshot(appCtx, cur.copy(aiConciergeCard = null), triggerZeroAppRefresh = false, explicitTargetIp = ip)
+                                    WirelessTvCastEngine.sendCommandToActiveTv(appCtx, cmd, explicitTargetIp = ip, explicitTargetName = tvName)
+                                }
+                            }
+                            clickedZone == "WEATHER_HOLIDAY" || clickedZone == "TOP_ICON_3" -> {
+                                VoiceAntiNoiseBridge.executeNaturalCommandDetailed(
+                                    appCtx,
+                                    if (clickedZone == "WEATHER_HOLIDAY") "hỏi gemini thời tiết hôm nay và lịch âm dương" else "hỏi gemini gợi ý phim hành động hay và lịch bóng đá hôm nay",
+                                    requireWakeWord = false
+                                )
+                            }
+                            clickedZone == "TOP_ICON_0" -> navigateHeadlessToLiveTvAndProject(appCtx, explicitTargetIp = ip)
+                            clickedZone == "TOP_ICON_2" -> {
+                                runCatching { DuyTvLiveSyncEngine.fetchLiveHub(appCtx, forceRefresh = true) }
+                                pushDashboardFrameToWifiTv(appCtx, ip, tvName, forceReload = true)
+                            }
+                            clickedZone == "TOP_ICON_4" -> rotateScenicWallpaper(appCtx, ip)
+                            clickedZone == "TOP_ICON_6" -> navigateHeadlessToMoviesAndProject(appCtx, DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW, explicitTargetIp = ip)
+                            else -> navigateProjectedScreenByDpad(appCtx, ip, tvName, "OK")
+                        }
                     }
                 }
             }
@@ -2173,14 +2371,7 @@ object DuyBoxTvPresentationEngine {
      */
     private fun resolveOptimalRenderDimensions(context: Context?): Pair<Int, Int> {
         val ctx = context ?: appContextRef ?: return 1920 to 1080
-        return try {
-            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-            val mi = android.app.ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(mi)
-            if (mi.totalMem >= 4_500_000_000L && !mi.lowMemory) 2560 to 1440 else 1920 to 1080
-        } catch (_: Exception) {
-            1920 to 1080
-        }
+        return DuyBoxAiSuperResAndOsGovernor.resolveLiveCanvasDimensions(ctx)
     }
 
     fun renderZeroAppDashboardJpeg(
@@ -2212,9 +2403,14 @@ object DuyBoxTvPresentationEngine {
         val textFlags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val boldPaint = Paint(textFlags).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
-        val regPaint = Paint(textFlags).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
-        val lightPaint = Paint(textFlags).apply { typeface = Typeface.create("sans-serif-light", Typeface.NORMAL) }
-        val italicPaint = Paint(textFlags).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC) }
+        val regPaint = Paint(textFlags).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+        val lightPaint = Paint(textFlags).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+        val italicPaint = Paint(textFlags).apply { typeface = Typeface.create("sans-serif-medium", Typeface.BOLD) }
+        val strokePaint = Paint(textFlags).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+            strokeCap = Paint.Cap.ROUND
+        }
 
         val atm = buildProjectedLuxuryAtmosphere()
         val weather = DuyBoxSuperIntelligenceEngine.peekOrRefreshAmbientWeather()
@@ -2237,18 +2433,18 @@ object DuyBoxTvPresentationEngine {
             paint.shader = null
         }
 
-        // Hào quang thời gian trong ngày (Bình Minh hồng đào / Buổi Sáng lam ngọc / Chiều vàng ấm / Hoàng Hôn hổ phách / Đêm lam sẫm)
+        // Hào quang thời gian trong ngày + lớp lọc quang học mềm góc trái trên giúp đồng hồ & lịch âm nổi khối 3D trên nền tuyết sáng
         paint.shader = LinearGradient(0f, 0f, width * 0.62f, height * 0.56f, atm.phaseTintArgb, 0x00000000, Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
+        paint.shader = LinearGradient(0f, 0f, 940f, 410f, 0x78030712, 0x00030712, Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, 980f, 430f, paint)
         paint.shader = null
 
-        // 2. THANH ĐỈNH LUXURY EDITORIAL + KHỐI ĐỒNG HỒ MẢNH & LỊCH ÂM CAN CHI BÊN TRÁI + ĐẾM NGƯỢC LỄ/TẾT & THỜI TIẾT BÊN PHẢI
-        boldPaint.textSize = 36f
-        boldPaint.color = 0xFFE50914.toInt()
-        canvas.drawText("DUY", 68f, 62f, boldPaint)
+        // 2. THANH ĐỈNH LUXURY EDITORIAL + KHỐI ĐỒNG HỒ SẮC NÉT & LỊCH ÂM CAN CHI BÊN TRÁI + ĐẾM NGƯỢC LỄ/TẾT & THỜI TIẾT BÊN PHẢI
+        boldPaint.textSize = 37f
+        drawCrispTvText(canvas, boldPaint, strokePaint, "DUY", 68f, 62f, 0xFFFF1E27.toInt(), 5.2f)
         val duyW = boldPaint.measureText("DUY")
-        boldPaint.color = 0xFFF8FAFC.toInt()
-        canvas.drawText("TV", 68f + duyW, 62f, boldPaint)
+        drawCrispTvText(canvas, boldPaint, strokePaint, "TV", 68f + duyW, 62f, 0xFFFFFFFF.toInt(), 5.2f)
         val tvW = boldPaint.measureText("TV")
 
         val sbX = 68f + duyW + tvW + 16f
@@ -2259,43 +2455,45 @@ object DuyBoxTvPresentationEngine {
             x = sbX,
             y = 26f,
             label = "✦ ${atm.seasonBadgeShort}",
-            bgColor = 0x72111827,
+            bgColor = 0xCC0B111E.toInt(),
             borderColor = atm.phaseAccentArgb,
-            fontPx = 15f,
-            textColor = 0xFFFDE68A.toInt(),
-            borderWidth = 1.4f
+            fontPx = 15.5f,
+            textColor = 0xFFFFE066.toInt(),
+            borderWidth = 1.6f
         )
 
         drawOriginalTopRightGlassBar(canvas, paint, boldPaint, width, snapshot, wallpaperTitle)
 
         if (snapshot.activeTabIdx == 0) {
-            // --- KHỐI TRÁI (X = 68..830, Y = 104..448): KICKER MÙA · ĐỒNG HỒ MẢNH 108PX · DƯƠNG LỊCH · ÂM LỊCH CAN CHI · DANH NGÔN NGÀY ---
-            boldPaint.textSize = 15.5f
-            boldPaint.letterSpacing = 0.08f
-            boldPaint.color = 0xFFFDE68A.toInt()
-            canvas.drawText(ellipsizeText(atm.kickerUpper, boldPaint, 760f), 68f, 120f, boldPaint)
+            // --- KHỐI TRÁI (X = 68..830, Y = 104..448): DUAL-PASS OPTICAL STROKE SẮC NÉT 100% TRÊN MỌI NỀN TUYẾT TRẮNG & GẤU TRÚC ---
+            boldPaint.textSize = 17f
+            boldPaint.letterSpacing = 0.06f
+            drawCrispTvText(canvas, boldPaint, strokePaint, ellipsizeText(atm.kickerUpper, boldPaint, 760f), 68f, 120f, 0xFFFFE066.toInt(), 4.4f)
             boldPaint.letterSpacing = 0f
 
             val clk = snapshot.clockStr.ifBlank { nowClockStr() }
             lightPaint.textSize = 108f
-            lightPaint.setShadowLayer(18f, 0f, 4f, 0x99000000.toInt())
-            lightPaint.color = 0xFFFFFFFF.toInt()
-            canvas.drawText(clk, 64f, 224f, lightPaint)
-            lightPaint.clearShadowLayer()
+            drawCrispTvText(canvas, lightPaint, strokePaint, clk, 64f, 224f, 0xFFFFFFFF.toInt(), 6.5f)
 
-            regPaint.textSize = 27f
-            regPaint.color = 0xFFF8FAFC.toInt()
-            canvas.drawText(atm.solarFormatted, 68f, 268f, regPaint)
+            boldPaint.textSize = 28f
+            drawCrispTvText(canvas, boldPaint, strokePaint, atm.solarFormatted, 68f, 269f, 0xFFFFFFFF.toInt(), 4.8f)
 
-            italicPaint.textSize = 22.5f
-            italicPaint.color = 0xFFFCD34D.toInt()
-            canvas.drawText(atm.lunarCanChiFormatted, 68f, 302f, italicPaint)
+            boldPaint.textSize = 23.5f
+            drawCrispTvText(canvas, boldPaint, strokePaint, atm.lunarCanChiFormatted, 68f, 305f, 0xFFFFE066.toInt(), 4.6f)
 
-            italicPaint.textSize = 18.5f
-            italicPaint.color = 0xFFE2E8F0.toInt()
-            canvas.drawText(ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", italicPaint, 1135f), 68f, 336f, italicPaint)
+            regPaint.textSize = 19.5f
+            drawCrispTvText(
+                canvas,
+                regPaint,
+                strokePaint,
+                ellipsizeText("${atm.greetingFormatted}  ${atm.quoteFormatted}", regPaint, 1135f),
+                68f,
+                341f,
+                0xFFF8FAFC.toInt(),
+                4.2f
+            )
 
-            // --- KHỐI PHẢI (X = 1236..1852, Y = 126..442): THẺ KÍNH MỜ ĐẾM NGƯỢC TẾT/LỄ + THẺ THỜI TIẾT °C & LỊCH ÂM DƯƠNG ---
+            // --- KHỐI PHẢI (X = 1236..1852, Y = 126..442): THẺ KÍNH KHÓI ĐẾM NGƯỢC TẾT/LỄ + THỜI TIẾT °C RÕ NÉT TRÊN MỌI NỀN SÁNG ---
             drawLuxuryHolidayCountdownAndWeatherSuite(
                 canvas = canvas,
                 paint = paint,
@@ -2303,14 +2501,20 @@ object DuyBoxTvPresentationEngine {
                 regPaint = regPaint,
                 lightPaint = lightPaint,
                 italicPaint = italicPaint,
+                strokePaint = strokePaint,
                 atm = atm,
                 weather = weather,
                 blurredBackdrop = blurred
             )
 
-            drawOriginalThreeRowTvHome(canvas, paint, boldPaint, regPaint, width, height, snapshot, context, blurred)
+            // --- BẢNG TRỢ LÝ AI GEMINI × DUYAI VISUAL CONCIERGE CARD (NẾU ĐANG HIỂN THỊ CÂU TRẢ LỜI AI TRÊN TIVI) ---
+            snapshot.aiConciergeCard?.let { aiCard ->
+                drawAiConciergeVisualOverlayCard(canvas, paint, boldPaint, regPaint, strokePaint, aiCard, blurred)
+            }
+
+            drawOriginalThreeRowTvHome(canvas, paint, boldPaint, regPaint, strokePaint, width, height, snapshot, context, blurred)
         } else {
-            drawSubGridScreen(canvas, paint, boldPaint, width, height, snapshot)
+            drawSubGridScreen(canvas, paint, boldPaint, strokePaint, width, height, snapshot)
         }
 
         if (snapshot.digitBuffer.isNotEmpty()) {
@@ -2335,33 +2539,12 @@ object DuyBoxTvPresentationEngine {
         }
 
         if (mouseCursor != null && mouseCursor.visible && System.currentTimeMillis() - mouseCursor.updatedAtMs < 45_000L) {
-            val mx = mouseCursor.x.coerceIn(16f, width - 32f)
-            val my = mouseCursor.y.coerceIn(16f, height - 38f)
-            val arrow = Path().apply {
-                moveTo(mx, my)
-                lineTo(mx, my + 34f)
-                lineTo(mx + 9.5f, my + 25.5f)
-                lineTo(mx + 16.5f, my + 39f)
-                lineTo(mx + 22.5f, my + 36f)
-                lineTo(mx + 15.5f, my + 22.5f)
-                lineTo(mx + 27f, my + 22.5f)
-                close()
-            }
-            paint.style = Paint.Style.FILL
-            paint.setShadowLayer(10f, 0f, 3f, 0xCC000000.toInt())
-            paint.color = 0xFFFFFFFF.toInt()
-            canvas.drawPath(arrow, paint)
-            paint.clearShadowLayer()
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 2.6f
-            paint.color = 0xFF00E5FF.toInt()
-            canvas.drawPath(arrow, paint)
-            paint.style = Paint.Style.FILL
+            drawSpatialNeonObsidianMouseCursor(canvas, paint, boldPaint, width, height, mouseCursor)
         }
 
         canvas.restoreToCount(saveScale)
-        val baos = ByteArrayOutputStream(260 * 1024)
-        bmp.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+        val baos = ByteArrayOutputStream(300 * 1024)
+        bmp.compress(Bitmap.CompressFormat.JPEG, 95, baos)
         return baos.toByteArray()
     }
 
@@ -2372,6 +2555,7 @@ object DuyBoxTvPresentationEngine {
         regPaint: Paint,
         lightPaint: Paint,
         italicPaint: Paint,
+        strokePaint: Paint,
         atm: ProjectedLuxuryAtmosphere,
         weather: DuyBoxSuperIntelligenceEngine.AmbientWeatherBadge,
         blurredBackdrop: Bitmap? = null
@@ -2383,23 +2567,31 @@ object DuyBoxTvPresentationEngine {
         val cardW = cardRight - cardLeft // 616f
         val cardRect = RectF(cardLeft, cardTop, cardRight, cardBot)
 
-        // Thẻ Kính Pha Lê Trong Suốt Đếm Ngược Lễ / Tết (~30% alpha + 20px backdrop blur xuyên thấu cảnh nền)
+        // Thẻ Kính Khói Pha Lê Đếm Ngược Lễ / Tết (xuyên thấu 20px blur + nền kính đậm vừa đủ đạt chuẩn tương phản >11:1 trên nền tuyết!)
         drawFrostedCrystalCard(
             canvas = canvas,
             paint = paint,
             blurredBackdrop = blurredBackdrop,
             rect = cardRect,
             cornerRadius = 24f,
-            topTintArgb = 0x4A3B101C,
-            botTintArgb = 0x56140E1E,
-            borderTopArgb = 0x99F59E0B.toInt(),
-            borderBotArgb = 0x38F59E0B,
-            borderWidth = 1.5f
+            topTintArgb = 0x8A280E19.toInt(),
+            botTintArgb = 0xA30E0B1A.toInt(),
+            borderTopArgb = 0xCCFBBF24.toInt(),
+            borderBotArgb = 0x55F59E0B,
+            borderWidth = 1.6f
         )
 
-        italicPaint.textSize = 21f
-        italicPaint.color = 0xFFFDE68A.toInt()
-        canvas.drawText(ellipsizeText(atm.countdownTitle, italicPaint, cardW - 44f), cardLeft + 22f, cardTop + 34f, italicPaint)
+        italicPaint.textSize = 21.5f
+        drawCrispTvText(
+            canvas,
+            italicPaint,
+            strokePaint,
+            ellipsizeText(atm.countdownTitle, italicPaint, cardW - 44f),
+            cardLeft + 22f,
+            cardTop + 34f,
+            0xFFFFE066.toInt(),
+            3.8f
+        )
 
         val tileGap = 14f
         val tileW = (cardW - 44f - tileGap * 2f) / 3f
@@ -2415,48 +2607,80 @@ object DuyBoxTvPresentationEngine {
             val tx = cardLeft + 22f + i * (tileW + tileGap)
             val tRect = RectF(tx, tileTop, tx + tileW, tileTop + tileH)
             paint.style = Paint.Style.FILL
-            paint.color = 0x3D090D18
+            paint.color = 0x7A070C17
             canvas.drawRoundRect(tRect, 16f, 16f, paint)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.2f
-            paint.color = 0x44FFFFFF
+            paint.strokeWidth = 1.3f
+            paint.color = 0x5EFFFFFF
             canvas.drawRoundRect(tRect, 16f, 16f, paint)
             paint.style = Paint.Style.FILL
 
             lightPaint.textSize = 48f
-            lightPaint.color = if (isGold) 0xFFFBBF24.toInt() else 0xFFF8FAFC.toInt()
             val nw = lightPaint.measureText(valStr)
-            canvas.drawText(valStr, tx + (tileW - nw) / 2f, tileTop + 54f, lightPaint)
+            drawCrispTvText(
+                canvas,
+                lightPaint,
+                strokePaint,
+                valStr,
+                tx + (tileW - nw) / 2f,
+                tileTop + 54f,
+                if (isGold) 0xFFFFD54F.toInt() else 0xFFFFFFFF.toInt(),
+                4.2f
+            )
 
-            boldPaint.textSize = 12.5f
-            boldPaint.color = 0xFF94A3B8.toInt()
+            boldPaint.textSize = 13.5f
             val uw = boldPaint.measureText(unitStr)
-            canvas.drawText(unitStr, tx + (tileW - uw) / 2f, tileTop + 80f, boldPaint)
+            drawCrispTvText(
+                canvas,
+                boldPaint,
+                strokePaint,
+                unitStr,
+                tx + (tileW - uw) / 2f,
+                tileTop + 81f,
+                0xFFE2E8F0.toInt(),
+                3.0f
+            )
         }
 
         // Thanh tiến trình ánh vàng cam
         val barLeft = cardLeft + 22f
         val barRight = cardRight - 22f
-        val barTop = cardTop + 154f
-        val barRect = RectF(barLeft, barTop, barRight, barTop + 7f)
-        paint.color = 0x38FFFFFF
+        val barTop = cardTop + 153f
+        val barRect = RectF(barLeft, barTop, barRight, barTop + 7.5f)
+        paint.color = 0x48FFFFFF
         canvas.drawRoundRect(barRect, 99f, 99f, paint)
         val fillW = ((barRight - barLeft) * atm.countdownProgress).coerceAtLeast(18f)
         paint.shader = LinearGradient(barLeft, barTop, barLeft + fillW, barTop, 0xFFF97316.toInt(), 0xFFFACC15.toInt(), Shader.TileMode.CLAMP)
-        canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + fillW, barTop + 7f), 99f, 99f, paint)
+        canvas.drawRoundRect(RectF(barLeft, barTop, barLeft + fillW, barTop + 7.5f), 99f, 99f, paint)
         paint.shader = null
 
-        regPaint.textSize = 15f
-        regPaint.color = 0xFFE2E8F0.toInt()
-        canvas.drawText(ellipsizeText(atm.countdownLeftSub, regPaint, 290f), barLeft, cardTop + 188f, regPaint)
-        boldPaint.textSize = 15f
-        boldPaint.color = 0xFFFDE68A.toInt()
+        boldPaint.textSize = 15.5f
+        drawCrispTvText(
+            canvas,
+            boldPaint,
+            strokePaint,
+            ellipsizeText(atm.countdownLeftSub, boldPaint, 292f),
+            barLeft,
+            cardTop + 189f,
+            0xFFF8FAFC.toInt(),
+            3.4f
+        )
+        boldPaint.textSize = 15.5f
         val rSubW = boldPaint.measureText(atm.countdownRightSub)
-        canvas.drawText(atm.countdownRightSub, barRight - rSubW, cardTop + 188f, boldPaint)
+        drawCrispTvText(
+            canvas,
+            boldPaint,
+            strokePaint,
+            atm.countdownRightSub,
+            barRight - rSubW,
+            cardTop + 189f,
+            0xFFFFE066.toInt(),
+            3.4f
+        )
 
-        // 2 Thẻ Kính Mờ Ambient Phía Dưới: [Thời Tiết Thực Tế °C] & [Lịch Âm Dương + Cảnh Mùa]
+        // 2 Thẻ Kính Khói Frosted Phía Dưới: [Thời Tiết Thực Tế °C] & [Lịch Âm Dương + Cảnh Mùa] — rõ nét 100% kể cả đè lên lông gấu trắng!
         val wTop = 352f
-        val wH = 84f
+        val wH = 86f
         val halfGap = 12f
         val weatherW = 326f
         val calW = cardW - halfGap - weatherW // 278f
@@ -2468,29 +2692,35 @@ object DuyBoxTvPresentationEngine {
             blurredBackdrop = blurredBackdrop,
             rect = wRect,
             cornerRadius = 18f,
-            topTintArgb = 0x420E172A,
-            botTintArgb = 0x52090F1D,
-            borderTopArgb = 0x62FFFFFF,
-            borderBotArgb = 0x22FFFFFF,
-            borderWidth = 1.2f
+            topTintArgb = 0xA6081120.toInt(),
+            botTintArgb = 0xBF050B16.toInt(),
+            borderTopArgb = 0x887DD3FC.toInt(),
+            borderBotArgb = 0x38FFFFFF,
+            borderWidth = 1.4f
         )
 
         // Icon mặt trời & mây vector tinh tế
         paint.color = 0xFFFBBF24.toInt()
-        canvas.drawCircle(cardLeft + 34f, wTop + 36f, 10f, paint)
-        paint.color = 0xFFE2E8F0.toInt()
-        canvas.drawRoundRect(RectF(cardLeft + 24f, wTop + 36f, cardLeft + 54f, wTop + 52f), 8f, 8f, paint)
+        canvas.drawCircle(cardLeft + 34f, wTop + 36f, 10.5f, paint)
+        paint.color = 0xFFF1F5F9.toInt()
+        canvas.drawRoundRect(RectF(cardLeft + 23f, wTop + 36f, cardLeft + 55f, wTop + 53f), 8.5f, 8.5f, paint)
 
-        boldPaint.textSize = 24f
-        boldPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(weather.tempC, cardLeft + 68f, wTop + 39f, boldPaint)
-        regPaint.textSize = 14f
-        regPaint.color = 0xFFBAE6FD.toInt()
-        val cityW = regPaint.measureText(weather.cityVi)
-        canvas.drawText(weather.cityVi, cardLeft + weatherW - 16f - cityW, wTop + 34f, regPaint)
-        regPaint.textSize = 14f
-        regPaint.color = 0xFFE2E8F0.toInt()
-        canvas.drawText(ellipsizeText("${weather.conditionVi} · Cảm giác ${weather.feelsC}", regPaint, weatherW - 80f), cardLeft + 68f, wTop + 64f, regPaint)
+        boldPaint.textSize = 26f
+        drawCrispTvText(canvas, boldPaint, strokePaint, weather.tempC, cardLeft + 68f, wTop + 40f, 0xFFFFFFFF.toInt(), 3.8f)
+        boldPaint.textSize = 15.5f
+        val cityW = boldPaint.measureText(weather.cityVi)
+        drawCrispTvText(canvas, boldPaint, strokePaint, weather.cityVi, cardLeft + weatherW - 16f - cityW, wTop + 36f, 0xFF7DD3FC.toInt(), 3.2f)
+        boldPaint.textSize = 15f
+        drawCrispTvText(
+            canvas,
+            boldPaint,
+            strokePaint,
+            ellipsizeText("${weather.conditionVi} · Cảm giác ${weather.feelsC}", boldPaint, weatherW - 80f),
+            cardLeft + 68f,
+            wTop + 66f,
+            0xFFF1F5F9.toInt(),
+            3.2f
+        )
 
         // Thẻ Lịch Âm Dương & Cảnh Mùa
         val cLeft = cardLeft + weatherW + halfGap
@@ -2501,28 +2731,44 @@ object DuyBoxTvPresentationEngine {
             blurredBackdrop = blurredBackdrop,
             rect = cRect,
             cornerRadius = 18f,
-            topTintArgb = 0x420E172A,
-            botTintArgb = 0x52090F1D,
-            borderTopArgb = 0x62FFFFFF,
-            borderBotArgb = 0x22FFFFFF,
-            borderWidth = 1.2f
+            topTintArgb = 0xA6081120.toInt(),
+            botTintArgb = 0xBF050B16.toInt(),
+            borderTopArgb = 0x88FBBF24.toInt(),
+            borderBotArgb = 0x38FFFFFF,
+            borderWidth = 1.4f
         )
 
-        val badgeRect = RectF(cLeft + 14f, wTop + 17f, cLeft + 62f, wTop + 67f)
-        paint.shader = LinearGradient(badgeRect.left, badgeRect.top, badgeRect.left, badgeRect.bottom, 0xFFF59E0B.toInt(), 0xFFD97706.toInt(), Shader.TileMode.CLAMP)
+        val badgeRect = RectF(cLeft + 14f, wTop + 17f, cLeft + 64f, wTop + 69f)
+        paint.shader = LinearGradient(badgeRect.left, badgeRect.top, badgeRect.left, badgeRect.bottom, 0xFFFBBF24.toInt(), 0xFFD97706.toInt(), Shader.TileMode.CLAMP)
         canvas.drawRoundRect(badgeRect, 13f, 13f, paint)
         paint.shader = null
-        boldPaint.textSize = 22f
-        boldPaint.color = 0xFF0F172A.toInt()
+        boldPaint.textSize = 23f
+        boldPaint.color = 0xFF090D16.toInt()
         val dw = boldPaint.measureText(atm.solarDayNum)
-        canvas.drawText(atm.solarDayNum, badgeRect.centerX() - dw / 2f, badgeRect.centerY() + 8f, boldPaint)
+        canvas.drawText(atm.solarDayNum, badgeRect.centerX() - dw / 2f, badgeRect.centerY() + 8.5f, boldPaint)
 
-        boldPaint.textSize = 18f
-        boldPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(ellipsizeText("${atm.dowFormatted} · T${atm.solarMonthNum}", boldPaint, calW - 84f), cLeft + 74f, wTop + 40f, boldPaint)
-        regPaint.textSize = 13.5f
-        regPaint.color = 0xFFFDE68A.toInt()
-        canvas.drawText(ellipsizeText(atm.lunarShortBadge, regPaint, calW - 84f), cLeft + 74f, wTop + 64f, regPaint)
+        boldPaint.textSize = 19f
+        drawCrispTvText(
+            canvas,
+            boldPaint,
+            strokePaint,
+            ellipsizeText("${atm.dowFormatted} · T${atm.solarMonthNum}", boldPaint, calW - 86f),
+            cLeft + 76f,
+            wTop + 40f,
+            0xFFFFFFFF.toInt(),
+            3.6f
+        )
+        boldPaint.textSize = 15f
+        drawCrispTvText(
+            canvas,
+            boldPaint,
+            strokePaint,
+            ellipsizeText(atm.lunarShortBadge, boldPaint, calW - 86f),
+            cLeft + 76f,
+            wTop + 66f,
+            0xFFFFE066.toInt(),
+            3.2f
+        )
     }
 
     private fun drawOriginalTopRightGlassBar(
@@ -2622,8 +2868,8 @@ object DuyBoxTvPresentationEngine {
         val p1W = boldPaint.measureText(pill1Text) + 28f
         val p2X = width - marginX - p2W
         val p1X = p2X - 10f - p1W
-        drawPill(canvas, paint, boldPaint, p1X, 92f, pill1Text, 0x72090F1E, 0x557DD3FC, 15f, 0xFFBAE6FD.toInt(), 1.3f)
-        drawPill(canvas, paint, boldPaint, p2X, 92f, pill2Text, 0x7A06221A, 0x8834D399.toInt(), 15f, 0xFFA7F3D0.toInt(), 1.4f)
+        drawPill(canvas, paint, boldPaint, p1X, 92f, pill1Text, 0xC408101E.toInt(), 0x777DD3FC, 15.5f, 0xFFE0F2FE.toInt(), 1.4f)
+        drawPill(canvas, paint, boldPaint, p2X, 92f, pill2Text, 0xCC06221A.toInt(), 0xAA34D399.toInt(), 15.5f, 0xFFD1FAE5.toInt(), 1.5f)
     }
 
     private fun drawOriginalThreeRowTvHome(
@@ -2631,6 +2877,7 @@ object DuyBoxTvPresentationEngine {
         paint: Paint,
         boldPaint: Paint,
         regPaint: Paint,
+        strokePaint: Paint,
         width: Int,
         height: Int,
         snapshot: TvDashboardSnapshot,
@@ -2694,46 +2941,58 @@ object DuyBoxTvPresentationEngine {
 
         val focusPillW = drawPill(
             canvas, paint, boldPaint,
-            x = marginX, y = 492f,
+            x = marginX, y = 491f,
             label = "$ctaText · $headline",
-            bgColor = 0x990B1220.toInt(),
+            bgColor = 0xE608101F.toInt(),
             borderColor = accentArgb,
-            fontPx = 17.5f,
+            fontPx = 18.5f,
             textColor = 0xFFFFFFFF.toInt(),
-            borderWidth = 1.6f
+            borderWidth = 1.8f
         )
-        regPaint.textSize = 16.5f
-        regPaint.color = 0xDDDBEAFE.toInt()
-        canvas.drawText(ellipsizeText(subInfo, regPaint, (contentW - focusPillW - 24f).coerceAtLeast(320f)), marginX + focusPillW + 16f, 519f, regPaint)
+        boldPaint.textSize = 16.5f
+        val subTextFit = ellipsizeText(subInfo, boldPaint, (contentW - focusPillW - 44f).coerceAtLeast(320f))
+        drawPill(
+            canvas, paint, boldPaint,
+            x = marginX + focusPillW + 12f, y = 493f,
+            label = subTextFit,
+            bgColor = 0xC8070E1B.toInt(),
+            borderColor = 0x4D7DD3FC,
+            fontPx = 16.5f,
+            textColor = 0xFFF1F5F9.toInt(),
+            borderWidth = 1.2f
+        )
 
         // =========================================================================================
         // DOCK 3 KỆ NEO SÁT ĐÁY MÀN HÌNH (Y = 568 .. 1032, LỀ ĐÁY 48px = 4.44% AN TOÀN TV 32"–200"+)
         // ĐỐI XỨNG TUYỆT ĐỐI X = 68.0 .. 1852.0 CHO CẢ 3 KỆ (0.0px LỆCH PHẢI!)
         // =========================================================================================
 
-        // --- KỆ 1: TRUYỀN HÌNH TRỰC TIẾP (7 CỘT, Y = 580 .. 698) ---
+        // --- KỆ 1: TRUYỀN HÌNH TRỰC TIẾP (7 CỘT, Y = 582 .. 698) ---
         val chCols = 7
         val chGap = 16f
         val chW = (contentW - chGap * (chCols - 1)) / chCols // 241.14285f
-        val chH = 118f
-        val chTop = 580f
-        val row1TitleY = 567f
+        val chH = 116f
+        val chTop = 582f
+        val row1TitleY = 568f
         val activeChCol = if (focRow == 0) focCol.coerceIn(0, (channels.size - 1).coerceAtLeast(0)) else 0
         val chPageStart = (activeChCol / chCols) * chCols
         val totalChPages = ((channels.size + chCols - 1) / chCols).coerceAtLeast(1)
         val curChPage = (chPageStart / chCols) + 1
 
-        paint.style = Paint.Style.FILL
-        paint.color = 0xFF38BDF8.toInt()
-        canvas.drawCircle(marginX + 6f, row1TitleY - 5.5f, 5f, paint)
-        boldPaint.textSize = 16f
-        boldPaint.color = 0xEEFFFFFF.toInt()
-        canvas.drawText("TRUYỀN HÌNH TRỰC TIẾP · ${channels.size} KÊNH HD", marginX + 20f, row1TitleY, boldPaint)
-
-        regPaint.textSize = 14.5f
-        regPaint.color = 0x99BAE6FD.toInt()
-        val r1Right = "Trang $curChPage/$totalChPages · Phím số 1–9 chuyển tức thì"
-        canvas.drawText(r1Right, marginX + contentW - regPaint.measureText(r1Right), row1TitleY, regPaint)
+        drawShelfHeaderBar(
+            canvas = canvas,
+            paint = paint,
+            boldPaint = boldPaint,
+            strokePaint = strokePaint,
+            marginX = marginX,
+            contentW = contentW,
+            baselineY = row1TitleY,
+            dotColor = 0xFF38BDF8.toInt(),
+            leftLabel = "TRUYỀN HÌNH TRỰC TIẾP · ${channels.size} KÊNH HD",
+            leftColor = 0xFFFFFFFF.toInt(),
+            rightLabel = "Trang $curChPage/$totalChPages · Phím số 1–9 chuyển tức thì",
+            rightColor = 0xFFE0F2FE.toInt()
+        )
 
         val visibleChannels = channels.drop(chPageStart).take(chCols)
         visibleChannels.forEachIndexed { idx, ch ->
@@ -2799,43 +3058,47 @@ object DuyBoxTvPresentationEngine {
                 canvas.drawText(callSign, left + (chW - tw) / 2f, chTop + 48f, boldPaint)
             }
 
-            // Viên nang kính khói siêu gọn ôm sát nhãn kênh (>= 6.6:1 WCAG contrast ngay cả trên nền tuyết trắng!)
-            val labelText = ellipsizeText(if (globalIdx == 0) "★ ${ch.title}" else "${globalIdx + 1}. ${ch.title}", boldPaint.apply { textSize = 14.5f }, chW - 50f)
-            val pillRight = (left + 10f + boldPaint.measureText(labelText) + 34f).coerceAtMost(left + chW - 10f)
-            val lblPill = RectF(left + 10f, chTop + chH - 32f, pillRight, chTop + chH - 8f)
+            // Viên nang kính khói siêu nét ôm sát nhãn kênh (>12:1 WCAG AAA contrast ngay cả trên nền tuyết trắng & 4:2:0 HDMI!)
+            val labelText = ellipsizeText(if (globalIdx == 0) "★ ${ch.title}" else "${globalIdx + 1}. ${ch.title}", boldPaint.apply { textSize = 16f }, chW - 48f)
+            val pillRight = (left + 10f + boldPaint.measureText(labelText) + 36f).coerceAtMost(left + chW - 10f)
+            val lblPill = RectF(left + 10f, chTop + chH - 34f, pillRight, chTop + chH - 7f)
             paint.style = Paint.Style.FILL
-            paint.color = 0xB30D1424.toInt()
-            canvas.drawRoundRect(lblPill, 9f, 9f, paint)
-            boldPaint.color = if (globalIdx == 0) 0xFFFDE047.toInt() else 0xFFFFFFFF.toInt()
-            canvas.drawText(labelText, left + 17f, chTop + chH - 15f, boldPaint)
+            paint.color = 0xDF070D1A.toInt()
+            canvas.drawRoundRect(lblPill, 9.5f, 9.5f, paint)
+            boldPaint.color = if (globalIdx == 0) 0xFFFFE066.toInt() else 0xFFFFFFFF.toInt()
+            canvas.drawText(labelText, left + 17f, chTop + chH - 14.5f, boldPaint)
 
             paint.color = if (isFocused) 0xFF10B981.toInt() else 0xFFEF4444.toInt()
-            canvas.drawCircle(pillRight - 11f, chTop + chH - 20f, 4.4f, paint)
+            canvas.drawCircle(pillRight - 11.5f, chTop + chH - 20.5f, 4.6f, paint)
         }
 
-        // --- KỆ 2: LỊCH BÓNG ĐÁ TRỰC TIẾP (5 CỘT ĐỐI XỨNG TUYỆT ĐỐI X = 68 .. 1852, Y = 742 .. 864) ---
-        val row2TitleY = 729f
-        paint.color = 0xFFF59E0B.toInt()
-        canvas.drawCircle(marginX + 6f, row2TitleY - 5.5f, 5f, paint)
-        boldPaint.textSize = 16f
-        boldPaint.color = 0xFFFDE68A.toInt()
+        // --- KỆ 2: LỊCH BÓNG ĐÁ TRỰC TIẾP (5 CỘT ĐỐI XỨNG TUYỆT ĐỐI X = 68 .. 1852, Y = 744 .. 864) ---
+        val row2TitleY = 730f
         val row2Header = if (matches.isNotEmpty()) {
             "LỊCH BÓNG ĐÁ TRỰC TIẾP · ${matches.size} TRẬN"
         } else {
             "LỊCH BÓNG ĐÁ TRỰC TIẾP"
         }
-        canvas.drawText(row2Header, marginX + 20f, row2TitleY, boldPaint)
-
-        regPaint.textSize = 14.5f
-        regPaint.color = 0x99FDE68A.toInt()
-        val r2Right = "Kho Gà TV · Xôi Chè · CooCaa Sports FHD 60fps"
-        canvas.drawText(r2Right, marginX + contentW - regPaint.measureText(r2Right), row2TitleY, regPaint)
+        drawShelfHeaderBar(
+            canvas = canvas,
+            paint = paint,
+            boldPaint = boldPaint,
+            strokePaint = strokePaint,
+            marginX = marginX,
+            contentW = contentW,
+            baselineY = row2TitleY,
+            dotColor = 0xFFFBBF24.toInt(),
+            leftLabel = row2Header,
+            leftColor = 0xFFFFE066.toInt(),
+            rightLabel = "Kho Gà TV · Xôi Chè · CooCaa Sports FHD 60fps",
+            rightColor = 0xFFFEF08A.toInt()
+        )
 
         val mCols = 5
         val mGap = 16f
         val mW = (contentW - mGap * (mCols - 1)) / mCols // 344.0f chính xác 100%!
-        val mH = 122f
-        val mTop = 742f
+        val mH = 120f
+        val mTop = 744f
 
         if (matches.isNotEmpty()) {
             val activeMCol = if (focRow == 1) focCol.coerceIn(0, matches.size - 1) else 0
@@ -2875,49 +3138,49 @@ object DuyBoxTvPresentationEngine {
                     borderWidth = if (isFocused) 3.4f else 1.35f
                 )
 
-                val badgeBg = if (match.isLive) 0xD9DC2626.toInt() else 0xCC0284C7.toInt()
+                val badgeBg = if (match.isLive) 0xEBDC2626.toInt() else 0xE00284C7.toInt()
                 val badgeLbl = if (match.isLive) "● LIVE ${match.kickoffTime}" else match.kickoffTime.ifBlank { "HÔM NAY" }
-                boldPaint.textSize = 13.5f
-                val bRect = RectF(left + 16f, mTop + 13f, left + 16f + boldPaint.measureText(badgeLbl) + 18f, mTop + 36f)
+                boldPaint.textSize = 14f
+                val bRect = RectF(left + 15f, mTop + 12f, left + 15f + boldPaint.measureText(badgeLbl) + 18f, mTop + 36f)
                 paint.color = badgeBg
                 canvas.drawRoundRect(bRect, 8f, 8f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
-                canvas.drawText(badgeLbl, left + 25f, mTop + 29.5f, boldPaint)
+                canvas.drawText(badgeLbl, left + 24f, mTop + 29.5f, boldPaint)
 
                 val blvBase = match.commentator.ifBlank { "Kho Gà TV" }.take(14)
                 val blv = if (match.serverCount > 1) "$blvBase · ${match.serverCount} link" else blvBase
-                boldPaint.textSize = 12.5f
+                boldPaint.textSize = 13.5f
                 val blvW = boldPaint.measureText(blv)
-                val blvPill = RectF(left + mW - 14f - blvW - 14f, mTop + 13f, left + mW - 14f, mTop + 36f)
-                paint.color = 0xCC0B111E.toInt()
+                val blvPill = RectF(left + mW - 14f - blvW - 16f, mTop + 12f, left + mW - 14f, mTop + 36f)
+                paint.color = 0xE0070D19.toInt()
                 canvas.drawRoundRect(blvPill, 8f, 8f, paint)
-                boldPaint.color = 0xFFFDE047.toInt()
-                canvas.drawText(blv, left + mW - 21f - blvW, mTop + 29f, boldPaint)
+                boldPaint.color = 0xFFFFE066.toInt()
+                canvas.drawText(blv, left + mW - 22f - blvW, mTop + 29f, boldPaint)
 
-                boldPaint.textSize = 18f
+                boldPaint.textSize = 18.5f
                 val homeStr = ellipsizeText(match.homeTeam, boldPaint, mW - 44f)
                 val homeW = boldPaint.measureText(homeStr)
-                val homePill = RectF(left + 14f, mTop + 47f, (left + 14f + homeW + 18f).coerceAtMost(left + mW - 14f), mTop + 76f)
-                paint.color = 0xCC0B111E.toInt()
+                val homePill = RectF(left + 14f, mTop + 46f, (left + 14f + homeW + 20f).coerceAtMost(left + mW - 14f), mTop + 76f)
+                paint.color = 0xE0070D19.toInt()
                 canvas.drawRoundRect(homePill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
-                canvas.drawText(homeStr, left + 23f, mTop + 68f, boldPaint)
+                canvas.drawText(homeStr, left + 24f, mTop + 67.5f, boldPaint)
 
-                boldPaint.textSize = 16.5f
+                boldPaint.textSize = 17f
                 val awayStr = ellipsizeText("vs ${match.awayTeam}", boldPaint, mW - 114f)
                 val awayW = boldPaint.measureText(awayStr)
-                val awayPill = RectF(left + 14f, mTop + 81f, (left + 14f + awayW + 18f).coerceAtMost(left + mW - 86f), mTop + 109f)
-                paint.color = 0xCC0B111E.toInt()
+                val awayPill = RectF(left + 14f, mTop + 80f, (left + 14f + awayW + 20f).coerceAtMost(left + mW - 86f), mTop + 109f)
+                paint.color = 0xE0070D19.toInt()
                 canvas.drawRoundRect(awayPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFE0F2FE.toInt()
-                canvas.drawText(awayStr, left + 23f, mTop + 101f, boldPaint)
+                canvas.drawText(awayStr, left + 24f, mTop + 100.5f, boldPaint)
 
-                val xemPill = RectF(left + mW - 78f, mTop + 81f, left + mW - 14f, mTop + 109f)
-                paint.color = 0xCC0B111E.toInt()
+                val xemPill = RectF(left + mW - 80f, mTop + 80f, left + mW - 14f, mTop + 109f)
+                paint.color = 0xE6070D19.toInt()
                 canvas.drawRoundRect(xemPill, 8.5f, 8.5f, paint)
-                boldPaint.textSize = 13.5f
-                boldPaint.color = if (isFocused) 0xFF86EFAC.toInt() else 0xFFFFFFFF.toInt()
-                canvas.drawText("XEM ▸", left + mW - 69f, mTop + 100f, boldPaint)
+                boldPaint.textSize = 14f
+                boldPaint.color = if (isFocused) 0xFF86EFAC.toInt() else 0xFFFFE066.toInt()
+                canvas.drawText("XEM ▸", left + mW - 70f, mTop + 100f, boldPaint)
             }
         } else {
             val barRect = RectF(marginX, mTop, marginX + contentW, mTop + mH)
@@ -2942,25 +3205,28 @@ object DuyBoxTvPresentationEngine {
             canvas.drawText("TẢI LẠI ▸", marginX + contentW - 132f, mTop + 67f, boldPaint)
         }
 
-        // --- KỆ 3: DOCK ỨNG DỤNG & KHO PHIM NEO SÁT ĐÁY (7 CỘT, Y = 910 .. 1032, LỀ ĐÁY 48px) ---
-        // KÍNH ĐEN OLED OBSIDIAN SMOKED GLASS ĐỒNG NHẤT + SQUIRCLE 3D SANG TRỌNG (KHÔNG DÙNG HỘP MÀU LÒE LOẸT!)
-        val row3TitleY = 897f
-        paint.color = 0xFF34D399.toInt()
-        canvas.drawCircle(marginX + 6f, row3TitleY - 5.5f, 5f, paint)
-        boldPaint.textSize = 16f
-        boldPaint.color = 0xFFA7F3D0.toInt()
-        canvas.drawText("ỨNG DỤNG PHÒNG KHÁCH · KHO PHIM FHD · 2K · 4K · 8K ULTRA", marginX + 20f, row3TitleY, boldPaint)
-
-        regPaint.textSize = 14.5f
-        regPaint.color = 0x99A7F3D0.toInt()
-        val r3Right = "Gọi \"Lâm ơi\" điều khiển ngay cả khi tắt màn hình điện thoại"
-        canvas.drawText(r3Right, marginX + contentW - regPaint.measureText(r3Right), row3TitleY, regPaint)
+        // --- KỆ 3: DOCK ỨNG DỤNG & KHO PHIM NEO SÁT ĐÁY (7 CỘT, Y = 912 .. 1032, LỀ ĐÁY 48px) ---
+        val row3TitleY = 898f
+        drawShelfHeaderBar(
+            canvas = canvas,
+            paint = paint,
+            boldPaint = boldPaint,
+            strokePaint = strokePaint,
+            marginX = marginX,
+            contentW = contentW,
+            baselineY = row3TitleY,
+            dotColor = 0xFF34D399.toInt(),
+            leftLabel = "ỨNG DỤNG PHÒNG KHÁCH · KHO PHIM FHD · 2K · 4K · 8K ULTRA",
+            leftColor = 0xFFA7F3D0.toInt(),
+            rightLabel = "✨ Hỏi Gemini & gọi \"Lâm ơi\" ngay cả khi tắt màn hình ĐT",
+            rightColor = 0xFFD1FAE5.toInt()
+        )
 
         val aCols = 7
         val aGap = 16f
         val aW = (contentW - aGap * (aCols - 1)) / aCols // 241.14285f
-        val aH = 122f
-        val aTop = 910f
+        val aH = 120f
+        val aTop = 912f
 
         LIVING_ROOM_APPS.take(aCols).forEachIndexed { idx, app ->
             val isFocused = (focRow == 2 && focCol == idx)
@@ -3003,10 +3269,10 @@ object DuyBoxTvPresentationEngine {
                 paint.color = 0xFFFFFFFF.toInt()
                 canvas.drawPath(tri, paint)
 
-                boldPaint.textSize = 17.5f
+                boldPaint.textSize = 18f
                 val tw = boldPaint.measureText("YouTube")
-                val lblPill = RectF(icX - tw / 2f - 12f, aTop + 79f, icX + tw / 2f + 12f, aTop + 105f)
-                paint.color = 0xCC0B111E.toInt()
+                val lblPill = RectF(icX - tw / 2f - 14f, aTop + 78f, icX + tw / 2f + 14f, aTop + 106f)
+                paint.color = 0xE0070D19.toInt()
                 canvas.drawRoundRect(lblPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
                 canvas.drawText("YouTube", icX - tw / 2f, aTop + 98f, boldPaint)
@@ -3015,26 +3281,26 @@ object DuyBoxTvPresentationEngine {
                 val dW = boldPaint.measureText("DUY")
                 val tW = boldPaint.measureText("TV")
                 val startX = left + (aW - (dW + tW)) / 2f
-                val wmPill = RectF(startX - 13f, aTop + 21f, startX + dW + tW + 13f, aTop + 60f)
+                val wmPill = RectF(startX - 13f, aTop + 20f, startX + dW + tW + 13f, aTop + 59f)
                 paint.style = Paint.Style.FILL
-                paint.color = 0xCC0B111E.toInt()
+                paint.color = 0xE0070D19.toInt()
                 canvas.drawRoundRect(wmPill, 10f, 10f, paint)
                 boldPaint.color = 0xFFFF8A8A.toInt()
-                canvas.drawText("DUY", startX, aTop + 50.5f, boldPaint)
+                canvas.drawText("DUY", startX, aTop + 49.5f, boldPaint)
                 boldPaint.color = 0xFF7DD3FC.toInt()
-                canvas.drawText("TV", startX + dW, aTop + 50.5f, boldPaint)
+                canvas.drawText("TV", startX + dW, aTop + 49.5f, boldPaint)
                 val tagLbl = "4K · 8K ULTRA"
-                boldPaint.textSize = 12.5f
+                boldPaint.textSize = 13f
                 val pillW = boldPaint.measureText(tagLbl) + 28f
                 drawPill(
                     canvas, paint, boldPaint,
-                    x = left + (aW - pillW) / 2f, y = aTop + 71f,
+                    x = left + (aW - pillW) / 2f, y = aTop + 70f,
                     label = tagLbl,
-                    bgColor = 0xCC0B111E.toInt(),
-                    borderColor = 0xBB38BDF8.toInt(),
-                    fontPx = 12.5f,
-                    textColor = 0xFFBAE6FD.toInt(),
-                    borderWidth = 1.2f
+                    bgColor = 0xE0070D19.toInt(),
+                    borderColor = 0xCC38BDF8.toInt(),
+                    fontPx = 13f,
+                    textColor = 0xFFE0F2FE.toInt(),
+                    borderWidth = 1.3f
                 )
             } else {
                 // Huy hiệu Icon Pha Lê Ngọc Trong Suốt (~36% tint + viền sáng neon-pastel) thay cho khối hộp đục!
@@ -3100,29 +3366,324 @@ object DuyBoxTvPresentationEngine {
                 }
                 paint.style = Paint.Style.FILL
 
-                boldPaint.textSize = 16.5f
-                val tw = boldPaint.measureText(app.title)
-                val pillHalf = (tw / 2f + 11f).coerceAtMost(aW / 2f - 8f)
-                val lblPill = RectF(icX - pillHalf, aTop + 79f, icX + pillHalf, aTop + 105f)
-                paint.color = 0xCC0B111E.toInt()
+                boldPaint.textSize = 17.5f
+                val fitTitle = ellipsizeText(app.title, boldPaint, aW - 28f)
+                val tw = boldPaint.measureText(fitTitle)
+                val pillHalf = (tw / 2f + 13f).coerceAtMost(aW / 2f - 7f)
+                val lblPill = RectF(icX - pillHalf, aTop + 78f, icX + pillHalf, aTop + 106f)
+                paint.color = 0xE0070D19.toInt()
                 canvas.drawRoundRect(lblPill, 8.5f, 8.5f, paint)
                 boldPaint.color = 0xFFFFFFFF.toInt()
-                canvas.drawText(ellipsizeText(app.title, boldPaint, pillHalf * 2f - 14f), icX - tw.coerceAtMost(pillHalf * 2f - 14f) / 2f, aTop + 98f, boldPaint)
+                canvas.drawText(fitTitle, icX - tw / 2f, aTop + 98f, boldPaint)
             }
         }
 
-        // Thanh hướng dẫn phím tắt & chuột máy tính tinh tế ở góc phải đáy (chuẩn Hình Mẫu 1)
-        regPaint.textSize = 13.5f
-        regPaint.color = 0xB8E2E8F0.toInt()
-        val hintLegend = "←↑↓→ / Chuột: Di chuyển   ·   [OK / Chuột Trái] Chọn mở   ·   [BACK / Chuột Phải] Quay lại   ·   \"Lâm ơi\" 24/7"
-        val hw = regPaint.measureText(hintLegend)
-        canvas.drawText(hintLegend, marginX + contentW - hw, 1061f, regPaint)
+        // Thanh hướng dẫn phím tắt, chuột máy tính & AI Gemini sắc nét ở góc phải đáy (capsule kính khói chống chói nền tuyết)
+        val hintLegend = "🖱️ Chuột / Remote: Di chuyển   ·   [OK / Chuột Trái] Mở   ·   [BACK / Chuột Phải] Quay lại   ·   ✨ \"Lâm ơi\" AI 24/7"
+        boldPaint.textSize = 14.5f
+        val hw = boldPaint.measureText(hintLegend)
+        val hintLeft = (marginX + contentW - hw - 28f).coerceAtLeast(marginX)
+        val hintRect = RectF(hintLeft, 1041f, marginX + contentW, 1069f)
+        paint.style = Paint.Style.FILL
+        paint.color = 0xCC060C18.toInt()
+        canvas.drawRoundRect(hintRect, 14f, 14f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.1f
+        paint.color = 0x44FFFFFF
+        canvas.drawRoundRect(hintRect, 14f, 14f, paint)
+        paint.style = Paint.Style.FILL
+        drawCrispTvText(canvas, boldPaint, strokePaint, hintLegend, hintLeft + 14f, 1060f, 0xFFF1F5F9.toInt(), 2.8f)
+    }
+
+    private fun drawShelfHeaderBar(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        strokePaint: Paint,
+        marginX: Float,
+        contentW: Float,
+        baselineY: Float,
+        dotColor: Int,
+        leftLabel: String,
+        leftColor: Int,
+        rightLabel: String,
+        rightColor: Int
+    ) {
+        boldPaint.textSize = 16.5f
+        val lw = boldPaint.measureText(leftLabel)
+        val leftPill = RectF(marginX, baselineY - 21f, marginX + 34f + lw, baselineY + 7f)
+        paint.style = Paint.Style.FILL
+        paint.color = 0xCC060C18.toInt()
+        canvas.drawRoundRect(leftPill, 14f, 14f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.15f
+        paint.color = (dotColor and 0x00FFFFFF) or 0x66000000
+        canvas.drawRoundRect(leftPill, 14f, 14f, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = dotColor
+        canvas.drawCircle(marginX + 14f, baselineY - 6.5f, 4.8f, paint)
+        drawCrispTvText(canvas, boldPaint, strokePaint, leftLabel, marginX + 25f, baselineY - 1f, leftColor, 3.2f)
+
+        boldPaint.textSize = 15f
+        val rw = boldPaint.measureText(rightLabel)
+        val rightLeft = marginX + contentW - rw - 24f
+        val rightPill = RectF(rightLeft, baselineY - 20f, marginX + contentW, baselineY + 7f)
+        paint.style = Paint.Style.FILL
+        paint.color = 0xC4060C18.toInt()
+        canvas.drawRoundRect(rightPill, 13.5f, 13.5f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.05f
+        paint.color = 0x42FFFFFF
+        canvas.drawRoundRect(rightPill, 13.5f, 13.5f, paint)
+        paint.style = Paint.Style.FILL
+        drawCrispTvText(canvas, boldPaint, strokePaint, rightLabel, rightLeft + 12f, baselineY - 1f, rightColor, 3.0f)
+    }
+
+    private fun drawCrispTvText(
+        canvas: Canvas,
+        fillPaint: Paint,
+        strokePaint: Paint,
+        text: String,
+        x: Float,
+        y: Float,
+        fillColor: Int,
+        strokeWidth: Float = 3.8f,
+        strokeColor: Int = 0xF0030712.toInt()
+    ) {
+        if (text.isEmpty()) return
+        strokePaint.typeface = fillPaint.typeface
+        strokePaint.textSize = fillPaint.textSize
+        strokePaint.letterSpacing = fillPaint.letterSpacing
+        strokePaint.strokeWidth = strokeWidth
+        strokePaint.color = strokeColor
+        canvas.drawText(text, x, y, strokePaint)
+        fillPaint.color = fillColor
+        canvas.drawText(text, x, y, fillPaint)
+    }
+
+    private fun drawAiConciergeVisualOverlayCard(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        regPaint: Paint,
+        strokePaint: Paint,
+        card: TvAiConciergeCard,
+        blurredBackdrop: Bitmap?
+    ) {
+        val left = 564f
+        val right = 1212f
+        val top = 132f
+        val bot = 436f
+        val w = right - left
+        val rect = RectF(left, top, right, bot)
+
+        drawFrostedCrystalCard(
+            canvas = canvas,
+            paint = paint,
+            blurredBackdrop = blurredBackdrop,
+            rect = rect,
+            cornerRadius = 24f,
+            topTintArgb = 0xD6081226.toInt(),
+            botTintArgb = 0xE8050A16.toInt(),
+            borderTopArgb = 0xFF38BDF8.toInt(),
+            borderBotArgb = 0xBBA855F7.toInt(),
+            borderWidth = 2.2f
+        )
+
+        // Header badge + nút Đóng
+        drawPill(
+            canvas = canvas,
+            paint = paint,
+            textPaint = boldPaint,
+            x = left + 18f,
+            y = top + 16f,
+            label = card.badge,
+            bgColor = 0xCC1E1B4B.toInt(),
+            borderColor = 0xFF38BDF8.toInt(),
+            fontPx = 14.5f,
+            textColor = 0xFF7DD3FC.toInt(),
+            borderWidth = 1.4f
+        )
+        drawPill(
+            canvas = canvas,
+            paint = paint,
+            textPaint = boldPaint,
+            x = right - 102f,
+            y = top + 16f,
+            label = "✕ ĐÓNG",
+            bgColor = 0xCC1E293B.toInt(),
+            borderColor = 0x66FFFFFF,
+            fontPx = 13.5f,
+            textColor = 0xFFE2E8F0.toInt(),
+            borderWidth = 1.2f
+        )
+
+        boldPaint.textSize = 18.5f
+        val qStr = ellipsizeText("🎙️ \"${card.question}\"", boldPaint, w - 36f)
+        drawCrispTvText(canvas, boldPaint, strokePaint, qStr, left + 20f, top + 80f, 0xFFFFE066.toInt(), 3.4f)
+
+        // Ngắt dòng thông minh câu trả lời AI (tối đa 4 dòng cực rõ từ khoảng cách 4m)
+        regPaint.textSize = 18f
+        val wrapped = wrapTvTextLines(card.answerBody, regPaint, w - 40f, maxLines = 4)
+        var lineY = top + 114f
+        for (ln in wrapped) {
+            drawCrispTvText(canvas, regPaint, strokePaint, ln, left + 20f, lineY, 0xFFF8FAFC.toInt(), 3.2f)
+            lineY += 26f
+        }
+
+        if (card.bulletHighlights.isNotEmpty()) {
+            boldPaint.textSize = 15.5f
+            var chipY = lineY + 4f
+            for (hl in card.bulletHighlights.take(2)) {
+                val fitHl = ellipsizeText("✦ $hl", boldPaint, w - 44f)
+                drawCrispTvText(canvas, boldPaint, strokePaint, fitHl, left + 22f, chipY, 0xFFA7F3D0.toInt(), 3.0f)
+                chipY += 23f
+            }
+        }
+
+        if (card.actionLabel.isNotBlank()) {
+            drawPill(
+                canvas = canvas,
+                paint = paint,
+                textPaint = boldPaint,
+                x = left + 18f,
+                y = bot - 50f,
+                label = "▶ ${card.actionLabel}",
+                bgColor = 0xE60284C7.toInt(),
+                borderColor = 0xFF7DD3FC.toInt(),
+                fontPx = 16f,
+                textColor = 0xFFFFFFFF.toInt(),
+                borderWidth = 1.6f
+            )
+        }
+        boldPaint.textSize = 13.5f
+        val hintStr = "Chuột Trái / OK để mở · BACK để đóng"
+        val hw = boldPaint.measureText(hintStr)
+        drawCrispTvText(canvas, boldPaint, strokePaint, hintStr, right - 18f - hw, bot - 23f, 0xFFCBD5E1.toInt(), 2.8f)
+    }
+
+    private fun wrapTvTextLines(text: String, textPaint: Paint, maxWidth: Float, maxLines: Int): List<String> {
+        val clean = text.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+        if (clean.isEmpty()) return emptyList()
+        val words = clean.split(' ')
+        val lines = ArrayList<String>(maxLines)
+        var current = StringBuilder()
+        var idx = 0
+        while (idx < words.size) {
+            val w = words[idx]
+            val candidate = if (current.isEmpty()) w else "$current $w"
+            if (textPaint.measureText(candidate) <= maxWidth || current.isEmpty()) {
+                current.clear()
+                current.append(candidate)
+                idx++
+            } else {
+                if (lines.size == maxLines - 1) {
+                    val rest = (listOf(current.toString()) + words.subList(idx, words.size)).joinToString(" ")
+                    lines.add(ellipsizeText(rest, textPaint, maxWidth))
+                    return lines
+                }
+                lines.add(current.toString())
+                current = StringBuilder()
+            }
+        }
+        if (current.isNotEmpty() && lines.size < maxLines) {
+            lines.add(ellipsizeText(current.toString(), textPaint, maxWidth))
+        }
+        return lines
+    }
+
+    /**
+     * Con trỏ chuột Spatial Neon-Obsidian 46×64px chuẩn 10-foot Living-Room TV:
+     * - Vòng tâm ngắm phát sáng tại đúng mũi nhọn (mx, my) + thân mũi tên Obsidian đen viền đôi Neon Cyan/Gold
+     *   -> Nổi bật 100% dù đặt trên nền tuyết trắng #FFFFFF hay nền phim đen OLED #000000!
+     * - Nhãn mục tiêu thông minh "🖱️ <Mục đang trỏ>" tự động lật trái/phải không bao giờ tràn mép màn hình!
+     */
+    private fun drawSpatialNeonObsidianMouseCursor(
+        canvas: Canvas,
+        paint: Paint,
+        boldPaint: Paint,
+        width: Int,
+        height: Int,
+        mc: TvMouseCursor
+    ) {
+        val mx = mc.x.coerceIn(18f, width - 18f)
+        val my = mc.y.coerceIn(18f, height - 18f)
+        val hasTarget = mc.hoverLabel.isNotBlank()
+        val rimColor = if (hasTarget) 0xFF00F0FF.toInt() else 0xFFFFE066.toInt()
+
+        // 1. Vòng tâm ngắm quang học (Spatial Target Reticle) tại mũi trỏ
+        paint.style = Paint.Style.FILL
+        paint.color = 0x3800F0FF
+        canvas.drawCircle(mx, my, if (hasTarget) 18f else 13f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.4f
+        paint.color = rimColor
+        canvas.drawCircle(mx, my, if (hasTarget) 14f else 10f, paint)
+
+        // 2. Mũi tên Spatial 46×64px (Bóng đổ sâu + Viền ngoài Neon + Viền trắng + Lõi Obsidian Đậm)
+        val arrow = Path().apply {
+            moveTo(mx, my)
+            lineTo(mx, my + 52f)
+            lineTo(mx + 14.5f, my + 39.5f)
+            lineTo(mx + 24.5f, my + 61f)
+            lineTo(mx + 33f, my + 56.5f)
+            lineTo(mx + 23f, my + 35.5f)
+            lineTo(mx + 41f, my + 35.5f)
+            close()
+        }
+        val shadowArrow = Path().apply {
+            addPath(arrow, 3.5f, 4.5f)
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = 0xB8000000.toInt()
+        canvas.drawPath(shadowArrow, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = 7.2f
+        paint.color = rimColor
+        canvas.drawPath(arrow, paint)
+
+        paint.strokeWidth = 3.8f
+        paint.color = 0xFFFFFFFF.toInt()
+        canvas.drawPath(arrow, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.color = 0xF2060B16.toInt()
+        canvas.drawPath(arrow, paint)
+
+        // Điểm nhân phát sáng ở mũi chuột
+        paint.color = rimColor
+        canvas.drawCircle(mx + 4.5f, my + 8.5f, 2.6f, paint)
+
+        // 3. Viên nang hiển thị tên mục chuột đang trỏ tới (tự động đảo sang trái khi gần mép phải màn hình)
+        val badgeLabel = if (hasTarget) "🖱️ ${mc.hoverLabel}" else "🖱️ Chuột DuyBox"
+        boldPaint.textSize = 15.5f
+        val pillW = boldPaint.measureText(badgeLabel) + 28f
+        val placeLeft = (mx + 48f + pillW > width - 24f)
+        val badgeX = if (placeLeft) (mx - 14f - pillW).coerceAtLeast(18f) else mx + 46f
+        val badgeY = (my + 20f).coerceIn(18f, height - 54f)
+        drawPill(
+            canvas = canvas,
+            paint = paint,
+            textPaint = boldPaint,
+            x = badgeX,
+            y = badgeY,
+            label = badgeLabel,
+            bgColor = 0xEB050B16.toInt(),
+            borderColor = rimColor,
+            fontPx = 15.5f,
+            textColor = 0xFFFFFFFF.toInt(),
+            borderWidth = 1.9f
+        )
     }
 
     private fun drawSubGridScreen(
         canvas: Canvas,
         paint: Paint,
         boldPaint: Paint,
+        strokePaint: Paint,
         width: Int,
         height: Int,
         snapshot: TvDashboardSnapshot
@@ -3131,12 +3692,11 @@ object DuyBoxTvPresentationEngine {
         val focusedIdx = snapshot.cursor.contentIndex.coerceIn(0, (cards.size - 1).coerceAtLeast(0))
         val heroCard = cards.getOrNull(focusedIdx) ?: cards.firstOrNull()
 
-        val eyebrow = if (snapshot.activeTabIdx == 2) "KHO PHIM FHD · 2K · 4K · 8K · BẤM BACK VỀ MÀN HÌNH CHÍNH 3 KỆ" else "BẢNG KÊNH TRUYỀN HÌNH HD"
-        drawPill(canvas, paint, boldPaint, 68f, 136f, eyebrow, 0x44E50914, 0xFFF87171.toInt(), 16f, 0xFFFECACA.toInt())
+        val eyebrow = if (snapshot.activeTabIdx == 2) "KHO PHIM FHD · 2K · 4K · 8K · BẤM BACK / CHUỘT PHẢI VỀ MÀN HÌNH CHÍNH 3 KỆ" else "BẢNG KÊNH TRUYỀN HÌNH HD"
+        drawPill(canvas, paint, boldPaint, 68f, 136f, eyebrow, 0xCCE50914.toInt(), 0xFFFCA5A5.toInt(), 16f, 0xFFFFFFFF.toInt())
 
         boldPaint.textSize = 46f
-        boldPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(ellipsizeText(heroCard?.title ?: "DUYTV 4K · 8K", boldPaint, 1180f), 68f, 214f, boldPaint)
+        drawCrispTvText(canvas, boldPaint, strokePaint, ellipsizeText(heroCard?.title ?: "DUYTV 4K · 8K", boldPaint, 1180f), 68f, 214f, 0xFFFFFFFF.toInt(), 5.2f)
 
         var ctaX = 68f
         ctaX += drawPill(canvas, paint, boldPaint, ctaX, 234f, "▶ BẤM OK PHÁT NGAY", 0xFFE50914.toInt(), 0xFFFFFFFF.toInt(), 17.5f) + 14f
