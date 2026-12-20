@@ -2462,5 +2462,129 @@ class DuyBoxUltraTest {
         )
         assertTrue(com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameIpv4Subnet24Pure("192.168.1.240", "192.168.1.218"))
         assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameIpv4Subnet24Pure("192.168.1.240", "192.168.50.134"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameIpv4Subnet24Pure("", "192.168.50.134"))
+
+        // 4. Kiểm chứng 6 chốt an ninh & chống xung đột vòng thẩm định ChatGPT/Grok:
+        // 4a. DuyBoxWifiTurboEngine chỉ đánh dấu hiPerfEngaged khi cả ROOT_OK=1 lẫn HIPERF_OK=1
+        assertFalse(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRootHiPerfEngageSucceedPure("Permission denied"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRootHiPerfEngageSucceedPure("ROOT_OK=1\nHIPERF_OK=0"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRootHiPerfEngageSucceedPure("ROOT_OK=1\nHIPERF_OK=1"))
+
+        // 4b. DuyBoxRamHyperCacheEngine cách ly khóa cache theo (URL + Referer + User-Agent)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 4096L)
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.putEntryForTestOrRuntime(
+            url = "https://cdn.example.com/seg1.ts",
+            entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(byteArrayOf(1, 2, 3), "video/mp2t"),
+            referer = "https://site-a.example/",
+            userAgent = "UA-1"
+        )
+        assertNull(
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.peekValidSegment(
+                "https://cdn.example.com/seg1.ts",
+                referer = "https://site-b.example/",
+                userAgent = "UA-1"
+            )
+        )
+        assertNotNull(
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.peekValidSegment(
+                "https://cdn.example.com/seg1.ts",
+                referer = "https://site-a.example/",
+                userAgent = "UA-1"
+            )
+        )
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.resetForUnitTest(budgetBytes = 96L * mb)
+
+        // 4c. Chặn Gzip Decompression Bomb trên playlist .m3u8
+        val bombBaos = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bombBaos).use { gz ->
+            val zeros = ByteArray(16 * 1024)
+            repeat(8) { gz.write(zeros) } // 128 KB sau giải nén
+        }
+        assertNull(
+            ZeroAppTvCasterEngine.readBoundedPlaylistTextPure(
+                inp = bombBaos.toByteArray().inputStream(),
+                maxRawBytes = 64 * 1024,
+                maxDecompressedBytes = 64 * 1024
+            )
+        )
+        assertEquals(
+            "#EXTM3U\n",
+            ZeroAppTvCasterEngine.readBoundedPlaylistTextPure(
+                inp = "#EXTM3U\n".toByteArray(Charsets.UTF_8).inputStream()
+            )
+        )
+
+        // 4d. Xác thực phiên LAN (Cookie + X-DuyBox-Token + Same-Host Origin/Referer) & khóa Mesh Secret
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "http://192.168.1.99:3000",
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899"
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "http://192.168.1.240:8899",
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899"
+            )
+        )
+        // Không có token phiên -> chặn hoàn toàn kể cả khi giả mạo IP LAN & thiếu Origin/Referer!
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                xDuyBoxClient = "tv-os",
+                originHeader = null,
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899",
+                submittedCsrfToken = null,
+                sessionCsrfToken = null,
+                payloadType = "power_off_all_tvs",
+                submittedMeshToken = null,
+                configuredMeshSecret = ""
+            )
+        )
+        // Có phiên cookie + khớp hằng thời gian X-DuyBox-Token + Same-Host Origin -> cho phép
+        val sess = com.duytv.duybox.engine.DuyBoxWebControlCenter.createAuthenticatedSession()
+        assertEquals("s1", com.duytv.duybox.engine.DuyBoxWebControlCenter.extractCookieValuePure("foo=bar; duybox_sid=s1; a=b", "duybox_sid"))
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                xDuyBoxClient = "tv-os",
+                originHeader = "http://192.168.1.240:8899",
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899",
+                submittedCsrfToken = sess.csrfToken,
+                sessionCsrfToken = sess.csrfToken,
+                payloadType = "remote_key",
+                submittedMeshToken = null,
+                configuredMeshSecret = ""
+            )
+        )
+        // Gói Mesh giữa 2 điện thoại chỉ hợp lệ khi payloadType=mesh_bt_event và khớp meshSecret đã cấu hình
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                xDuyBoxClient = "tv-os",
+                originHeader = null,
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899",
+                submittedCsrfToken = null,
+                sessionCsrfToken = null,
+                payloadType = "mesh_bt_event",
+                submittedMeshToken = "mesh_secret_2026_ok",
+                configuredMeshSecret = "mesh_secret_2026_ok"
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                xDuyBoxClient = "tv-os",
+                originHeader = null,
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899",
+                submittedCsrfToken = null,
+                sessionCsrfToken = null,
+                payloadType = "power_off_all_tvs",
+                submittedMeshToken = "mesh_secret_2026_ok",
+                configuredMeshSecret = "mesh_secret_2026_ok"
+            )
+        )
     }
 }

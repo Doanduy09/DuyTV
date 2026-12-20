@@ -348,14 +348,23 @@ object ZeroAppTvCasterEngine {
         }
     }
 
-    // [VERIFIED-GOLDEN: priority-control-fastlane-and-isolated-media-pool | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
+    // [VERIFIED-GOLDEN: priority-control-fastlane-and-isolated-media-pool | 2026-12-20 | DO NOT MODIFY UNLESS TARGETED]
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val acceptDispatcher = Executors.newSingleThreadExecutor { r ->
         Thread(r, "DuyBox-Accept8899").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
     }.asCoroutineDispatcher()
-    private val controlFastLaneDispatcher = Executors.newFixedThreadPool(8) { r ->
-        Thread(r, "DuyBox-CtrlFastLane").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
-    }.asCoroutineDispatcher()
+    private val controlFastLaneDispatcher = java.util.concurrent.ThreadPoolExecutor(
+        8,
+        16,
+        30L,
+        TimeUnit.SECONDS,
+        java.util.concurrent.ArrayBlockingQueue(64),
+        java.util.concurrent.ThreadFactory { r ->
+            Thread(r, "DuyBox-CtrlFastLane").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
+        },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+    ).asCoroutineDispatcher()
+    private val acceptBackpressureGate = java.util.concurrent.Semaphore(64)
     private val mediaStreamDispatcher = Executors.newFixedThreadPool(48) { r ->
         Thread(r, "DuyBox-MediaRelay").apply { isDaemon = true }
     }.asCoroutineDispatcher()
@@ -1140,12 +1149,22 @@ object ZeroAppTvCasterEngine {
                     Log.i(TAG, "ZeroApp Local Relay Proxy listening on :$PROXY_PORT (Priority Control Fast-Lane enabled)")
                     while (isActive && !ss.isClosed) {
                         val client = ss.accept()
-                        controlScope.launch {
-                            try {
-                                handleProxyClient(appCtx, client)
-                            } finally {
-                                try { client.close() } catch (_: Exception) {}
+                        if (!acceptBackpressureGate.tryAcquire(1200, TimeUnit.MILLISECONDS)) {
+                            runCatching { client.close() }
+                            continue
+                        }
+                        try {
+                            controlScope.launch {
+                                try {
+                                    handleProxyClient(appCtx, client)
+                                } finally {
+                                    acceptBackpressureGate.release()
+                                    try { client.close() } catch (_: Exception) {}
+                                }
                             }
+                        } catch (_: Exception) {
+                            acceptBackpressureGate.release()
+                            runCatching { client.close() }
                         }
                     }
                 } catch (e: Exception) {
@@ -1188,6 +1207,14 @@ object ZeroAppTvCasterEngine {
             }
 
             if (method == "OPTIONS") {
+                val isMediaPath = rawPath.startsWith("/proxy") ||
+                    rawPath.startsWith("/local/") ||
+                    rawPath.startsWith("/tvbox-screen.jpg") ||
+                    rawPath.startsWith("/tv/insight.vtt")
+                if (!isMediaPath) {
+                    writeSimpleHttp(out, 403, "text/plain", "Cross-origin preflight denied".toByteArray())
+                    return
+                }
                 val corsPreflight = "HTTP/1.1 204 No Content\r\n" +
                     CORS_AND_PNA_HEADERS +
                     "Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1312,6 +1339,10 @@ object ZeroAppTvCasterEngine {
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
                 method == "GET" && rawPath.startsWith("/tv/state") -> {
+                    if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
                     val tvIp = parseQueryParams(rawPath)["tv"].orEmpty().trim()
                     val s = if (tvIp.isNotEmpty()) (webStateByTvIp[tvIp] ?: WebReceiverState()) else webState
                     val json = JSONObject()
@@ -1326,9 +1357,13 @@ object ZeroAppTvCasterEngine {
                 }
                 method == "GET" && rawPath.startsWith("/tv/insight.vtt") -> {
                     val vtt = DuyBoxSuperIntelligenceEngine.buildWebVttSidecarPayload()
-                    writeSimpleHttp(out, 200, "text/vtt; charset=utf-8", vtt.toByteArray(Charsets.UTF_8))
+                    writeSimpleHttp(out, 200, "text/vtt; charset=utf-8", vtt.toByteArray(Charsets.UTF_8), allowCrossOriginMedia = true)
                 }
                 method == "GET" && rawPath.startsWith("/tv/dashboard.json") -> {
+                    if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
                     val params = parseQueryParams(rawPath)
                     val clientVer = params["v"]?.toLongOrNull() ?: -1L
                     val roomTvIp = params["tv"].orEmpty().trim()
@@ -1341,16 +1376,20 @@ object ZeroAppTvCasterEngine {
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
                 method == "GET" && rawPath.startsWith("/tv/rooms.json") -> {
+                    if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
                     val roomsPayload = DuyBoxWebControlCenter.buildRoomsDiscoveryJson(context)
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", roomsPayload.toByteArray(Charsets.UTF_8))
                 }
-                method == "POST" && rawPath.startsWith("/tv/action") -> {
+                method == "POST" && rawPath.startsWith("/web/auth") -> {
                     if (reqHeaders["x-duybox-client"] != "tv-os" ||
-                        !DuyBoxWebControlCenter.isAllowedLanOriginOrRefererPure(reqHeaders["origin"], reqHeaders["referer"])
+                        !DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(reqHeaders["origin"], reqHeaders["referer"], reqHeaders["host"])
                     ) {
                         writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"csrf_blocked"}""".toByteArray(Charsets.UTF_8))
                     } else {
-                        val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 4096)
+                        val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 1024)
                         val bodyBytes = ByteArray(cLen)
                         var readTotal = 0
                         while (readTotal < cLen) {
@@ -1359,6 +1398,41 @@ object ZeroAppTvCasterEngine {
                             readTotal += r
                         }
                         val payload = runCatching { JSONObject(String(bodyBytes, 0, readTotal, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+                        val pinOrKey = payload.optString("pin", payload.optString("key", "")).trim()
+                        val (code, sess) = DuyBoxWebControlCenter.verifyPinOrKeyAndIssueSession(context, remoteIp.orEmpty(), pinOrKey)
+                        if (code == 200 && sess != null) {
+                            val cookieHdr = "Set-Cookie: duybox_sid=${sess.sid}; HttpOnly; SameSite=Strict; Path=/\r\n"
+                            writeSimpleHttp(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8), extraHeaders = cookieHdr)
+                        } else {
+                            writeSimpleHttp(out, code, "application/json; charset=utf-8", """{"ok":false,"err":"invalid_pin"}""".toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }
+                method == "POST" && rawPath.startsWith("/tv/action") -> {
+                    val cLen = (reqHeaders["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, 4096)
+                    val bodyBytes = ByteArray(cLen)
+                    var readTotal = 0
+                    while (readTotal < cLen) {
+                        val r = bis.read(bodyBytes, readTotal, cLen - readTotal)
+                        if (r <= 0) break
+                        readTotal += r
+                    }
+                    val payload = runCatching { JSONObject(String(bodyBytes, 0, readTotal, Charsets.UTF_8)) }.getOrNull() ?: JSONObject()
+                    val sess = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"])
+                    val authorized = DuyBoxWebControlCenter.isAuthorizedActionRequestPure(
+                        xDuyBoxClient = reqHeaders["x-duybox-client"],
+                        originHeader = reqHeaders["origin"],
+                        refererHeader = reqHeaders["referer"],
+                        hostHeader = reqHeaders["host"],
+                        submittedCsrfToken = reqHeaders["x-duybox-token"],
+                        sessionCsrfToken = sess?.csrfToken,
+                        payloadType = payload.optString("type", ""),
+                        submittedMeshToken = reqHeaders["x-duybox-mesh-token"],
+                        configuredMeshSecret = DuyBoxPhoneMeshEngine.getConfiguredMeshSecret(context)
+                    )
+                    if (!authorized) {
+                        writeSimpleHttp(out, 403, "application/json", """{"ok":false,"err":"auth_or_csrf_blocked"}""".toByteArray(Charsets.UTF_8))
+                    } else {
                         val queryTv = parseQueryParams(rawPath)["tv"].orEmpty().trim()
                         if (queryTv.isNotEmpty() && !payload.has("tvIp")) payload.put("tvIp", queryTv)
                         handleTvWebOsAction(context, payload)
@@ -1366,13 +1440,44 @@ object ZeroAppTvCasterEngine {
                     }
                 }
                 method == "GET" && (rawPath == "/web" || rawPath.startsWith("/web?") || rawPath == "/remote" || rawPath.startsWith("/remote?")) -> {
-                    val tvParam = parseQueryParams(rawPath)["tv"].orEmpty().trim()
-                        .ifEmpty { WirelessTvCastEngine.getActiveTargetIp(context) }
-                    val html = DuyBoxWebControlCenter.buildMultiTvControlCenterHtml(context, tvParam)
-                    writeSimpleHttp(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8))
+                    val params = parseQueryParams(rawPath)
+                    val tvParam = params["tv"].orEmpty().trim().ifEmpty { WirelessTvCastEngine.getActiveTargetIp(context) }
+                    val keyParam = params["k"].orEmpty().trim()
+                    var cookieHdr = ""
+                    var sess = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"])
+                    if (sess == null && keyParam.isNotEmpty()) {
+                        val (code, issued) = DuyBoxWebControlCenter.verifyPinOrKeyAndIssueSession(context, remoteIp.orEmpty(), keyParam)
+                        if (code == 200 && issued != null) {
+                            sess = issued
+                            cookieHdr = "Set-Cookie: duybox_sid=${issued.sid}; HttpOnly; SameSite=Strict; Path=/\r\n"
+                        }
+                    }
+                    if (sess == null) {
+                        val gateHtml = DuyBoxWebControlCenter.buildPinAuthGateHtml(context, rawPath)
+                        writeSimpleHttp(out, 200, "text/html; charset=utf-8", gateHtml.toByteArray(Charsets.UTF_8))
+                    } else {
+                        val html = DuyBoxWebControlCenter.buildMultiTvControlCenterHtml(context, tvParam, sess.csrfToken)
+                        writeSimpleHttp(out, 200, "text/html; charset=utf-8", html.toByteArray(Charsets.UTF_8), extraHeaders = cookieHdr)
+                    }
                 }
                 method == "GET" && (rawPath == "/tv" || rawPath == "/" || rawPath.startsWith("/tv?")) -> {
-                    writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml().toByteArray(Charsets.UTF_8))
+                    val params = parseQueryParams(rawPath)
+                    val keyParam = params["k"].orEmpty().trim()
+                    var cookieHdr = ""
+                    var sess = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"])
+                    if (sess == null && keyParam.isNotEmpty()) {
+                        val (code, issued) = DuyBoxWebControlCenter.verifyPinOrKeyAndIssueSession(context, remoteIp.orEmpty(), keyParam)
+                        if (code == 200 && issued != null) {
+                            sess = issued
+                            cookieHdr = "Set-Cookie: duybox_sid=${issued.sid}; HttpOnly; SameSite=Strict; Path=/\r\n"
+                        }
+                    }
+                    if (sess == null) {
+                        val gateHtml = DuyBoxWebControlCenter.buildPinAuthGateHtml(context, rawPath)
+                        writeSimpleHttp(out, 200, "text/html; charset=utf-8", gateHtml.toByteArray(Charsets.UTF_8))
+                    } else {
+                        writeSimpleHttp(out, 200, "text/html; charset=utf-8", buildTvReceiverHtml(sess.csrfToken).toByteArray(Charsets.UTF_8), extraHeaders = cookieHdr)
+                    }
                 }
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/tvbox-screen.jpg") -> {
                     val roomTvIp = parseQueryParams(rawPath)["tv"].orEmpty().trim()
@@ -1458,8 +1563,8 @@ object ZeroAppTvCasterEngine {
         val ref = params["ref"].orEmpty().trim()
         val ua = params["ua"].orEmpty().trim().ifBlank { DEFAULT_USER_AGENT }
 
-        // 1. Trả tức thì (<1ms từ L1 RAM Hyper-Cache 144MB, hỗ trợ cả HTTP 200 và HTTP 206 Byte-Range Zero-Copy)
-        DuyBoxRamHyperCacheEngine.getCachedSegmentCountingHit(upstreamUrl)?.let { ramHit ->
+        // 1. Trả tức thì (<1ms từ L1 RAM Hyper-Cache 144MB, khóa theo URL + Referer + User-Agent, hỗ trợ HTTP 200 & 206 Zero-Copy)
+        DuyBoxRamHyperCacheEngine.getCachedSegmentCountingHit(upstreamUrl, ref, ua)?.let { ramHit ->
             prefetchHitCount.incrementAndGet()
             val sent = DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
                 entry = ramHit,
@@ -1560,14 +1665,15 @@ object ZeroAppTvCasterEngine {
                     ctype.contains("mpegurl", ignoreCase = true)
 
                 if (isPlaylist && !headOnly && res.isSuccessful) {
-                    val rawBytes = res.body?.bytes() ?: ByteArray(0)
-                    // Phòng vệ kép chống CDN VTV/SCTV ép nén Gzip ngay cả khi client không yêu cầu!
-                    val isGzipMagic = rawBytes.size >= 2 &&
-                        rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte()
-                    val bodyText = if (isGzipMagic) {
-                        java.util.zip.GZIPInputStream(rawBytes.inputStream()).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    } else {
-                        String(rawBytes, Charsets.UTF_8)
+                    val declaredPlLen = res.header("Content-Length")?.toLongOrNull() ?: -1L
+                    if (declaredPlLen > MAX_PLAYLIST_RAW_BYTES) {
+                        writeSimpleHttp(out, 502, "text/plain", "Playlist exceeds safe memory limit".toByteArray(), allowCrossOriginMedia = true)
+                        return
+                    }
+                    val bodyText = res.body?.byteStream()?.use { readBoundedPlaylistTextPure(it) }
+                    if (bodyText == null) {
+                        writeSimpleHttp(out, 502, "text/plain", "Playlist exceeds safe decompression limit".toByteArray(), allowCrossOriginMedia = true)
+                        return
                     }
                     val splitMode = params["split"] == "1"
                     val adCleaned = DuyBoxMovieCatalogEngine.stripVodHlsAdDiscontinuities(bodyText, currentUrl)
@@ -1609,7 +1715,13 @@ object ZeroAppTvCasterEngine {
                         userAgent = ua,
                         manifestSplitDirectHttpsSegments = splitMode
                     )
-                    writeSimpleHttp(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", rewritten.toByteArray(Charsets.UTF_8))
+                    writeSimpleHttp(
+                        out,
+                        200,
+                        "application/vnd.apple.mpegurl; charset=utf-8",
+                        rewritten.toByteArray(Charsets.UTF_8),
+                        allowCrossOriginMedia = true
+                    )
                     return
                 }
 
@@ -1749,20 +1861,86 @@ object ZeroAppTvCasterEngine {
         return null
     }
 
+    private const val MAX_PLAYLIST_RAW_BYTES = 2 * 1024 * 1024
+    private const val MAX_PLAYLIST_DECOMPRESSED_BYTES = 4 * 1024 * 1024
+
+    internal fun readBoundedPlaylistTextPure(
+        inp: java.io.InputStream,
+        maxRawBytes: Int = MAX_PLAYLIST_RAW_BYTES,
+        maxDecompressedBytes: Int = MAX_PLAYLIST_DECOMPRESSED_BYTES
+    ): String? {
+        val rawOut = ByteArrayOutputStream(16 * 1024)
+        val buf = ByteArray(16 * 1024)
+        var rawTotal = 0
+        while (true) {
+            val r = inp.read(buf)
+            if (r <= 0) break
+            rawTotal += r
+            if (rawTotal > maxRawBytes) return null
+            rawOut.write(buf, 0, r)
+        }
+        val rawBytes = rawOut.toByteArray()
+        val isGzipMagic = rawBytes.size >= 2 &&
+            rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte()
+        if (!isGzipMagic) {
+            return if (rawBytes.size <= maxDecompressedBytes) String(rawBytes, Charsets.UTF_8) else null
+        }
+        return try {
+            val decOut = ByteArrayOutputStream(32 * 1024)
+            var decTotal = 0
+            java.util.zip.GZIPInputStream(rawBytes.inputStream()).use { gz ->
+                while (true) {
+                    val r = gz.read(buf)
+                    if (r <= 0) break
+                    decTotal += r
+                    if (decTotal > maxDecompressedBytes) return null
+                    decOut.write(buf, 0, r)
+                }
+            }
+            String(decOut.toByteArray(), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private const val CORS_AND_PNA_HEADERS =
         "Access-Control-Allow-Origin: *\r\n" +
-        "Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n" +
-        "Access-Control-Allow-Headers: Range, Content-Type, Origin, Accept, X-DuyBox-Client\r\n" +
-        "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n" +
+        "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+        "Access-Control-Allow-Headers: Range, Content-Type, Origin, Accept\r\n" +
+        "Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, X-DuyBox-RamCache, X-DuyBox-Prefetch\r\n" +
         "Access-Control-Allow-Private-Network: true\r\n"
 
-    private fun writeSimpleHttp(out: OutputStream, code: Int, contentType: String, body: ByteArray) {
+    private fun writeSimpleHttp(
+        out: OutputStream,
+        code: Int,
+        contentType: String,
+        body: ByteArray,
+        allowCrossOriginMedia: Boolean = false,
+        extraHeaders: String = ""
+    ) {
+        val statusText = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            403 -> "Forbidden"
+            404 -> "Not Found"
+            429 -> "Too Many Requests"
+            502 -> "Bad Gateway"
+            503 -> "Service Unavailable"
+            else -> "OK"
+        }
         val dlnaHeaders = if (contentType.contains("mpegurl", ignoreCase = true)) {
             "transferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n"
         } else ""
-        val hdr = "HTTP/1.1 $code OK\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\n" +
+        val secHeaders = if (allowCrossOriginMedia) {
+            CORS_AND_PNA_HEADERS
+        } else {
+            "Cache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n"
+        }
+        val hdr = "HTTP/1.1 $code $statusText\r\nContent-Type: $contentType\r\nContent-Length: ${body.size}\r\n" +
             dlnaHeaders +
-            CORS_AND_PNA_HEADERS +
+            secHeaders +
+            extraHeaders +
             "Connection: close\r\n\r\n"
         out.write(hdr.toByteArray(Charsets.US_ASCII))
         out.write(body)
@@ -1833,7 +2011,8 @@ object ZeroAppTvCasterEngine {
                     val masterIp = payload.optString("masterIp", "").trim()
                     val assignedTv = explicitTvIp ?: payload.optString("assignedTvIp", "").trim()
                     val floor = payload.optString("floorLabel", "").trim()
-                    val saved = DuyBoxPhoneMeshEngine.configureMeshNode(appCtx, role, masterIp, assignedTv, floor)
+                    val meshSec = payload.optString("meshSecret", "").trim()
+                    val saved = DuyBoxPhoneMeshEngine.configureMeshNode(appCtx, role, masterIp, assignedTv, floor, meshSec)
                     val peerIp = payload.optString("peerIp", "").trim()
                     if (DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(peerIp)) {
                         DuyBoxPhoneMeshEngine.noteSatelliteHeartbeat(peerIp, payload.optString("peerFloor", "Trạm Vệ Tinh"))
@@ -1924,10 +2103,20 @@ object ZeroAppTvCasterEngine {
                     }
                 }
                 "power_off_all_tvs" -> {
+                    val phoneIp = getLocalPhoneIpv4(appCtx)
                     val allIps = linkedSetOf<String>()
-                    WirelessTvCastEngine.pollKnownTvsQuickStatus(appCtx).forEach { if (it.reachable) allIps.add(it.ip) }
-                    BluetoothRemoteEngine.lockedRoomsFlow.value.forEach { allIps.add(it.tvIp) }
+                    WirelessTvCastEngine.pollKnownTvsQuickStatus(appCtx).forEach {
+                        if (it.reachable && (phoneIp == null || DuyBoxWebControlCenter.isSameIpv4Subnet24Pure(phoneIp, it.ip))) {
+                            allIps.add(it.ip)
+                        }
+                    }
+                    BluetoothRemoteEngine.lockedRoomsFlow.value.forEach {
+                        if (phoneIp == null || DuyBoxWebControlCenter.isSameIpv4Subnet24Pure(phoneIp, it.tvIp)) {
+                            allIps.add(it.tvIp)
+                        }
+                    }
                     allIps.remove(WirelessTvCastEngine.LOCAL_HOST_IP)
+                    if (phoneIp != null) allIps.remove(phoneIp)
                     for (ip in allIps) {
                         val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
                         runCatching { WirelessTvCastEngine.powerOffTargetTvOrBox(appCtx, ip, tvName, cascadeCompanionTvs = false) }
@@ -2167,7 +2356,9 @@ object ZeroAppTvCasterEngine {
         """.trimIndent()
     }
 
-    private fun buildTvReceiverHtml(): String = """
+    private fun buildTvReceiverHtml(csrfToken: String): String {
+        val safeCsrf = DuyBoxWebControlCenter.escapeHtmlAttrPure(csrfToken)
+        return """
         <!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>DuyTV Box 16:9 Smart TV OS (32" – 200"+ · FHD – 18K · OLED)</title>
         <style>
@@ -2209,10 +2400,12 @@ object ZeroAppTvCasterEngine {
         <div id="player"><video id="v" controls autoplay playsinline><track kind="metadata" src="/tv/insight.vtt" default></video><video id="v2" autoplay muted playsinline></video><img id="im"/></div>
         <div id="pbar"></div>
         <script>
+        const DUYBOX_CSRF="$safeCsrf";
         const roomTv=new URLSearchParams(location.search).get('tv')||'';
         const roomQ=roomTv?('&tv='+encodeURIComponent(roomTv)):'';
+        if(location.search.indexOf('k=')>=0){try{history.replaceState(null,'',location.pathname+(roomTv?('?tv='+encodeURIComponent(roomTv)):''));}catch(e){}}
         let ver=-1,lastMediaTs=0,snap={cards:[],tabLabels:[],filterLabels:[],activeTabIdx:0,selectedFilterIdx:0},focIdx=0,playing=false;
-        async function act(body){if(roomTv)body.tvIp=roomTv;try{await fetch('/tv/action',{method:'POST',headers:{'Content-Type':'application/json','X-DuyBox-Client':'tv-os'},body:JSON.stringify(body)});}catch(e){}}
+        async function act(body){if(roomTv)body.tvIp=roomTv;try{await fetch('/tv/action',{method:'POST',headers:{'Content-Type':'application/json','X-DuyBox-Client':'tv-os','X-DuyBox-Token':DUYBOX_CSRF},body:JSON.stringify(body)});}catch(e){}}
         function playUrl(url,title,type,mvUrl,mvTitle){
           if(!url||url.indexOf('/tvbox-screen.jpg')>=0)return;
           playing=true;const p=document.getElementById('player'),v=document.getElementById('v'),v2=document.getElementById('v2'),im=document.getElementById('im'),pb=document.getElementById('pbar');
@@ -2278,5 +2471,6 @@ object ZeroAppTvCasterEngine {
         });
         setInterval(poll,850);poll();
         </script></body></html>
-    """.trimIndent()
+        """.trimIndent()
+    }
 }

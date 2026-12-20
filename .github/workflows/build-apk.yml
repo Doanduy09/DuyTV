@@ -300,7 +300,9 @@ jobs:
             bv.versionName = bvn || bv.versionName || '1.0.0';
             bv.sha256 = process.env.DUYBOX_SHA256;
             bv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/' + relTag + '/DuyBox-Ultra-Latest.apk';
-            bv.releaseNotes = bv.releaseNotes || ('DuyBox Ultra v' + bv.versionName);
+            bv.releaseNotes = (!bv.releaseNotes || !bv.releaseNotes.includes(bv.versionName))
+              ? ('DuyBox Ultra v' + bv.versionName + ' (Build #' + bv.versionCode + ')')
+              : bv.releaseNotes;
             fs.writeFileSync(bp, JSON.stringify(bv, null, 2) + '\n', 'utf8');
           EOF
           git config user.name "github-actions[bot]"
