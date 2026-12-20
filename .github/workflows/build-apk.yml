@@ -263,7 +263,7 @@ jobs:
           echo "::error::Không thể phát hành Release $TAG sau 5 lần thử."
           exit 1
 
-      - name: Đồng bộ SHA-256 thực tế của APK CI vào config/version.json & config/launcher_version.json (Sau khi Release đã sẵn sàng)
+      - name: Đồng bộ SHA-256 thực tế của APK CI vào config/version.json, launcher_version.json & duybox_version.json (Sau khi Release đã sẵn sàng)
         run: |
           node <<'EOF'
             const fs = require('fs');
@@ -274,7 +274,8 @@ jobs:
             v.versionName = process.env.APP_VERSION;
             v.releaseNotes = process.env.APP_NOTES;
             v.sha256 = process.env.APK_SHA256;
-            v.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/v' + v.versionName + '-build-' + v.versionCode + '/DuyTV-Full-Latest.apk';
+            const relTag = 'v' + v.versionName + '-build-' + v.versionCode;
+            v.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/' + relTag + '/DuyTV-Full-Latest.apk';
             fs.writeFileSync(p, JSON.stringify(v, null, 2) + '\n', 'utf8');
 
             const lp = './config/launcher_version.json';
@@ -286,13 +287,25 @@ jobs:
               if (lvc) lv.versionCode = Number(lvc);
               if (lvn) lv.versionName = lvn;
               lv.sha256 = process.env.LAUNCHER_SHA256;
-              lv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/v' + v.versionName + '-build-' + v.versionCode + '/DuyLauncher-Latest.apk';
+              lv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/' + relTag + '/DuyLauncher-Latest.apk';
               fs.writeFileSync(lp, JSON.stringify(lv, null, 2) + '\n', 'utf8');
             }
+
+            const bp = './config/duybox_version.json';
+            const bv = fs.existsSync(bp) ? JSON.parse(fs.readFileSync(bp, 'utf8')) : {};
+            const bg = fs.existsSync('./duybox/build.gradle.kts') ? fs.readFileSync('./duybox/build.gradle.kts', 'utf8') : '';
+            const bvc = bg.match(/^\s*versionCode\s*=\s*(\d+)\s*$/m)?.[1];
+            const bvn = bg.match(/^\s*versionName\s*=\s*"([\d.]+)"\s*$/m)?.[1];
+            bv.versionCode = bvc ? Number(bvc) : (bv.versionCode || 1);
+            bv.versionName = bvn || bv.versionName || '1.0.0';
+            bv.sha256 = process.env.DUYBOX_SHA256;
+            bv.apkUrlCloud = 'https://github.com/Doanduy09/DuyTV/releases/download/' + relTag + '/DuyBox-Ultra-Latest.apk';
+            bv.releaseNotes = bv.releaseNotes || ('DuyBox Ultra v' + bv.versionName);
+            fs.writeFileSync(bp, JSON.stringify(bv, null, 2) + '\n', 'utf8');
           EOF
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add config/version.json config/launcher_version.json
+          git add config/version.json config/launcher_version.json config/duybox_version.json
           if ! git diff --cached --quiet; then
             git commit -m "chore(ota): đồng bộ SHA-256 thực tế của APK CI v${APP_VERSION} [skip ci]"
             git pull --rebase --autostash origin main

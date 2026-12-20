@@ -2,8 +2,8 @@ name: "Tự Động Quét Nguồn, Tự Vá Link & Tự Build DuyTV (Autonomous 
 
 on:
   schedule:
-    # Chạy 4 khung giờ cố định (05:30, 11:30, 17:30, 21:30 ICT) — tách hẳn auto-pilot (20 phút sau)
-    - cron: '30 22,4,10,14 * * *'
+    # Chạy 4 khung giờ lệch hoàn toàn khỏi sóng build đêm Duydoan-IPQ-MDT (10:30, 11:30, 17:30, 21:30 ICT) — tách hẳn auto-pilot (20 phút sau)
+    - cron: '30 3,4,10,14 * * *'
   workflow_dispatch: # Cho phép Anh Duy ấn nút kiểm tra & tự vá thủ công bất cứ lúc nào trên GitHub
 
 concurrency:
