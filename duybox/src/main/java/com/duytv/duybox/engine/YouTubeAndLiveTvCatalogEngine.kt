@@ -1,9 +1,14 @@
 package com.duytv.duybox.engine
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -44,6 +49,7 @@ object YouTubeAndLiveTvCatalogEngine {
         val viewCountBadge: String = ""
     ) {
         val watchUrl: String get() = "https://www.youtube.com/watch?v=$videoId"
+        val thumbnailUrl: String get() = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
     }
 
     data class YouTubeTopicPreset(
@@ -233,6 +239,41 @@ object YouTubeAndLiveTvCatalogEngine {
                 return@withContext cached.items
             }
         }
+        // 1. Fast SmartTube-style InnerTube JSON API (<350ms vs 3.5MB HTML scrape)
+        try {
+            val bodyJson = JSONObject()
+                .put(
+                    "context",
+                    JSONObject().put(
+                        "client",
+                        JSONObject()
+                            .put("clientName", "WEB")
+                            .put("clientVersion", "2.20250101.00.00")
+                            .put("hl", "vi")
+                            .put("gl", "VN")
+                    )
+                )
+                .put("query", q)
+                .toString()
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+                .header("User-Agent", DESKTOP_CHROME_UA)
+                .header("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8")
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (res.isSuccessful) {
+                    val body = res.body?.string().orEmpty()
+                    val parsed = parseYtInitialDataVideos(body)
+                    if (parsed.isNotEmpty()) {
+                        if (ytCache.size > 24) ytCache.clear()
+                        ytCache[cacheKey] = CachedYtResult(now, parsed)
+                        return@withContext parsed
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        // 2. Fallback HTML scrape only if InnerTube returns empty
         try {
             val enc = URLEncoder.encode(q, "UTF-8")
             val req = Request.Builder()
@@ -255,6 +296,14 @@ object YouTubeAndLiveTvCatalogEngine {
             }
         } catch (_: Exception) {}
         emptyList()
+    }
+
+    suspend fun preloadYouTubeThumbnailsForTv(videos: List<YouTubeVideoItem>, limit: Int = 8) = withContext(Dispatchers.IO) {
+        coroutineScope {
+            videos.take(limit)
+                .map { v -> async { DuyBoxMovieCatalogEngine.loadPosterBitmap(v.thumbnailUrl) } }
+                .awaitAll()
+        }
     }
 
     fun parseFullM3uCatalog(m3uBody: String): List<LiveTvChannelItem> {

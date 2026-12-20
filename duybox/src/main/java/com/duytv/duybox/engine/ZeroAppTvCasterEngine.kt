@@ -2136,6 +2136,11 @@ object ZeroAppTvCasterEngine {
                             DuyBoxMovieCatalogEngine.MovieCategory.DEFAULT_NEW,
                             explicitTargetIp = explicitTvIp
                         )
+                        3 -> DuyBoxTvPresentationEngine.navigateHeadlessToYouTubeTvAndProject(
+                            appCtx,
+                            topicIdx = 0,
+                            explicitTargetIp = explicitTvIp
+                        )
                     }
                 }
                 "filter" -> {

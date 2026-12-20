@@ -1250,6 +1250,20 @@ object VoiceAntiNoiseBridge {
                     )
                 }
             }
+            if (foldedNorm.startsWith("tim youtube ") || foldedNorm.startsWith("tim tren youtube ")) {
+                val q = strippedForSmart.replace(Regex("""^(?:em\s+hãy\s+|hãy\s+)?tìm(?:\s+trên)?\s+youtube\s+""", RegexOption.IGNORE_CASE), "").trim()
+                if (q.isNotBlank()) {
+                    val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToYouTubeTvAndProject(
+                        context = context,
+                        searchQuery = q,
+                        explicitTargetIp = targetIp
+                    )
+                    return CommandExecutionOutcome(
+                        uiBanner = tvMsg,
+                        spokenReply = "Dạ, em đã mở YouTube TV tìm $q trên $targetName cho anh chọn ạ."
+                    )
+                }
+            }
             DuyBoxMovieCatalogEngine.matchMovieCategoryFromCommand(strippedForSmart)?.let { cat ->
                 mainHandler.post { onRequestOpenMovieCategory?.invoke(cat) }
                 val (_, tvMsg) = DuyBoxTvPresentationEngine.navigateHeadlessToMoviesAndProject(context, cat, explicitTargetIp = targetIp)
@@ -1318,17 +1332,14 @@ object VoiceAntiNoiseBridge {
             is DuyAiBrainEngine.AiDispatchResult.OpenTvApp -> {
                 if (res.target.equals("youtube", ignoreCase = true) || res.target.equals("youtube_home", ignoreCase = true)) {
                     if (targetIp != WirelessTvCastEngine.LOCAL_HOST_IP && DuyBoxHardwareCore.findExternalDisplayId(context) == null) {
-                        mainHandler.post { onRequestOpenYouTubeTvHub?.invoke() }
-                        val (_, msg) = WirelessTvCastEngine.openAppOnActiveTv(
+                        val (_, msg) = DuyBoxTvPresentationEngine.navigateHeadlessToYouTubeTvAndProject(
                             context = context,
-                            targetPkgOrName = "youtube",
-                            appLabel = "YouTube TV",
-                            explicitTargetIp = targetIp,
-                            explicitTargetName = targetName
+                            topicIdx = 0,
+                            explicitTargetIp = targetIp
                         )
                         CommandExecutionOutcome(
                             uiBanner = msg,
-                            spokenReply = "Dạ, em đang phát trực tiếp YouTube lên màn hình $targetName cho anh ạ."
+                            spokenReply = "Dạ, em đã mở giao diện YouTube TV 4K độc lập trên màn hình $targetName cho anh ạ."
                         )
                     } else {
                         val msg = WirelessTvCastEngine.openRealYouTubeLinkedWithTv(context)
