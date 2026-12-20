@@ -1270,7 +1270,8 @@ object WirelessTvCastEngine {
         targetPkgOrName: String,
         appLabel: String = targetPkgOrName,
         explicitTargetIp: String? = null,
-        explicitTargetName: String? = null
+        explicitTargetName: String? = null,
+        native8888Only: Boolean = false
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val ip = explicitTargetIp?.trim()?.takeIf { it.isNotEmpty() } ?: getActiveTargetIp(context)
         val tvName = explicitTargetName?.trim()?.takeIf { it.isNotBlank() }
@@ -1319,6 +1320,7 @@ object WirelessTvCastEngine {
                 }
             } catch (_: Exception) {}
         }
+        if (native8888Only) return@withContext false to ""
 
         // Chỉ khi cổng :8888 tắt sâu mới bắn gói đánh thức nguồn phần cứng (0 popup ADB!)
         tryWakeTargetTvIfNeeded(context, ip)
