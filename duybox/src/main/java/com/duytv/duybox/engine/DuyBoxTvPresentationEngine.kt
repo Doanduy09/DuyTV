@@ -494,11 +494,25 @@ object DuyBoxTvPresentationEngine {
                     val (ok8888, msg8888) = WirelessTvCastEngine.openAppOnActiveTv(appCtx, "duytv", "DuyTV 4K", explicitTargetIp = targetIp, explicitTargetName = tvName)
                     if (ok8888) return@withContext true to msg8888
                 }
-                if (silentIfBusy && (System.currentTimeMillis() - lastMediaCastMs.get()) in 0L..12_000L) {
-                    false to ""
-                } else {
-                    projectDashboardToWifiTvNow(appCtx, explicitTargetIp = targetIp, explicitTargetName = tvName)
+                if (silentIfBusy) {
+                    val nowCheck = System.currentTimeMillis()
+                    if ((nowCheck - lastMediaCastMs.get()) in 0L..12_000L) {
+                        return@withContext false to ""
+                    }
+                    val liveNow = GoogleCastV2Client.queryLiveStatusViaCastV2(targetIp)
+                    if (liveNow == null || liveNow.isStandBy || !shouldAutoProjectBootHomeToTv(
+                            playerState = liveNow.playerState,
+                            activeAppId = liveNow.activeAppId,
+                            activeContentId = liveNow.contentId,
+                            elapsedSinceLastMediaCastMs = (nowCheck - lastMediaCastMs.get()).coerceAtLeast(0L),
+                            activeMediaTitle = liveNow.mediaTitle,
+                            activeAppName = liveNow.activeAppName
+                        )
+                    ) {
+                        return@withContext false to ""
+                    }
                 }
+                projectDashboardToWifiTvNow(appCtx, explicitTargetIp = targetIp, explicitTargetName = tvName)
             }
         }
 

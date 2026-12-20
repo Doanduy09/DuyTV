@@ -2232,7 +2232,8 @@ class DuyBoxUltraTest {
             )
         )
 
-        // 6. Chống xung đột đa điện thoại: YouTube Android TV (appId = 2C6A6E3D) đang mở trên SHIELD TV không bao giờ bị máy phụ bắn đè màn hình chờ!
+        // 6. Chống xung đột đa điện thoại (kiểm chứng độc lập từng nhánh bảo vệ!):
+        // 6a. Chỉ có appId = 2C6A6E3D (activeAppName rỗng) -> chặn bắn đè!
         assertFalse(
             com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
                 playerState = "",
@@ -2240,7 +2241,40 @@ class DuyBoxUltraTest {
                 activeContentId = "",
                 elapsedSinceLastMediaCastMs = 90_000L,
                 activeMediaTitle = "",
-                activeAppName = "YouTube"
+                activeAppName = ""
+            )
+        )
+        // 6b. Chỉ có activeAppName = YouTube (activeAppId rỗng) -> chặn bắn đè!
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "",
+                activeAppId = "",
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 90_000L,
+                activeMediaTitle = "",
+                activeAppName = "YouTube TV"
+            )
+        )
+        // 6c. Ứng dụng thứ 3 bất kỳ đang chạy (Netflix / SmartTube) -> chặn bắn đè!
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "",
+                activeAppId = "CA5E8412",
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 90_000L,
+                activeMediaTitle = "",
+                activeAppName = "Netflix"
+            )
+        )
+        // 6d. Tivi thực sự đang ở màn hình chờ Backdrop rảnh -> cho phép hiện Home!
+        assertTrue(
+            com.duytv.duybox.engine.DuyBoxTvPresentationEngine.shouldAutoProjectBootHomeToTv(
+                playerState = "",
+                activeAppId = "E8C28D3C",
+                activeContentId = "",
+                elapsedSinceLastMediaCastMs = 90_000L,
+                activeMediaTitle = "",
+                activeAppName = "Backdrop"
             )
         )
     }

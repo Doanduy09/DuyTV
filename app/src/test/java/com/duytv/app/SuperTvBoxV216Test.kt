@@ -38,4 +38,33 @@ class SuperTvBoxV216Test {
         assertNotNull(overVolt.voltageWarning)
         assertTrue(overVolt.voltageWarning!!.contains("QUÁ ÁP"))
     }
+
+    @Test
+    fun aiSuperResolution_computesRealUpscaledFboDimensionsAndNoOpAtNativeRes() {
+        // 1080p -> 4K UHD (3840x2160) trên Tivi 4K thực tế (SHIELD TV / SHARP 4K)
+        assertEquals(
+            3840 to 2160,
+            com.duytv.app.util.AiSuperResolutionEngine.computeUpscaledOutputSizePure(1920, 1080, 3840, 2160)
+        )
+        // 1080p -> 2K QHD (2560x1440) trên màn hình 2K
+        assertEquals(
+            2560 to 1440,
+            com.duytv.app.util.AiSuperResolutionEngine.computeUpscaledOutputSizePure(1920, 1080, 2560, 1440)
+        )
+        // 720p -> 1080p (1920x1080) giữ đúng tỷ lệ 16:9 trên màn hình 2640x1080 (Z Flip5 / Z Flip3)
+        assertEquals(
+            1920 to 1080,
+            com.duytv.app.util.AiSuperResolutionEngine.computeUpscaledOutputSizePure(1280, 720, 2640, 1080)
+        )
+        // Trần an toàn VRAM 4K (3840x2160) khi gắn Tivi 8K (7680x4320)
+        assertEquals(
+            3840 to 2160,
+            com.duytv.app.util.AiSuperResolutionEngine.computeUpscaledOutputSizePure(1920, 1080, 7680, 4320)
+        )
+        // Đã đạt 4K gốc trên màn 4K -> passthrough nguyên kích thước 3840x2160 (isNoOp = true)
+        assertEquals(
+            3840 to 2160,
+            com.duytv.app.util.AiSuperResolutionEngine.computeUpscaledOutputSizePure(3840, 2160, 3840, 2160)
+        )
+    }
 }

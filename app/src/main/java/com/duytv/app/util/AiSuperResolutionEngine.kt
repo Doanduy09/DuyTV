@@ -6,6 +6,8 @@ import android.hardware.display.DisplayManager
 import android.opengl.GLES20
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
+import android.view.Display
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.util.GlProgram
@@ -17,19 +19,27 @@ import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
 import androidx.media3.exoplayer.ExoPlayer
 import java.util.Locale
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * AiSuperResolutionEngine (DuyTV v2.16.47 — Real-Time GPU RCAS Edge-Adaptive Super-Resolution):
- * - Tự động nhận diện độ phân giải vật lý thật của màn hình Tivi / Box / Điện thoại / DeX (1080p -> 2K -> 4K -> 8K).
- * - Khi nguồn phát thấp hơn màn hình Tivi (vd: kênh VTV/HTV hoặc Phim đang ở 720p / 1080p Full HD phát trên Tivi 2K / 4K / 8K),
- *   kích hoạt bộ đổ bóng OpenGL ES 5-tap RCAS (Robust Contrast-Adaptive Sharpening chống quầng sáng trắng quanh phụ đề)
- *   kết hợp phân loại thể loại AI (Thể Thao 60fps / Điện Ảnh 4K / Thời Sự / Hoạt Hình) ở tốc độ 60–120fps trực tiếp trên GPU!
- * - Tự động nhường 100% đường truyền gốc (0-copy passthrough) khi video đã đạt chuẩn 4K/8K bằng màn hình hoặc khi máy nóng.
+ * AiSuperResolutionEngine (DuyTV v2.16.47 — Real-Time GPU Spatial Upscaling + 5-Tap RCAS Anti-Halo):
+ * - Đọc đúng `Display.Mode` ĐANG HOẠT ĐỘNG THỰC TẾ (`display.mode`) của Tivi / HDMI / Màn hình chính (không đọc mode ngủ trong supportedModes).
+ * - Khi nguồn phát thấp hơn màn hình đang hiển thị (vd: `720p -> 1080p/4K`, `1080p -> 2K/4K`), `configure()` cấp phát FBO đầu ra
+ *   ở đúng kích thước nâng phân giải thực `Size(outW, outH)` (trần an toàn VRAM 4K `3840x2160`, giữ nguyên tỷ lệ khung hình chẵn pixel)
+ *   và tái tạo điểm ảnh bằng bộ lọc hướng cạnh + 5-Tap RCAS chống quầng trắng phụ đề ở tốc độ 60–120fps trên GPU.
+ * - Tự động passthrough 0-copy (`isNoOp = true`) khi luồng đã đạt bằng/vượt độ phân giải màn hình hoặc là luồng HDR / máy nóng.
  */
 object AiSuperResolutionEngine {
 
+    private const val TAG = "AiSuperRes"
     private const val PREFS = "duytv_ai_superres_prefs"
     private const val KEY_ENABLED = "ai_superres_enabled"
+    private const val MAX_SAFE_FBO_WIDTH = 3840
+    private const val MAX_SAFE_FBO_HEIGHT = 2160
+
+    @Volatile var lastConfiguredSummary: String = "idle"
+        private set
 
     fun isEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -43,32 +53,57 @@ object AiSuperResolutionEngine {
     data class PanelCapability(
         val physicalWidth: Int,
         val physicalHeight: Int,
+        val refreshRateHz: Int,
         val tierLabel: String
     )
 
+    /**
+     * Đọc đúng `display.mode` ĐANG KÍCH HOẠT THỰC TẾ (ưu tiên màn hình ngoài HDMI/DeX nếu đang cắm, ngược lại lấy DEFAULT_DISPLAY).
+     */
     fun detectTargetPanel(context: Context): PanelCapability {
         return try {
             val dm = context.applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-            var maxW = 1920
-            var maxH = 1080
-            dm?.displays?.forEach { d ->
-                d.supportedModes?.forEach { m ->
-                    if (m.physicalWidth * m.physicalHeight > maxW * maxH) {
-                        maxW = m.physicalWidth
-                        maxH = m.physicalHeight
-                    }
-                }
-            }
+            val displays = dm?.displays.orEmpty()
+            val chosen = displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY && it.state == Display.STATE_ON }
+                ?: displays.firstOrNull { it.displayId == Display.DEFAULT_DISPLAY }
+                ?: displays.firstOrNull()
+            val activeMode = chosen?.mode
+            val rawW = activeMode?.physicalWidth ?: 1920
+            val rawH = activeMode?.physicalHeight ?: 1080
+            val hz = activeMode?.refreshRate?.roundToInt() ?: 60
+            val landW = maxOf(rawW, rawH)
+            val landH = minOf(rawW, rawH)
             val label = when {
-                maxW >= 7680 || maxH >= 4320 -> "8K AI"
-                maxW >= 3840 || maxH >= 2160 -> "4K AI"
-                maxW >= 2560 || maxH >= 1440 -> "2K AI"
-                else -> "FHD+ AI"
+                landW >= 7680 || landH >= 4320 -> "4K/8K AI"
+                landW >= 3840 || landH >= 2160 -> "4K AI"
+                landW >= 2560 && landH >= 1440 -> "2K AI"
+                else -> "FHD AI"
             }
-            PanelCapability(maxW, maxH, label)
+            PanelCapability(landW, landH, hz, label)
         } catch (_: Throwable) {
-            PanelCapability(3840, 2160, "4K AI")
+            PanelCapability(1920, 1080, 60, "FHD AI")
         }
+    }
+
+    /**
+     * Tính kích thước FBO đầu ra nâng phân giải thực (giữ đúng tỷ lệ khung hình nguồn, chẵn pixel, trần VRAM 3840x2160).
+     */
+    fun computeUpscaledOutputSizePure(
+        inputWidth: Int,
+        inputHeight: Int,
+        panelWidth: Int,
+        panelHeight: Int
+    ): Pair<Int, Int> {
+        if (inputWidth <= 0 || inputHeight <= 0) return 1920 to 1080
+        val capW = min(panelWidth.coerceAtLeast(1280), MAX_SAFE_FBO_WIDTH)
+        val capH = min(panelHeight.coerceAtLeast(720), MAX_SAFE_FBO_HEIGHT)
+        val scale = min(capW.toFloat() / inputWidth.toFloat(), capH.toFloat() / inputHeight.toFloat())
+        if (scale <= 1.04f) {
+            return inputWidth to inputHeight
+        }
+        val outW = ((inputWidth * scale).roundToInt() and 1.inv()).coerceIn(inputWidth, capW)
+        val outH = ((inputHeight * scale).roundToInt() and 1.inv()).coerceIn(inputHeight, capH)
+        return outW to outH
     }
 
     fun resolveGenreSharpness(title: String): Float {
@@ -110,10 +145,14 @@ object AiSuperResolutionEngine {
         if (!isEnabled(context) || sourceWidth <= 0 || sourceHeight <= 0) return baseLabel
         if (!isHardwareSafeForGpuSuperRes(context)) return baseLabel
         val panel = detectTargetPanel(context)
-        return if (sourceHeight in 240..1100 && panel.physicalHeight > sourceHeight) {
-            "$baseLabel → ${panel.tierLabel}"
-        } else if (sourceHeight in 240..1088) {
-            "$baseLabel · AI RCAS"
+        val (outW, outH) = computeUpscaledOutputSizePure(sourceWidth, sourceHeight, panel.physicalWidth, panel.physicalHeight)
+        return if (outH > sourceHeight || outW > sourceWidth) {
+            val outTier = when {
+                outW >= 3840 || outH >= 2160 -> "4K (${outW}×${outH}) AI"
+                outW >= 2560 || outH >= 1440 -> "2K (${outW}×${outH}) AI"
+                else -> "${outH}p AI"
+            }
+            "$baseLabel → $outTier"
         } else {
             baseLabel
         }
@@ -132,7 +171,6 @@ object AiSuperResolutionEngine {
             )
             player.setVideoEffects(listOf(effect))
         } catch (_: Throwable) {
-            // Dự phòng an toàn 100%: giữ nguyên Surface phần cứng gốc nếu thiết bị không hỗ trợ GLSL Effect
         }
     }
 
@@ -143,13 +181,14 @@ object AiSuperResolutionEngine {
         private val baseSharpness: Float
     ) : GlEffect {
         override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-            // Bảo toàn 100% tone-mapping gốc cho luồng HDR10 / HLG / Dolby Vision (sharpness = 0 khi useHdr = true)
             val effectiveSharp = if (useHdr) 0f else baseSharpness
             return RcasGlShaderProgram(useHdr, targetPanelWidth, targetPanelHeight, effectiveSharp)
         }
 
         override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean {
-            return baseSharpness <= 0.01f || inputHeight >= targetPanelHeight.coerceAtLeast(2160)
+            if (baseSharpness <= 0.01f) return true
+            val (outW, outH) = computeUpscaledOutputSizePure(inputWidth, inputHeight, targetPanelWidth, targetPanelHeight)
+            return outW <= inputWidth && outH <= inputHeight
         }
     }
 
@@ -175,21 +214,30 @@ object AiSuperResolutionEngine {
         }
         private var inputW: Int = 1920
         private var inputH: Int = 1080
+        private var outW: Int = 1920
+        private var outH: Int = 1080
         private var activeSharpness: Float = baseSharpness
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
             inputW = inputWidth.coerceAtLeast(1)
             inputH = inputHeight.coerceAtLeast(1)
-            // Tự động tính hệ số nâng nét theo tỷ lệ chênh lệch giữa nguồn phát (720p/1080p) và màn hình Tivi (2K/4K/8K)
-            activeSharpness = when {
-                baseSharpness <= 0.01f -> 0f
-                inputH >= panelHeight && inputH >= 2160 -> 0f // Đã đạt 4K/8K gốc -> passthrough
-                inputH <= 720 -> (baseSharpness + 0.12f).coerceAtMost(0.72f)
-                inputH <= 1088 && panelHeight >= 2160 -> (baseSharpness + 0.06f).coerceAtMost(0.66f)
-                inputH <= 1088 -> baseSharpness
-                else -> (baseSharpness * 0.55f)
+            val (scaledW, scaledH) = if (baseSharpness <= 0.01f) {
+                inputW to inputH
+            } else {
+                computeUpscaledOutputSizePure(inputW, inputH, panelWidth, panelHeight)
             }
-            return Size(inputW, inputH)
+            outW = scaledW
+            outH = scaledH
+            val isUpscaling = outW > inputW || outH > inputH
+            activeSharpness = when {
+                !isUpscaling || baseSharpness <= 0.01f -> 0f
+                inputH <= 720 -> (baseSharpness + 0.12f).coerceAtMost(0.72f)
+                outH >= 2160 -> (baseSharpness + 0.06f).coerceAtMost(0.66f)
+                else -> baseSharpness
+            }
+            lastConfiguredSummary = "${inputW}x${inputH}->${outW}x${outH}(panel=${panelWidth}x${panelHeight},sharp=${String.format(Locale.US, "%.2f", activeSharpness)})"
+            Log.i(TAG, "Configured GPU SuperRes FBO: $lastConfiguredSummary")
+            return Size(outW, outH)
         }
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
@@ -220,7 +268,7 @@ object AiSuperResolutionEngine {
                 }
             """
 
-            // 5-Tap RCAS (Robust Contrast-Adaptive Sharpening) + Local Neighborhood Anti-Halo Clamp (GLSL ES 2.0/3.0 universal)
+            // Directional Edge-Guided Spatial Upsampling + 5-Tap Anti-Halo RCAS rendered into upscaled (outW x outH) FBO
             private const val FRAGMENT_SHADER = """
                 precision mediump float;
                 uniform sampler2D uTexSampler;
@@ -239,10 +287,14 @@ object AiSuperResolutionEngine {
                         return;
                     }
                     vec2 texel = 1.0 / max(uTexSize, vec2(64.0, 64.0));
-                    vec3 n = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, -texel.y)).rgb;
-                    vec3 s = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0,  texel.y)).rgb;
-                    vec3 w = texture2D(uTexSampler, vTexSamplingCoord + vec2(-texel.x, 0.0)).rgb;
-                    vec3 e = texture2D(uTexSampler, vTexSamplingCoord + vec2( texel.x, 0.0)).rgb;
+                    vec3 n  = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0, -texel.y)).rgb;
+                    vec3 s  = texture2D(uTexSampler, vTexSamplingCoord + vec2(0.0,  texel.y)).rgb;
+                    vec3 w  = texture2D(uTexSampler, vTexSamplingCoord + vec2(-texel.x, 0.0)).rgb;
+                    vec3 e  = texture2D(uTexSampler, vTexSamplingCoord + vec2( texel.x, 0.0)).rgb;
+                    vec3 nw = texture2D(uTexSampler, vTexSamplingCoord + vec2(-texel.x, -texel.y) * 0.75).rgb;
+                    vec3 ne = texture2D(uTexSampler, vTexSamplingCoord + vec2( texel.x, -texel.y) * 0.75).rgb;
+                    vec3 sw = texture2D(uTexSampler, vTexSamplingCoord + vec2(-texel.x,  texel.y) * 0.75).rgb;
+                    vec3 se = texture2D(uTexSampler, vTexSamplingCoord + vec2( texel.x,  texel.y) * 0.75).rgb;
 
                     float lC = luma(c);
                     float lN = luma(n);
@@ -250,15 +302,23 @@ object AiSuperResolutionEngine {
                     float lW = luma(w);
                     float lE = luma(e);
 
+                    // Edge-directed blending along dominant gradient tangent to suppress diagonal stair-stepping during upscale
+                    float gradX = abs(lE - lW);
+                    float gradY = abs(lS - lN);
+                    vec3 diagAvg = (nw + ne + sw + se) * 0.25;
+                    float edgeAniso = clamp(abs(gradX - gradY) * 2.5, 0.0, 0.35);
+                    vec3 baseReconstructed = mix(c, mix((n + s) * 0.5, (w + e) * 0.5, step(gradX, gradY)), edgeAniso * 0.35);
+                    baseReconstructed = mix(baseReconstructed, diagAvg, 0.06);
+
                     float minL = min(lC, min(min(lN, lS), min(lW, lE)));
                     float maxL = max(lC, max(max(lN, lS), max(lW, lE)));
                     float range = max(maxL - minL, 0.0001);
                     float amp = clamp(min(minL, 1.0 - maxL) / range, 0.0, 1.0);
-                    float weight = -amp * (0.22 * uSharpness);
+                    float weight = -amp * (0.24 * uSharpness);
 
-                    vec3 sharp = (c + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 0.25);
-                    vec3 minC = min(c, min(min(n, s), min(w, e)));
-                    vec3 maxC = max(c, max(max(n, s), max(w, e)));
+                    vec3 sharp = (baseReconstructed + (n + s + w + e) * weight) / max(1.0 + 4.0 * weight, 0.25);
+                    vec3 minC = min(c, min(min(min(n, s), min(w, e)), min(min(nw, ne), min(sw, se))));
+                    vec3 maxC = max(c, max(max(max(n, s), max(w, e)), max(max(nw, ne), max(sw, se))));
                     gl_FragColor = vec4(clamp(sharp, minC, maxC), 1.0);
                 }
             """
