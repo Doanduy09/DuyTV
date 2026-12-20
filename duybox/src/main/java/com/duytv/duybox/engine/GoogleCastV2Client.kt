@@ -453,6 +453,27 @@ object GoogleCastV2Client {
         }
     }
 
+    internal fun isReceiverStatusBusyForAutoBootPure(receiverStatusPayloadUtf8: String): Boolean {
+        if (receiverStatusPayloadUtf8.isBlank()) return true
+        return try {
+            val st = JSONObject(receiverStatusPayloadUtf8).optJSONObject("status") ?: return true
+            if (st.optBoolean("isStandBy", false)) return true
+            val apps = st.optJSONArray("applications") ?: return false
+            for (i in 0 until apps.length()) {
+                val app = apps.optJSONObject(i) ?: continue
+                val appId = app.optString("appId", "").trim()
+                val disp = app.optString("displayName", "").trim()
+                val isBackdrop = appId.equals("E8C28D3C", ignoreCase = true) ||
+                    appId == "00000000-0000-0000-0000-000000000000" ||
+                    disp.equals("Backdrop", ignoreCase = true)
+                if (!isBackdrop) return true
+            }
+            false
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     // [VERIFIED-GOLDEN: instant-zap-persistent-castv2-and-bose-unity-audio | 2026-12-19 | DO NOT MODIFY UNLESS TARGETED]
     suspend fun castMediaViaDefaultReceiver(
         hostIp: String,
@@ -461,7 +482,8 @@ object GoogleCastV2Client {
         explicitMimeType: String? = null,
         isLiveStream: Boolean = false,
         startPositionSec: Double = 0.0,
-        port: Int = CAST_PORT
+        port: Int = CAST_PORT,
+        abortIfReceiverBusy: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanIp = hostIp.trim()
         if (cleanIp.isEmpty() || cleanIp == "127.0.0.1" || mediaUrl.isBlank()) return@withContext false
@@ -485,7 +507,7 @@ object GoogleCastV2Client {
 
             // 1. FAST-PATH INSTANT ZAP (< 0.1s–0.4s): Tái sử dụng socket TLS :8009 ấm + transportId `CC1AD845` đang mở sẵn!
             val warm = persistentPoolByIp[cleanIp]
-            if (warm != null) {
+            if (warm != null && !abortIfReceiverBusy) {
                 val ageMs = System.currentTimeMillis() - warm.lastUsedMs
                 if (!warm.socket.isClosed && warm.socket.isConnected && ageMs < PERSISTENT_MAX_IDLE_MS) {
                     var warmCorrupted = false
@@ -566,15 +588,23 @@ object GoogleCastV2Client {
                 writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":900}""", ZAP_SENDER_ID)
                 var preExistingTid: String? = null
                 var tvInStandby = false
+                var rawReceiverStatusPayload: String? = null
                 opened.soTimeout = 1800
                 for (i in 0 until 4) {
                     val env = readNextEnvelope(dis, out, ZAP_SENDER_ID) ?: break
                     if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
+                        rawReceiverStatusPayload = env.payloadUtf8
                         tvInStandby = env.payloadUtf8.contains("\"isStandBy\":true")
                         if (!tvInStandby) {
                             preExistingTid = extractTransportIdForApp(env.payloadUtf8, APP_DEFAULT_MEDIA_RECEIVER)
                         }
                         break
+                    }
+                }
+                if (abortIfReceiverBusy) {
+                    val rawSt = rawReceiverStatusPayload
+                    if (rawSt == null || isReceiverStatusBusyForAutoBootPure(rawSt)) {
+                        return@withLock false
                     }
                 }
                 if (tvInStandby) {

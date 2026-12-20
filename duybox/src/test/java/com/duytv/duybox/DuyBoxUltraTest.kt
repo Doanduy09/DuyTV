@@ -2277,5 +2277,26 @@ class DuyBoxUltraTest {
                 activeAppName = "Backdrop"
             )
         )
+        // 6e. Cổng bảo vệ nguyên tử mức Socket CastV2 (0ms TOCTOU ngay trước LAUNCH CC1AD845!):
+        assertFalse(
+            com.duytv.duybox.engine.GoogleCastV2Client.isReceiverStatusBusyForAutoBootPure(
+                """{"type":"RECEIVER_STATUS","status":{"isStandBy":false,"applications":[{"appId":"E8C28D3C","displayName":"Backdrop"}]}}"""
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.GoogleCastV2Client.isReceiverStatusBusyForAutoBootPure(
+                """{"type":"RECEIVER_STATUS","status":{"isStandBy":false,"applications":[{"appId":"2C6A6E3D","displayName":"YouTube"}]}}"""
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.GoogleCastV2Client.isReceiverStatusBusyForAutoBootPure(
+                """{"type":"RECEIVER_STATUS","status":{"isStandBy":false,"applications":[{"appId":"CC1AD845","displayName":"Default Media Receiver"}]}}"""
+            )
+        )
+        assertTrue(
+            com.duytv.duybox.engine.GoogleCastV2Client.isReceiverStatusBusyForAutoBootPure(
+                """{"type":"RECEIVER_STATUS","status":{"isStandBy":true}}"""
+            )
+        )
     }
 }
