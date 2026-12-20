@@ -453,6 +453,16 @@ object GoogleCastV2Client {
         }
     }
 
+    internal fun matchesReceiverStatusRequestIdPure(payloadUtf8: String, expectedRequestId: Int): Boolean {
+        if (payloadUtf8.isBlank() || expectedRequestId <= 0) return false
+        return try {
+            val j = JSONObject(payloadUtf8)
+            j.optString("type", "") == "RECEIVER_STATUS" && j.optInt("requestId", -1) == expectedRequestId
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     internal fun isReceiverStatusBusyForAutoBootPure(receiverStatusPayloadUtf8: String): Boolean {
         if (receiverStatusPayloadUtf8.isBlank()) return true
         return try {
@@ -584,15 +594,21 @@ object GoogleCastV2Client {
                 val out = opened.outputStream
                 val dis = DataInputStream(opened.inputStream)
 
+                val statusReqId = zapReqCounter.incrementAndGet()
                 writeCast(out, RECEIVER_ID, NS_CONNECTION, """{"type":"CONNECT"}""", ZAP_SENDER_ID)
-                writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":900}""", ZAP_SENDER_ID)
+                writeCast(out, RECEIVER_ID, NS_RECEIVER, """{"type":"GET_STATUS","requestId":$statusReqId}""", ZAP_SENDER_ID)
                 var preExistingTid: String? = null
                 var tvInStandby = false
                 var rawReceiverStatusPayload: String? = null
                 opened.soTimeout = 1800
-                for (i in 0 until 4) {
+                for (i in 0 until 8) {
                     val env = readNextEnvelope(dis, out, ZAP_SENDER_ID) ?: break
                     if (env.namespace == NS_RECEIVER && env.payloadUtf8.contains("RECEIVER_STATUS")) {
+                        val exactMatch = matchesReceiverStatusRequestIdPure(env.payloadUtf8, statusReqId)
+                        if (abortIfReceiverBusy && !exactMatch) {
+                            // Bỏ qua gói broadcast RECEIVER_STATUS cũ (requestId=0 từ CONNECT) cho tới khi nhận đúng phản hồi của GET_STATUS!
+                            continue
+                        }
                         rawReceiverStatusPayload = env.payloadUtf8
                         tvInStandby = env.payloadUtf8.contains("\"isStandBy\":true")
                         if (!tvInStandby) {
@@ -604,6 +620,10 @@ object GoogleCastV2Client {
                 if (abortIfReceiverBusy) {
                     val rawSt = rawReceiverStatusPayload
                     if (rawSt == null || isReceiverStatusBusyForAutoBootPure(rawSt)) {
+                        android.util.Log.i(
+                            "CastV2Guard",
+                            "Aborted auto-boot cast to $cleanIp: receiver busy or unread (reqId=$statusReqId, matched=${rawSt != null})"
+                        )
                         return@withLock false
                     }
                 }
