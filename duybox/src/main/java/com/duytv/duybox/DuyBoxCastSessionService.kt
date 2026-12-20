@@ -119,6 +119,9 @@ class DuyBoxCastSessionService : Service() {
         ensureChannel()
         initMediaSession()
         com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.ensureInitialized(applicationContext)
+        if (!WirelessTvCastEngine.isWifiSessionActive(applicationContext) && !isMeshSatelliteArmed(applicationContext)) {
+            com.duytv.duybox.engine.DuyBoxWifiTurboEngine.reconcileOrphanBackupIfIdleAsync(applicationContext)
+        }
         acquireScreenOffVoiceLocks()
         com.duytv.duybox.engine.BluetoothRemoteEngine.tryAutoEnableAccessibilityKeyFilter(applicationContext)
         com.duytv.duybox.engine.BluetoothRemoteEngine.syncRootedScreenOffHidWatcher(applicationContext)
@@ -302,8 +305,10 @@ class DuyBoxCastSessionService : Service() {
                         // Khi chưa nối Tivi (chỉ trực 24/24 chờ "Lâm ơi mở tivi +"), nhả WIFI_MODE_FULL_LOW_LATENCY
                         // để chip Wi-Fi ngủ DTIM chuẩn IEEE 802.11 (tiết kiệm ~35-45 mA pin mà vẫn đánh thức tức thì <10ms!)
                         castWifiLock?.release()
+                        scope.launch { com.duytv.duybox.engine.DuyBoxWifiTurboEngine.releaseHighThroughputCastingMode() }
+                    } else {
+                        com.duytv.duybox.engine.DuyBoxWifiTurboEngine.reconcileOrphanBackupIfIdleAsync(applicationContext)
                     }
-                    com.duytv.duybox.engine.DuyBoxWifiTurboEngine.releaseHighThroughputCastingMode()
                 }
             }
         } catch (_: Exception) {}

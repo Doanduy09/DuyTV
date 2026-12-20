@@ -535,33 +535,40 @@ object DuyBoxRouterRelayEngine {
         var best: PeerLanNodeStatus? = null
         var isForcedPref = false
         for (ip in candidates) {
-            try {
-                val req = Request.Builder()
-                    .url("http://$ip:$ROUTER_RELAY_PORT/status")
-                    .header("Connection", "close")
-                    .get()
-                    .build()
-                val hit = fastRelayProbeClient.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) null
-                    else {
-                        val j = JSONObject(res.body?.string().orEmpty())
-                        val svc = j.optString("service")
-                        if (j.optString("status") == "ok" && (svc == PEER_DUYBOX_SERVICE_ID || svc == ROUTER_SERVICE_ID)) {
-                            PeerLanNodeStatus(
-                                ip = ip,
-                                rssiDbm = j.optInt("wifi_rssi_dbm", -45),
-                                linkSpeedMbps = j.optInt("wifi_link_mbps", 433)
-                            )
-                        } else null
+            for (probePath in listOf("/peer-health", "/status")) {
+                try {
+                    val req = Request.Builder()
+                        .url("http://$ip:$ROUTER_RELAY_PORT$probePath")
+                        .header("Connection", "close")
+                        .get()
+                        .build()
+                    val (code, hit) = fastRelayProbeClient.newCall(req).execute().use { res ->
+                        if (!res.isSuccessful) res.code to null
+                        else {
+                            val j = JSONObject(res.body?.string().orEmpty())
+                            val svc = j.optString("service")
+                            val node = if (j.optString("status") == "ok" && (svc == PEER_DUYBOX_SERVICE_ID || svc == ROUTER_SERVICE_ID)) {
+                                PeerLanNodeStatus(
+                                    ip = ip,
+                                    rssiDbm = j.optInt("wifi_rssi_dbm", -45),
+                                    linkSpeedMbps = j.optInt("wifi_link_mbps", 433)
+                                )
+                            } else null
+                            res.code to node
+                        }
                     }
-                }
-                if (hit != null) {
-                    if (ip == pref) return hit to true
-                    if (best == null || hit.rssiDbm > best.rssiDbm) {
-                        best = hit
+                    if (hit != null) {
+                        if (ip == pref) return hit to true
+                        if (best == null || hit.rssiDbm > best.rssiDbm) {
+                            best = hit
+                        }
+                        break
                     }
+                    if (code != 404) break
+                } catch (_: Exception) {
+                    break
                 }
-            } catch (_: Exception) {}
+            }
         }
         return best to isForcedPref
     }

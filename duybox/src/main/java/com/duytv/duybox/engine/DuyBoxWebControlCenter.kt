@@ -36,9 +36,10 @@ object DuyBoxWebControlCenter {
         val createdAtMs: Long = System.currentTimeMillis()
     )
 
-    private data class AuthAttemptWindow(val count: Int, val windowStartMs: Long)
+    internal data class AuthAttemptWindow(val count: Int, val windowStartMs: Long)
 
     private val rng = SecureRandom()
+    val castMediaToken: String = randomHex128()
     private val sessionsLock = Any()
     private val sessionsLru = object : LinkedHashMap<String, WebAuthSession>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, WebAuthSession>?): Boolean = size > 32
@@ -113,63 +114,117 @@ object DuyBoxWebControlCenter {
         }
     }
 
+    internal fun verifySecretWithAtomicRateLimitPure(
+        attemptsMap: ConcurrentHashMap<String, AuthAttemptWindow>,
+        remoteIp: String,
+        submittedSecret: String,
+        validPin: String,
+        validKey: String,
+        nowMs: Long = System.currentTimeMillis(),
+        comparisonCounter: java.util.concurrent.atomic.AtomicInteger? = null
+    ): Int {
+        val cleanIp = remoteIp.trim().ifEmpty { "unknown" }
+        val slot = attemptsMap.compute(cleanIp) { _, old ->
+            if (old == null || nowMs - old.windowStartMs >= RATE_LIMIT_WINDOW_MS) {
+                AuthAttemptWindow(count = 1, windowStartMs = nowMs)
+            } else {
+                AuthAttemptWindow(count = old.count + 1, windowStartMs = old.windowStartMs)
+            }
+        }!!
+        if (slot.count > MAX_FAILED_AUTH_PER_WINDOW) {
+            return 429
+        }
+        comparisonCounter?.incrementAndGet()
+        val cand = submittedSecret.trim()
+        val matched = constantTimeEqualsPure(cand, validKey) || constantTimeEqualsPure(cand, validPin)
+        if (matched) {
+            attemptsMap.computeIfPresent(cleanIp) { _, cur ->
+                if (cur.windowStartMs == slot.windowStartMs && cur.count <= MAX_FAILED_AUTH_PER_WINDOW) null else cur
+            }
+            return 200
+        }
+        return 401
+    }
+
     fun verifyPinOrKeyAndIssueSession(
         context: Context,
         remoteIp: String,
         submittedPinOrKey: String
     ): Pair<Int, WebAuthSession?> {
-        val cleanIp = remoteIp.trim().ifEmpty { "unknown" }
-        val now = System.currentTimeMillis()
-        val prev = failedAttemptsByIp[cleanIp]
-        if (prev != null && now - prev.windowStartMs < RATE_LIMIT_WINDOW_MS && prev.count >= MAX_FAILED_AUTH_PER_WINDOW) {
-            return 429 to null
-        }
-        val cand = submittedPinOrKey.trim()
         val validKey = getOrCreateWebAccessKey(context)
         val validPin = getOrCreateWebPairingPin(context)
-        if (constantTimeEqualsPure(cand, validKey) || constantTimeEqualsPure(cand, validPin)) {
-            failedAttemptsByIp.remove(cleanIp)
-            return 200 to createAuthenticatedSession()
-        }
-        failedAttemptsByIp.compute(cleanIp) { _, old ->
-            if (old == null || now - old.windowStartMs >= RATE_LIMIT_WINDOW_MS) {
-                AuthAttemptWindow(1, now)
-            } else {
-                AuthAttemptWindow(old.count + 1, old.windowStartMs)
-            }
-        }
-        return 401 to null
+        val code = verifySecretWithAtomicRateLimitPure(
+            attemptsMap = failedAttemptsByIp,
+            remoteIp = remoteIp,
+            submittedSecret = submittedPinOrKey,
+            validPin = validPin,
+            validKey = validKey
+        )
+        return if (code == 200) (200 to createAuthenticatedSession()) else (code to null)
     }
 
     /**
-     * Kiểm tra Same-Origin nghiêm ngặt:
-     * - Khi trình duyệt gửi `Origin` hoặc `Referer`, authority (`host[:port]`) bắt buộc trùng khớp `Host` header của DuyBox `:8899`
-     *   VÀ phải là địa chỉ LAN/loopback (chặn 100% cả trang web WAN lẫn web app chạy ở port/IP LAN khác!).
+     * Kiểm tra Same-Origin nghiêm ngặt theo đầy đủ 3 thành phần `(scheme == "http", host, port)`:
+     * - Bắt buộc có `Host` thuộc dải LAN/loopback hợp lệ (fail-closed khi thiếu `Host`).
+     * - Mọi `Origin`/`Referer` xuất hiện đều phải có `scheme == "http"`, `host == expectedHost` VÀ `port == expectedPort`
+     *   (chặn tuyệt đối cả trang web khác IP lẫn tiến trình chạy khác cổng trên cùng IP điện thoại!).
      */
     internal fun isSameHostLanOriginOrRefererPure(
         originHeader: String?,
         refererHeader: String?,
         hostHeader: String?
     ): Boolean {
+        val expectedRaw = hostHeader?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (expectedRaw.isEmpty()) return false
+        val colonIdx = expectedRaw.indexOf(':')
+        val expectedHost = if (colonIdx >= 0) expectedRaw.substring(0, colonIdx).trim() else expectedRaw
+        val expectedPort = if (colonIdx >= 0) {
+            expectedRaw.substring(colonIdx + 1).trim().toIntOrNull() ?: return false
+        } else {
+            80
+        }
+        if (expectedHost.isEmpty() || expectedPort !in 1..65535 || !ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(expectedHost)) {
+            return false
+        }
+        val candidates = buildList {
+            originHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            refererHeader?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
+        if (candidates.isEmpty()) return true
+        for (candidate in candidates) {
+            if (candidate.equals("null", ignoreCase = true)) return false
+            val ok = try {
+                val u = URI(candidate)
+                val schemeOk = u.scheme?.equals("http", ignoreCase = true) == true
+                val candHost = u.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val candPort = if (u.port > 0) u.port else 80
+                schemeOk &&
+                    candHost.isNotEmpty() &&
+                    ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(candHost) &&
+                    candHost == expectedHost &&
+                    candPort == expectedPort
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) return false
+        }
+        return true
+    }
+
+    internal fun isAllowedLanOriginOrRefererPure(originHeader: String?, refererHeader: String?): Boolean {
         val candidate = originHeader?.trim()?.takeIf { it.isNotEmpty() }
             ?: refererHeader?.trim()?.takeIf { it.isNotEmpty() }
             ?: return true
         if (candidate.equals("null", ignoreCase = true)) return false
         return try {
             val u = URI(candidate)
+            val schemeOk = u.scheme?.equals("http", ignoreCase = true) == true
             val candHost = u.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            if (candHost.isEmpty() || !ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(candHost)) return false
-            val expectedRaw = hostHeader?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            if (expectedRaw.isEmpty()) return true
-            val candAuth = if (u.port > 0) "$candHost:${u.port}" else candHost
-            candAuth == expectedRaw || candHost == expectedRaw.substringBefore(":")
+            schemeOk && candHost.isNotEmpty() && ZeroAppTvCasterEngine.isPrivateOrLoopbackHost(candHost)
         } catch (_: Exception) {
             false
         }
     }
-
-    internal fun isAllowedLanOriginOrRefererPure(originHeader: String?, refererHeader: String?): Boolean =
-        isSameHostLanOriginOrRefererPure(originHeader, refererHeader, null)
 
     internal fun isAuthorizedActionRequestPure(
         xDuyBoxClient: String?,
@@ -220,9 +275,16 @@ object DuyBoxWebControlCenter {
     }
 
     suspend fun buildRoomsDiscoveryJson(context: Context): String {
-        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
-        val peerPhones = DuyBoxRouterRelayEngine.getRegisteredPeerLanIps().toSet()
         val activeIp = WirelessTvCastEngine.getActiveTargetIp(context)
+        val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context)
+        if (phoneIp.isNullOrBlank()) {
+            return JSONObject()
+                .put("ok", true)
+                .put("active_target_ip", activeIp)
+                .put("rooms", JSONArray())
+                .toString()
+        }
+        val peerPhones = DuyBoxRouterRelayEngine.getRegisteredPeerLanIps().toSet()
         val quickList = WirelessTvCastEngine.pollKnownTvsQuickStatus(context)
         val lockedByIp = BluetoothRemoteEngine.lockedRoomsFlow.value.associateBy { it.tvIp }
         val arr = JSONArray()
@@ -230,7 +292,7 @@ object DuyBoxWebControlCenter {
 
         for (q in quickList) {
             if (q.ip == WirelessTvCastEngine.LOCAL_HOST_IP || q.ip == phoneIp) continue
-            if (phoneIp != null && !isSameIpv4Subnet24Pure(phoneIp, q.ip)) continue
+            if (!isSameIpv4Subnet24Pure(phoneIp, q.ip)) continue
             if (q.ip in peerPhones && !q.reachable) continue
             if (!seen.add(q.ip)) continue
             val alias = BluetoothRemoteEngine.getCustomTvAlias(q.ip).trim()
@@ -254,7 +316,7 @@ object DuyBoxWebControlCenter {
         }
         for ((ip, room) in lockedByIp) {
             if (ip == WirelessTvCastEngine.LOCAL_HOST_IP || ip == phoneIp) continue
-            if (phoneIp != null && !isSameIpv4Subnet24Pure(phoneIp, ip)) continue
+            if (!isSameIpv4Subnet24Pure(phoneIp, ip)) continue
             if (!seen.add(ip)) continue
             val alias = BluetoothRemoteEngine.getCustomTvAlias(ip).trim()
             val base = WirelessTvCastEngine.friendlyTvName(ip, room.tvName)

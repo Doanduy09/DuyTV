@@ -1137,6 +1137,7 @@ object ZeroAppTvCasterEngine {
     fun ensureServerRunning(context: Context) {
         if (serverJob?.isActive == true) return
         val appCtx = context.applicationContext
+        DuyBoxWifiTurboEngine.reconcileOrphanBackupIfIdleAsync(appCtx)
         serverJob = CoroutineScope(SupervisorJob() + acceptDispatcher).launch {
             healCollidingLoopbackSubnetIfNeeded(appCtx)
             while (isActive) {
@@ -1207,9 +1208,11 @@ object ZeroAppTvCasterEngine {
             }
 
             if (method == "OPTIONS") {
+                val signedCastScreen = rawPath.startsWith("/tvbox-screen.jpg") &&
+                    DuyBoxWebControlCenter.constantTimeEqualsPure(parseQueryParams(rawPath)["sig"], DuyBoxWebControlCenter.castMediaToken)
                 val isMediaPath = rawPath.startsWith("/proxy") ||
                     rawPath.startsWith("/local/") ||
-                    rawPath.startsWith("/tvbox-screen.jpg") ||
+                    signedCastScreen ||
                     rawPath.startsWith("/tv/insight.vtt")
                 if (!isMediaPath) {
                     writeSimpleHttp(out, 403, "text/plain", "Cross-origin preflight denied".toByteArray())
@@ -1224,7 +1227,25 @@ object ZeroAppTvCasterEngine {
             }
 
             when {
-                method == "GET" && rawPath == "/status" -> {
+                method == "GET" && rawPath == "/peer-health" -> {
+                    val wifiSnap = DuyBoxRouterRelayEngine.readLiveWifiSignalAndGateway(context)
+                    val phySnap = DuyBoxWifiTurboEngine.readLivePhySnapshot(context)
+                    val effectiveLinkMbps = if (phySnap.linkSpeedMbps > 0) phySnap.linkSpeedMbps else wifiSnap.linkSpeedMbps
+                    val effectiveRssiDbm = if (phySnap.rssiDbm > -120) phySnap.rssiDbm else wifiSnap.rssiDbm
+                    val json = JSONObject()
+                        .put("status", "ok")
+                        .put("service", "DuyBox-ZeroApp-Proxy")
+                        .put("port", PROXY_PORT)
+                        .put("wifi_rssi_dbm", effectiveRssiDbm)
+                        .put("wifi_link_mbps", effectiveLinkMbps)
+                        .toString()
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
+                }
+                method == "GET" && (rawPath == "/status" || rawPath.startsWith("/status?")) -> {
+                    if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
                     val roomsJson = JSONObject()
                     for (r in BluetoothRemoteEngine.lockedRoomsFlow.value) {
                         val ws = webStateByTvIp[r.tvIp]
@@ -1404,7 +1425,8 @@ object ZeroAppTvCasterEngine {
                             val cookieHdr = "Set-Cookie: duybox_sid=${sess.sid}; HttpOnly; SameSite=Strict; Path=/\r\n"
                             writeSimpleHttp(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8), extraHeaders = cookieHdr)
                         } else {
-                            writeSimpleHttp(out, code, "application/json; charset=utf-8", """{"ok":false,"err":"invalid_pin"}""".toByteArray(Charsets.UTF_8))
+                            val errCode = if (code == 429) "rate_limited" else "invalid_pin"
+                            writeSimpleHttp(out, code, "application/json; charset=utf-8", """{"ok":false,"err":"$errCode"}""".toByteArray(Charsets.UTF_8))
                         }
                     }
                 }
@@ -1480,13 +1502,21 @@ object ZeroAppTvCasterEngine {
                     }
                 }
                 (method == "GET" || method == "HEAD") && rawPath.startsWith("/tvbox-screen.jpg") -> {
-                    val roomTvIp = parseQueryParams(rawPath)["tv"].orEmpty().trim()
+                    val params = parseQueryParams(rawPath)
+                    val hasSession = DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) != null
+                    val hasCastSig = DuyBoxWebControlCenter.constantTimeEqualsPure(params["sig"], DuyBoxWebControlCenter.castMediaToken)
+                    if (!hasSession && !hasCastSig) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    val roomTvIp = params["tv"].orEmpty().trim()
                     val jpegBytes = DuyBoxTvPresentationEngine.renderZeroAppDashboardJpegForTv(roomTvIp, context)
+                    val secHdrs = if (hasCastSig) CORS_AND_PNA_HEADERS else "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\n"
                     val hdr = "HTTP/1.1 200 OK\r\n" +
                         "Content-Type: image/jpeg\r\n" +
                         "Content-Length: ${jpegBytes.size}\r\n" +
                         "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
-                        CORS_AND_PNA_HEADERS +
+                        secHdrs +
                         "Connection: close\r\n\r\n"
                     out.write(hdr.toByteArray(Charsets.US_ASCII))
                     if (method == "GET") out.write(jpegBytes)
@@ -1726,11 +1756,14 @@ object ZeroAppTvCasterEngine {
                 }
 
                 val statusText = if (res.code == 206) "Partial Content" else "OK"
+                val safeCtype = DuyBoxRamHyperCacheEngine.sanitizeContentTypePure(ctype, "application/octet-stream")
+                val safeCLen = res.header("Content-Length")?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                val safeCRange = res.header("Content-Range")?.trim()?.takeIf { SAFE_CONTENT_RANGE_RX.matches(it) }
                 val hdr = StringBuilder()
                 hdr.append("HTTP/1.1 ${res.code} $statusText\r\n")
-                hdr.append("Content-Type: $ctype\r\n")
-                res.header("Content-Length")?.let { hdr.append("Content-Length: $it\r\n") }
-                res.header("Content-Range")?.let { hdr.append("Content-Range: $it\r\n") }
+                hdr.append("Content-Type: $safeCtype\r\n")
+                safeCLen?.let { hdr.append("Content-Length: $it\r\n") }
+                safeCRange?.let { hdr.append("Content-Range: $it\r\n") }
                 hdr.append("Accept-Ranges: bytes\r\n")
                 hdr.append("transferMode.dlna.org: Streaming\r\n")
                 hdr.append("contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n")
@@ -1782,6 +1815,7 @@ object ZeroAppTvCasterEngine {
                 if (snap != null) snap.inputStream() else resolver.openInputStream(entry.uri)
             }
 
+            val safeMime = DuyBoxRamHyperCacheEngine.sanitizeContentTypePure(entry.mimeType, "application/octet-stream")
             if (totalLen > 0L && !rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=")) {
                 val rangeSpec = rangeHeader.removePrefix("bytes=").substringBefore(",")
                 val parts = rangeSpec.split("-")
@@ -1789,7 +1823,7 @@ object ZeroAppTvCasterEngine {
                 val end = parts.getOrNull(1)?.toLongOrNull()?.coerceIn(start, totalLen - 1) ?: (totalLen - 1)
                 val partLen = end - start + 1
                 val hdr = "HTTP/1.1 206 Partial Content\r\n" +
-                    "Content-Type: ${entry.mimeType}\r\n" +
+                    "Content-Type: $safeMime\r\n" +
                     "Content-Length: $partLen\r\n" +
                     "Content-Range: bytes $start-$end/$totalLen\r\n" +
                     "Accept-Ranges: bytes\r\n" +
@@ -1821,7 +1855,7 @@ object ZeroAppTvCasterEngine {
             }
 
             val hdr = StringBuilder("HTTP/1.1 200 OK\r\n")
-                .append("Content-Type: ${entry.mimeType}\r\n")
+                .append("Content-Type: $safeMime\r\n")
                 .apply { if (totalLen > 0L) append("Content-Length: $totalLen\r\n") }
                 .append("Accept-Ranges: bytes\r\n")
                 .append("transferMode.dlna.org: Streaming\r\n")
@@ -1863,6 +1897,7 @@ object ZeroAppTvCasterEngine {
 
     private const val MAX_PLAYLIST_RAW_BYTES = 2 * 1024 * 1024
     private const val MAX_PLAYLIST_DECOMPRESSED_BYTES = 4 * 1024 * 1024
+    private val SAFE_CONTENT_RANGE_RX = Regex("^bytes (?:\\d+-\\d+|\\*)/(?:\\d+|\\*)$")
 
     internal fun readBoundedPlaylistTextPure(
         inp: java.io.InputStream,
@@ -2104,19 +2139,20 @@ object ZeroAppTvCasterEngine {
                 }
                 "power_off_all_tvs" -> {
                     val phoneIp = getLocalPhoneIpv4(appCtx)
+                    if (phoneIp.isNullOrBlank()) return@launch
                     val allIps = linkedSetOf<String>()
                     WirelessTvCastEngine.pollKnownTvsQuickStatus(appCtx).forEach {
-                        if (it.reachable && (phoneIp == null || DuyBoxWebControlCenter.isSameIpv4Subnet24Pure(phoneIp, it.ip))) {
+                        if (it.reachable && DuyBoxWebControlCenter.isSameIpv4Subnet24Pure(phoneIp, it.ip)) {
                             allIps.add(it.ip)
                         }
                     }
                     BluetoothRemoteEngine.lockedRoomsFlow.value.forEach {
-                        if (phoneIp == null || DuyBoxWebControlCenter.isSameIpv4Subnet24Pure(phoneIp, it.tvIp)) {
+                        if (DuyBoxWebControlCenter.isSameIpv4Subnet24Pure(phoneIp, it.tvIp)) {
                             allIps.add(it.tvIp)
                         }
                     }
                     allIps.remove(WirelessTvCastEngine.LOCAL_HOST_IP)
-                    if (phoneIp != null) allIps.remove(phoneIp)
+                    allIps.remove(phoneIp)
                     for (ip in allIps) {
                         val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
                         runCatching { WirelessTvCastEngine.powerOffTargetTvOrBox(appCtx, ip, tvName, cascadeCompanionTvs = false) }
