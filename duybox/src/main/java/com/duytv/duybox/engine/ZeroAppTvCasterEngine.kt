@@ -1518,6 +1518,14 @@ object ZeroAppTvCasterEngine {
                     )
                     writeSimpleHttp(out, 200, "application/json; charset=utf-8", json.toByteArray(Charsets.UTF_8))
                 }
+                method == "GET" && rawPath.startsWith("/bt/devices.json") -> {
+                    if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
+                        writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
+                        return
+                    }
+                    val payload = DuyBoxWebControlCenter.buildBtDevicesJson(context)
+                    writeSimpleHttp(out, 200, "application/json; charset=utf-8", payload.toByteArray(Charsets.UTF_8))
+                }
                 method == "GET" && rawPath.startsWith("/tv/rooms.json") -> {
                     if (DuyBoxWebControlCenter.resolveValidSessionFromCookie(reqHeaders["cookie"]) == null) {
                         writeSimpleHttp(out, 401, "application/json", """{"ok":false,"err":"auth_required"}""".toByteArray(Charsets.UTF_8))
@@ -2151,6 +2159,42 @@ object ZeroAppTvCasterEngine {
                     val newPin = payload.optString("pin", "").trim()
                     val ok = DuyBoxWebControlCenter.setWebPairingPin(appCtx, newPin)
                     Log.i(TAG, "set_web_pin -> ok=$ok")
+                }
+                "wake_tv" -> {
+                    val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)
+                    if (ip.isNotBlank() && ip != WirelessTvCastEngine.LOCAL_HOST_IP) {
+                        val tvName = WirelessTvCastEngine.friendlyTvName(ip, ip)
+                        WirelessTvCastEngine.setActiveTarget(appCtx, ip, tvName, lockCurrentSession = true)
+                        BluetoothRemoteEngine.ensureTargetTvAwakeOnRemotePress(appCtx, ip, tvName, isExplicitWakeKey = true)
+                    }
+                }
+                "add_tv_room" -> {
+                    val ip = explicitTvIp ?: payload.optString("tvIp", "").trim()
+                    val alias = payload.optString("alias", "").trim()
+                    if (DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(ip)) {
+                        DuyBoxWebControlCenter.saveCustomTvIp(appCtx, ip)
+                        if (alias.isNotEmpty()) BluetoothRemoteEngine.setCustomTvAlias(appCtx, ip, alias)
+                        WirelessTvCastEngine.setActiveTarget(appCtx, ip, alias.ifEmpty { ip }, lockCurrentSession = false)
+                    }
+                }
+                "lock_bt_device" -> {
+                    val ip = explicitTvIp ?: payload.optString("tvIp", "").trim()
+                    val mac = payload.optString("mac", "").trim()
+                    val name = payload.optString("name", "").trim()
+                    val kind = payload.optString("kind", "OTHER").trim()
+                    if (ip.isNotBlank() && mac.isNotBlank()) {
+                        DuyBoxWebControlCenter.lockBtDeviceToTv(appCtx, ip, mac, name, kind)
+                        if (kind.equals("REMOTE", ignoreCase = true)) {
+                            val tvName = BluetoothRemoteEngine.getCustomTvAlias(ip).ifBlank { WirelessTvCastEngine.friendlyTvName(ip, ip) }
+                            BluetoothRemoteEngine.bindRemoteDescriptorDirect(appCtx, ip, tvName, name.ifEmpty { mac }, mac)
+                        }
+                    }
+                }
+                "unlock_bt_device" -> {
+                    val mac = payload.optString("mac", "").trim()
+                    if (mac.isNotBlank()) {
+                        DuyBoxWebControlCenter.unlockBtDevice(appCtx, mac)
+                    }
                 }
                 "rename_tv" -> {
                     val ip = explicitTvIp ?: WirelessTvCastEngine.getActiveTargetIp(appCtx)

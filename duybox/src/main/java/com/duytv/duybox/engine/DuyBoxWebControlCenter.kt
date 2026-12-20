@@ -27,6 +27,8 @@ object DuyBoxWebControlCenter {
     private const val KEY_ACCESS_TOKEN = "web_access_key_128"
     private const val KEY_PAIRING_PIN = "web_pairing_pin6"
     private const val KEY_SAVED_HUB_PHONES = "hub_manual_phone_ips"
+    private const val KEY_BT_DEVICE_LOCKS = "bt_device_locks_json"
+    private const val KEY_CUSTOM_TV_IPS = "custom_tv_room_ips"
     private const val SESSION_TTL_MS = 24L * 3600L * 1000L
     private const val RATE_LIMIT_WINDOW_MS = 60_000L
     private const val MAX_FAILED_AUTH_PER_WINDOW = 5
@@ -35,6 +37,7 @@ object DuyBoxWebControlCenter {
         "/peer-health",
         "/status",
         "/tv/rooms.json",
+        "/bt/devices.json",
         "/tvbox-screen.jpg",
         "/tv/action"
     )
@@ -371,6 +374,178 @@ object DuyBoxWebControlCenter {
         }.getOrDefault(emptyList())
     }
 
+    data class LockedBtDevice(val mac: String, val name: String, val kind: String)
+
+    internal fun assignExclusiveBtDevicePure(
+        locksByTv: Map<String, List<LockedBtDevice>>,
+        targetTvIp: String,
+        device: LockedBtDevice
+    ): Map<String, List<LockedBtDevice>> {
+        val normMac = device.mac.trim().uppercase(Locale.ROOT)
+        val normTv = targetTvIp.trim()
+        if (normMac.isEmpty() || normTv.isEmpty()) return locksByTv
+        val next = LinkedHashMap<String, List<LockedBtDevice>>()
+        for ((ip, list) in locksByTv) {
+            val filtered = list.filterNot { it.mac.trim().uppercase(Locale.ROOT) == normMac }
+            if (filtered.isNotEmpty()) next[ip] = filtered
+        }
+        val cleanDev = LockedBtDevice(
+            mac = normMac,
+            name = device.name.trim().ifEmpty { normMac },
+            kind = device.kind.trim().uppercase(Locale.ROOT).takeIf { it in setOf("SPEAKER", "REMOTE", "OTHER") } ?: "OTHER"
+        )
+        next[normTv] = (next[normTv].orEmpty() + cleanDev)
+        return next
+    }
+
+    internal fun removeBtDeviceLockPure(
+        locksByTv: Map<String, List<LockedBtDevice>>,
+        mac: String
+    ): Map<String, List<LockedBtDevice>> {
+        val normMac = mac.trim().uppercase(Locale.ROOT)
+        if (normMac.isEmpty()) return locksByTv
+        val next = LinkedHashMap<String, List<LockedBtDevice>>()
+        for ((ip, list) in locksByTv) {
+            val filtered = list.filterNot { it.mac.trim().uppercase(Locale.ROOT) == normMac }
+            if (filtered.isNotEmpty()) next[ip] = filtered
+        }
+        return next
+    }
+
+    internal fun isBtDeviceAllowedForTvPure(
+        locksByTv: Map<String, List<LockedBtDevice>>,
+        mac: String,
+        tvIp: String
+    ): Boolean {
+        val normMac = mac.trim().uppercase(Locale.ROOT)
+        val normTv = tvIp.trim()
+        for ((ownerIp, list) in locksByTv) {
+            if (list.any { it.mac.trim().uppercase(Locale.ROOT) == normMac }) {
+                return ownerIp == normTv
+            }
+        }
+        return true
+    }
+
+    fun loadAllBtDeviceLocks(context: Context): Map<String, List<LockedBtDevice>> {
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val raw = sp.getString(KEY_BT_DEVICE_LOCKS, "").orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val out = LinkedHashMap<String, List<LockedBtDevice>>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val ip = keys.next()
+                val arr = root.optJSONArray(ip) ?: continue
+                val items = ArrayList<LockedBtDevice>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val mac = o.optString("mac").trim().uppercase(Locale.ROOT)
+                    if (mac.isEmpty()) continue
+                    items.add(LockedBtDevice(mac, o.optString("name", mac), o.optString("kind", "OTHER")))
+                }
+                if (items.isNotEmpty()) out[ip] = items
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveAllBtDeviceLocks(context: Context, locksByTv: Map<String, List<LockedBtDevice>>) {
+        val root = JSONObject()
+        for ((ip, list) in locksByTv) {
+            val arr = JSONArray()
+            for (d in list) {
+                arr.put(JSONObject().put("mac", d.mac).put("name", d.name).put("kind", d.kind))
+            }
+            root.put(ip, arr)
+        }
+        context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_BT_DEVICE_LOCKS, root.toString()).apply()
+    }
+
+    fun lockBtDeviceToTv(context: Context, tvIp: String, mac: String, name: String, kind: String): Boolean {
+        if (tvIp.isBlank() || mac.isBlank()) return false
+        val updated = assignExclusiveBtDevicePure(loadAllBtDeviceLocks(context), tvIp, LockedBtDevice(mac, name, kind))
+        saveAllBtDeviceLocks(context, updated)
+        return true
+    }
+
+    fun unlockBtDevice(context: Context, mac: String): Boolean {
+        if (mac.isBlank()) return false
+        val updated = removeBtDeviceLockPure(loadAllBtDeviceLocks(context), mac)
+        saveAllBtDeviceLocks(context, updated)
+        return true
+    }
+
+    fun isBtDeviceAllowedForTv(context: Context, mac: String, tvIp: String): Boolean =
+        isBtDeviceAllowedForTvPure(loadAllBtDeviceLocks(context), mac, tvIp)
+
+    fun saveCustomTvIp(context: Context, tvIp: String) {
+        val clean = tvIp.trim()
+        if (!DuyBoxRouterRelayEngine.isPrivateLanIpv4Pure(clean)) return
+        val sp = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+        val cur = sp.getString(KEY_CUSTOM_TV_IPS, "").orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        val next = (cur + clean).distinct().take(24)
+        sp.edit().putString(KEY_CUSTOM_TV_IPS, next.joinToString(",")).apply()
+    }
+
+    @Suppress("MissingPermission")
+    fun readBondedPhoneBluetoothDevices(context: Context): List<LockedBtDevice> {
+        return runCatching {
+            val adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter() ?: return@runCatching emptyList()
+            val bonded = adapter.bondedDevices ?: return@runCatching emptyList()
+            bonded.mapNotNull { dev ->
+                val mac = dev.address?.trim()?.uppercase(Locale.ROOT).orEmpty()
+                if (mac.isEmpty()) return@mapNotNull null
+                val name = runCatching { dev.name }.getOrNull()?.trim().orEmpty().ifEmpty { mac }
+                val major = runCatching { dev.bluetoothClass?.majorDeviceClass }.getOrNull() ?: 0
+                val kind = when (major) {
+                    android.bluetooth.BluetoothClass.Device.Major.AUDIO_VIDEO -> "SPEAKER"
+                    android.bluetooth.BluetoothClass.Device.Major.PERIPHERAL -> "REMOTE"
+                    else -> if (name.contains("remote", true) || name.contains("g10", true) || name.contains("mouse", true)) "REMOTE"
+                    else if (name.contains("bose", true) || name.contains("jbl", true) || name.contains("speaker", true) || name.contains("sound", true) || name.contains("buds", true) || name.contains("airpod", true)) "SPEAKER"
+                    else "OTHER"
+                }
+                LockedBtDevice(mac, name, kind)
+            }.sortedBy { it.name.lowercase(Locale.ROOT) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun buildBtDevicesJson(context: Context): String {
+        val locks = loadAllBtDeviceLocks(context)
+        val ownerByMac = HashMap<String, String>()
+        val locksJson = JSONObject()
+        for ((ip, list) in locks) {
+            val arr = JSONArray()
+            for (d in list) {
+                ownerByMac[d.mac] = ip
+                arr.put(JSONObject().put("mac", d.mac).put("name", d.name).put("kind", d.kind))
+            }
+            locksJson.put(ip, arr)
+        }
+        val bondedArr = JSONArray()
+        for (d in readBondedPhoneBluetoothDevices(context)) {
+            val ownerIp = ownerByMac[d.mac].orEmpty()
+            val ownerName = if (ownerIp.isNotEmpty()) {
+                BluetoothRemoteEngine.getCustomTvAlias(ownerIp).ifBlank { WirelessTvCastEngine.friendlyTvName(ownerIp, ownerIp) }
+            } else ""
+            bondedArr.put(
+                JSONObject()
+                    .put("mac", d.mac)
+                    .put("name", d.name)
+                    .put("kind", d.kind)
+                    .put("locked_to_ip", ownerIp)
+                    .put("locked_to_name", ownerName)
+            )
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("bonded", bondedArr)
+            .put("locks_by_tv", locksJson)
+            .toString()
+    }
+
     suspend fun buildHubPhonesDiscoveryJson(context: Context, forceRefresh: Boolean = false): String {
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedHubPhonesJson.isNotEmpty() && now - cachedHubPhonesAtMs < HUB_PHONES_CACHE_TTL_MS) {
@@ -530,6 +705,26 @@ object DuyBoxWebControlCenter {
                     .put("now_playing", ws.title)
             )
         }
+        val customIps = context.applicationContext.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_TV_IPS, "").orEmpty().split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        for (ip in customIps) {
+            if (!isSameIpv4Subnet24Pure(phoneIp, ip) || !seen.add(ip)) continue
+            val alias = BluetoothRemoteEngine.getCustomTvAlias(ip).trim()
+            val base = WirelessTvCastEngine.friendlyTvName(ip, ip)
+            arr.put(
+                JSONObject()
+                    .put("ip", ip)
+                    .put("name", base)
+                    .put("alias", alias)
+                    .put("label", alias.ifEmpty { base })
+                    .put("reachable", false)
+                    .put("duytv_online", false)
+                    .put("is_active", ip == activeIp)
+                    .put("dashboard_projected", false)
+                    .put("remote_name", "")
+                    .put("now_playing", "")
+            )
+        }
         return JSONObject()
             .put("ok", true)
             .put("active_target_ip", activeIp)
@@ -618,746 +813,323 @@ async function login(){
 
     fun buildMultiTvControlCenterHtml(context: Context, requestedTvIp: String, csrfToken: String): String {
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: "127.0.0.1"
-        val defaultTv = requestedTvIp.trim()
-            .takeIf { it.isNotEmpty() && it != WirelessTvCastEngine.LOCAL_HOST_IP }
-            ?: WirelessTvCastEngine.getActiveTargetIp(context).takeIf { it != WirelessTvCastEngine.LOCAL_HOST_IP }
-            ?: "192.168.1.218"
-        val safeTv = escapeHtmlAttrPure(defaultTv)
         val safeCsrf = escapeHtmlAttrPure(csrfToken)
-        val safeModel = escapeHtmlAttrPure("${Build.MANUFACTURER} ${Build.MODEL}".trim())
         val safeHost = escapeHtmlAttrPure("$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}")
-
         return """
 <!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>DuyBox Ultra · Trung Tâm Web Điều Khiển Đa Tivi</title>
+<title>DuyBox · Quản Lý Tivi &amp; Khóa Thiết Bị Bluetooth</title>
 <style>
-:root{--bg:#050913;--card:rgba(13,20,36,.88);--line:rgba(125,211,252,.22);--cyan:#00f0ff;--blue:#0284c7;--gold:#ffe066;--ok:#10b981;--red:#dc2626;--txt:#f8fafc;--sub:#94a3b8}
+:root{--bg:#060a14;--glass:rgba(255,255,255,.05);--line:rgba(255,255,255,.12);--cyan:#38bdf8;--ok:#10b981;--red:#ef4444;--amber:#f59e0b;--txt:#f8fafc;--sub:#94a3b8}
 *{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
-body{background:radial-gradient(circle at 15% 0%,#0f2342 0%,var(--bg) 60%);color:var(--txt);min-height:100vh;padding-bottom:32px;user-select:none;overflow-x:hidden}
-header{position:sticky;top:0;z-index:90;background:rgba(5,9,19,.86);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid var(--line);padding:11px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px}
-.brand{font-size:15.5px;font-weight:900;letter-spacing:.02em}.brand b{color:#ff2a36}
-.host-pill{font-size:11px;color:#a7f3d0;background:rgba(6,78,59,.55);border:1px solid rgba(16,185,129,.45);padding:4px 9px;border-radius:999px;font-weight:700;max-width:52vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wrap{max-width:880px;width:100%;margin:0 auto;padding:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:11px}
-.card{min-width:0;max-width:100%;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;box-shadow:0 10px 28px rgba(0,0,0,.38)}
-.stitle{font-size:12px;font-weight:800;color:var(--sub);text-transform:uppercase;letter-spacing:.06em;margin-bottom:9px;display:flex;justify-content:space-between;align-items:center;gap:8px}
-.stitle span.hi{color:var(--cyan);text-transform:none;font-size:12.5px}
-#toast{font-size:12.5px;font-weight:700;color:#bae6fd;background:rgba(2,132,199,.22);border:1px solid rgba(56,189,248,.38);padding:8px 12px;border-radius:11px}
-.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
-.chip{background:#0f172a;color:#cbd5e1;border:1.5px solid #334155;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:800;white-space:nowrap;cursor:pointer}
-.chip.act{background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;border-color:var(--cyan);box-shadow:0 0 14px rgba(0,240,255,.32)}
-.row{display:grid;gap:8px}.c2{grid-template-columns:repeat(2,1fr)}.c3{grid-template-columns:repeat(3,1fr)}.c4{grid-template-columns:repeat(4,1fr)}
-.main-split{display:grid;grid-template-columns:minmax(0,1fr);gap:11px}
-@media(min-width:720px){.main-split{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px}}
-button{background:#162033;color:#fff;border:1px solid rgba(148,163,184,.28);border-radius:12px;padding:11px 8px;font-size:13.5px;font-weight:800;cursor:pointer;touch-action:manipulation;transition:transform .08s,background .12s}
-button:active{transform:scale(.97);background:var(--blue)}
-.btn-cyan{background:linear-gradient(135deg,#0369a1,#0284c7);border-color:#7dd3fc}
-.btn-ok{background:linear-gradient(135deg,#059669,#10b981);border-color:#6ee7b7}
-.btn-red{background:rgba(185,28,28,.35);color:#fecaca;border-color:#f87171}
-.btn-red-solid{background:linear-gradient(135deg,#991b1b,#dc2626);border-color:#fca5a5}
-.btn-gold{background:linear-gradient(135deg,#92400e,#d97706);border-color:var(--gold)}
-.screen-box{position:relative;width:100%;aspect-ratio:16/9;background:#020617;border-radius:12px;overflow:hidden;border:1.5px solid rgba(0,240,255,.35);cursor:crosshair;touch-action:none}
-.screen-box img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
-.reticle{position:absolute;width:20px;height:20px;border:2.5px solid var(--cyan);border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;box-shadow:0 0 10px var(--cyan),inset 0 0 4px #fff;display:none}
-.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:270px;margin:0 auto 10px}
-.dpad .ok{background:linear-gradient(135deg,#0284c7,#00c6ff);color:#020617;font-size:16px;font-weight:900;border-color:#fff}
-.ai-bar{display:flex;gap:8px;flex-wrap:wrap}
-.ai-bar input{flex:1;min-width:190px;background:#070d1a;color:#fff;border:1.5px solid #38bdf8;border-radius:11px;padding:11px 12px;font-size:14px;outline:none}
-.tele{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
-@media(min-width:640px){.tele{grid-template-columns:repeat(4,1fr)}}
-.tbox{background:#070d19;border:1px solid rgba(255,255,255,.09);border-radius:11px;padding:9px 10px}
-.tlbl{font-size:11px;color:var(--sub);font-weight:700}
-.tval{font-size:14.5px;font-weight:900;color:var(--cyan);margin-top:3px}
-.tsub{font-size:11px;color:#cbd5e1;margin-top:2px}
-.hero{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;padding:14px 16px;background:linear-gradient(135deg,rgba(15,35,66,.92),rgba(8,14,28,.92));border:1.5px solid rgba(125,211,252,.28);border-radius:18px;box-shadow:0 12px 32px rgba(0,0,0,.42)}
-.hero-clock{font-size:38px;font-weight:900;line-height:1;letter-spacing:.02em;color:#fff;text-shadow:0 2px 16px rgba(0,240,255,.35)}
-.hero-meta{font-size:12.5px;color:#cbd5e1;margin-top:4px;font-weight:600}
-.hero-badge{display:inline-block;background:linear-gradient(135deg,#059669,#10b981);color:#fff;font-size:11px;font-weight:900;padding:3px 9px;border-radius:999px;margin-left:8px;vertical-align:middle}
-.tet-box{background:rgba(120,53,15,.36);border:1px solid rgba(251,191,36,.45);border-radius:14px;padding:9px 13px;text-align:center;min-width:170px}
-.tet-lbl{font-size:10.5px;color:#fde68a;font-weight:800;letter-spacing:.04em;text-transform:uppercase}
-.tet-val{font-size:16px;font-weight:900;color:#fff;margin-top:3px}
-.tv-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-@media(min-width:760px){.tv-grid{grid-template-columns:repeat(8,1fr)}}
-.tile-ch{background:rgba(255,255,255,.07);border:1.5px solid rgba(255,255,255,.16);border-radius:13px;padding:10px 6px;font-size:12.5px;font-weight:900;color:#fff;text-align:center;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
-.tile-ch:hover,.tile-ch:active{background:rgba(2,132,199,.38);border-color:var(--cyan);transform:translateY(-1px)}
-.tile-ch small{display:block;font-size:10px;color:#94a3b8;font-weight:700;margin-top:3px}
-.app-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-@media(min-width:760px){.app-grid{grid-template-columns:repeat(8,1fr)}}
-.tile-app{background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(15,23,42,.82));border:1.5px solid rgba(125,211,252,.22);border-radius:14px;padding:11px 6px;text-align:center;font-size:11.5px;font-weight:900;color:#f8fafc;cursor:pointer;transition:transform .08s,border-color .12s,background .12s}
-.tile-app:hover,.tile-app:active{border-color:var(--cyan);background:rgba(2,132,199,.35);transform:translateY(-1px)}
-.tile-app .ico{font-size:19px;display:block;margin-bottom:4px}
-.tile-yt{background:linear-gradient(135deg,rgba(255,255,255,.92),rgba(241,245,249,.9));color:#0f172a;border-color:#fff}
-.tile-duytv{background:linear-gradient(135deg,#0284c7,#1d4ed8);border-color:#7dd3fc}
-.drawer{display:none;margin-top:10px;padding:11px;background:rgba(6,13,26,.94);border:1.5px solid rgba(0,240,255,.32);border-radius:14px}
-.drawer.open{display:block}
-.drawer-hdr{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:12.5px;font-weight:900;color:var(--cyan)}
-.drawer-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:7px}
-details.adv{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
-details.adv>summary{list-style:none;cursor:pointer;padding:11px 14px;font-size:12.5px;font-weight:800;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;background:rgba(15,23,42,.6)}
-details.adv>summary::-webkit-details-marker{display:none}
-details.adv[open]>summary{color:var(--cyan);border-bottom:1px solid var(--line)}
-details.adv .adv-body{padding:12px}
-.pill-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+body{min-height:100vh;background:radial-gradient(ellipse at 20% 0%,#0f294a 0%,var(--bg) 55%);color:var(--txt);padding:0 0 36px}
+header{position:sticky;top:0;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;background:rgba(6,10,20,.82);backdrop-filter:blur(22px) saturate(160%);-webkit-backdrop-filter:blur(22px) saturate(160%);border-bottom:1px solid var(--line)}
+.brand{font-size:16px;font-weight:900;letter-spacing:.02em}.brand b{color:#ff3b47}
+.wrap{max-width:960px;margin:0 auto;padding:14px;display:grid;gap:12px}
+.toast{font-size:12.5px;font-weight:700;color:#bae6fd;background:rgba(14,165,233,.14);border:1px solid rgba(56,189,248,.32);padding:9px 13px;border-radius:12px}
+.card{background:var(--glass);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border:1px solid var(--line);border-radius:16px;padding:14px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input,select{flex:1;min-width:140px;background:rgba(4,8,18,.85);color:#fff;border:1px solid rgba(255,255,255,.18);border-radius:11px;padding:10px 12px;font-size:13.5px;outline:none}
+input:focus,select:focus{border-color:var(--cyan)}
+button{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.16);border-radius:11px;padding:9px 13px;font-size:13px;font-weight:800;cursor:pointer;white-space:nowrap;transition:transform .08s,background .12s}
+button:active{transform:scale(.97)}
+.b-ok{background:linear-gradient(135deg,#059669,#10b981);border-color:#6ee7b7}
+.b-cyan{background:linear-gradient(135deg,#0284c7,#0ea5e9);border-color:#7dd3fc}
+.b-red{background:rgba(239,68,68,.2);color:#fecaca;border-color:rgba(248,113,113,.6)}
+.b-red-s{background:linear-gradient(135deg,#b91c1c,#ef4444);border-color:#fca5a5}
+.b-sm{padding:6px 10px;font-size:12px}
+.grid{display:grid;grid-template-columns:1fr;gap:12px}
+@media(min-width:680px){.grid{grid-template-columns:repeat(2,1fr)}}
+.tv-hdr{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:10px}
+.tv-name{font-size:16px;font-weight:900;color:#fff}
+.tv-ip{font-size:12px;color:var(--sub);margin-top:2px;font-weight:600}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:#475569;vertical-align:middle}
+.dot.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.pwr-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.sec-lbl{font-size:11px;font-weight:800;color:var(--sub);text-transform:uppercase;letter-spacing:.06em;margin-bottom:7px;display:flex;justify-content:space-between;align-items:center}
+.dev-list{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;min-height:28px}
+.dev-chip{display:inline-flex;align-items:center;gap:6px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.4);border-radius:999px;padding:5px 10px;font-size:12px;font-weight:800;color:#e0f2fe}
+.dev-chip button{background:none;border:none;color:#fda4af;padding:0 2px;font-size:14px;line-height:1}
+.empty{font-size:12px;color:#64748b;font-style:italic}
+.picker{margin-top:8px;padding:10px;background:rgba(4,8,18,.9);border:1px solid rgba(56,189,248,.3);border-radius:12px;display:grid;gap:7px}
+.bt-opt{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);border-radius:10px;font-size:12.5px}
+.bt-warn{font-size:11px;color:#fcd34d;display:block;margin-top:2px}
+details>summary{list-style:none;cursor:pointer;font-size:12.5px;font-weight:800;color:var(--sub);display:flex;justify-content:space-between;align-items:center}
+details>summary::-webkit-details-marker{display:none}
+details[open]>summary{color:var(--cyan);margin-bottom:10px}
 </style>
 </head>
 <body>
 <header>
-  <div class="brand"><b>DUY</b>BOX ULTRA · WEB TV CENTER</div>
-  <div class="host-pill" id="hostBadge">$safeModel · $safeHost</div>
+  <div class="brand"><b>DUY</b>BOX · QUẢN LÝ TIVI &amp; BLUETOOTH</div>
+  <div class="bar" style="gap:6px">
+    <button class="b-sm" onclick="refreshAll()">🔄</button>
+    <button class="b-red-s b-sm" onclick="powerOffAll()">🌙 Tắt Hết</button>
+  </div>
 </header>
-
 <div class="wrap">
-  <div id="toast">⚡ Đã xác thực phiên LAN an toàn · Đang đồng bộ danh sách Máy Phát DuyBox &amp; Tivi...</div>
-
-  <div class="hero">
-    <div>
-      <div>
-        <span class="brand" style="font-size:18px"><b>DUY</b>TV</span>
-        <span class="hero-badge" id="seasonBadge">🎄 GIÁNG SINH</span>
-      </div>
-      <div class="hero-clock" id="heroClock">--:--</div>
-      <div class="hero-meta" id="heroDate">Đang cập nhật lịch ngày...</div>
-    </div>
-    <div class="tet-box">
-      <div class="tet-lbl">Đếm ngược Tết Đinh Mùi</div>
-      <div class="tet-val" id="tetCountdown">-- ngày -- giờ</div>
-      <div class="hero-meta" style="margin-top:2px;font-size:10.5px;color:#fcd34d">Mùng 1: 06/02/2027</div>
-    </div>
-  </div>
+  <div class="toast" id="toast">⚡ Mỗi thiết bị Bluetooth (Loa / Remote) chỉ khóa độc quyền cho 1 Tivi — tránh phát nhầm phòng.</div>
 
   <div class="card">
-    <div class="stitle"><span>📺 Tab Tivi &amp; Tivi Box</span><span class="hi" id="activeTvBadge">$safeTv</span></div>
-    <div class="chips" id="tvChips"></div>
-    <div class="row c3" style="margin-top:9px">
-      <button class="btn-cyan" onclick="projectHome()">📺 Chiếu Màn Hình 16:9</button>
-      <button class="btn-red" onclick="powerOffSelected()">🔴 Tắt Tivi Này</button>
-      <button class="btn-red-solid" onclick="powerOffAll()">🌙 Tắt Tất Cả Tivi</button>
+    <div class="sec-lbl"><span>➕ Thêm Tivi / Box Mới</span><span id="tvCount">0 Tivi</span></div>
+    <div class="bar">
+      <input id="newTvName" type="text" placeholder="Tên phòng (vd: Phòng Ngủ)">
+      <input id="newTvIp" type="text" inputmode="decimal" placeholder="IP LAN (vd: 192.168.1.169)">
+      <button class="b-cyan" onclick="addTv()">➕ Thêm Tivi</button>
     </div>
   </div>
 
-  <div class="card">
-    <div class="stitle"><span>📺 Truyền Hình Trực Tiếp</span><span class="hi">Chạm mở tức thì</span></div>
-    <div class="tv-grid">
-      <div class="tile-ch" onclick="sendCmd('mở vtv1')">VTV1 HD<small>Kênh #1</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở vtv2')">VTV2 HD<small>Kênh #2</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở vtv3')">VTV3 HD<small>Kênh #3</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở vtv4')">VTV4 HD<small>Kênh #4</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở vtv5')">VTV5 HD<small>Kênh #5</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở vtv7')">VTV7 HD<small>Kênh #6</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở htv7')">HTV7 HD<small>Kênh #7</small></div>
-      <div class="tile-ch" onclick="sendCmd('mở thvl1')">THVL1 HD<small>Kênh #8</small></div>
-    </div>
-  </div>
+  <div class="grid" id="tvGrid"></div>
 
-  <div class="card">
-    <div class="stitle"><span>🎬 Ứng Dụng · Kho Phim · Bóng Đá</span><span class="hi">Bấm mở danh sách ngay tại đây</span></div>
-    <div class="app-grid">
-      <div class="tile-app tile-yt" onclick="sendCmd('mở youtube')"><span class="ico">▶️</span>YouTube</div>
-      <div class="tile-app tile-duytv" onclick="projectHome()"><span class="ico">📺</span>DUYTV 4K</div>
-      <div class="tile-app" onclick="openSubDrawer('movies_theater')"><span class="ico">🎬</span>Phim Rạp</div>
-      <div class="tile-app" onclick="openSubDrawer('movies_single')"><span class="ico">🎞</span>Phim Lẻ</div>
-      <div class="tile-app" onclick="openSubDrawer('movies_series')"><span class="ico">📺</span>Phim Bộ</div>
-      <div class="tile-app" onclick="openSubDrawer('channels_all')"><span class="ico">📡</span>47 Kênh</div>
-      <div class="tile-app" onclick="openSubDrawer('football')"><span class="ico">⚽</span>Đá Banh</div>
-      <div class="tile-app" onclick="openAdvSection('advMgmt')"><span class="ico">⚙️</span>Cài Đặt</div>
-    </div>
-    <div class="drawer" id="subDrawer">
-      <div class="drawer-hdr"><span id="drawerTitle">Danh mục</span><button style="padding:4px 10px;font-size:11.5px" onclick="closeSubDrawer()">✕ Đóng</button></div>
-      <div class="drawer-grid" id="drawerGrid"></div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="stitle"><span>🖥️ Màn Hình Tivi 16:9 Trực Tiếp (Chạm / Click Mở Trực Tiếp)</span><span class="hi" id="hoverBadge">Chạm/Click để mở</span></div>
-    <div class="screen-box" id="padBox">
-      <img id="tvPreview" alt="Màn hình Tivi 16:9">
-      <div class="reticle" id="reticle"></div>
-    </div>
-    <div class="row c3" style="margin-top:9px">
-      <button onclick="mouseRightBack()">↩ Chuột Phải (Back)</button>
-      <button onclick="refreshPreview(true)">🔄 Làm Mới Hình</button>
-      <button class="btn-gold" onclick="askGeminiQuick()">✨ AI Gợi Ý Lên TV</button>
-    </div>
-  </div>
-
-  <details class="adv" id="advDpad">
-    <summary><span>🎮 Remote D-Pad · Âm Lượng · Kênh Số (Ẩn/Hiện)</span><span style="font-size:11.5px;color:#94a3b8">LAN &lt;8ms ▾</span></summary>
-    <div class="adv-body">
-      <div class="dpad">
-        <button onclick="rk('VOL_DOWN')">🔉 Vol-</button>
-        <button onclick="rk('UP')">▲</button>
-        <button onclick="rk('VOL_UP')">🔊 Vol+</button>
-        <button onclick="rk('LEFT')">◄</button>
-        <button class="ok" onclick="rk('OK')">OK</button>
-        <button onclick="rk('RIGHT')">►</button>
-        <button onclick="rk('BACK')">↩ Back</button>
-        <button onclick="rk('DOWN')">▼</button>
-        <button onclick="rk('HOME')">🏠 Home</button>
-      </div>
-      <div class="row c4" style="margin-bottom:8px">
-        <button onclick="rk('CH_DOWN')">⏮ CH-</button>
-        <button onclick="rk('PLAY_PAUSE')">⏯ Phát</button>
-        <button onclick="rk('MUTE')">🔇 Mute</button>
-        <button onclick="rk('CH_UP')">⏭ CH+</button>
-      </div>
-      <div class="row c3">
-        <button onclick="rk('1')">1</button><button onclick="rk('2')">2</button><button onclick="rk('3')">3</button>
-        <button onclick="rk('4')">4</button><button onclick="rk('5')">5</button><button onclick="rk('6')">6</button>
-        <button onclick="rk('7')">7</button><button onclick="rk('8')">8</button><button onclick="rk('9')">9</button>
-      </div>
-    </div>
-  </details>
-
-  <div class="card">
-    <div class="stitle"><span>4. Mở Nhanh Truyền Hình · Đá Banh · Phim 4K · YouTube 12K</span><span class="hi">Chạy độc lập từng Tivi</span></div>
-    <div class="row c4" style="margin-bottom:8px">
-      <button onclick="sendCmd('mở vtv1')">📺 VTV1 HD</button>
-      <button onclick="sendCmd('mở vtv3')">📺 VTV3 HD</button>
-      <button onclick="sendCmd('mở htv7')">📺 HTV7 HD</button>
-      <button onclick="sendCmd('mở thvl1')">📺 THVL1 HD</button>
-    </div>
-    <div class="row c4">
-      <button class="btn-gold" onclick="act({type:'play_football'})">⚽ Đá Banh Live</button>
-      <button class="btn-cyan" onclick="act({type:'tab',idx:2})">🎬 Kho Phim 4K</button>
-      <button onclick="sendCmd('mở youtube 4k')">▶️ YouTube 4K</button>
-      <button onclick="sendCmd('mở youtube 8k')">▶️ YouTube 8K</button>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="stitle"><span>5. Trợ Lý Giọng Nói "Lâm ơi" &amp; AI Gemini Co-Pilot</span><span class="hi" id="aiBadge">Zero-Key + Gemini Trên Máy</span></div>
-    <div class="ai-bar">
-      <input id="cmdInput" type="text" placeholder="Gõ hoặc bấm Mic bàn phím: vd 'mở phim hành động', 'thời tiết hôm nay'..." onkeydown="if(event.key==='Enter')submitInput(false)">
-      <button class="btn-cyan" style="padding:11px 15px" onclick="submitInput(false)">🚀 Thực Thi</button>
-      <button class="btn-gold" style="padding:11px 15px" onclick="submitInput(true)">✨ Hỏi Gemini</button>
-    </div>
-  </div>
-
-  <details class="adv" id="advPhones">
-    <summary><span>📱 Máy Phát DuyBox &amp; Thêm Tivi/Box Mới</span><span style="font-size:11.5px;color:#94a3b8" id="activePhoneBadge">$safeHost ▾</span></summary>
-    <div class="adv-body">
-      <div class="chips" id="phoneChips"></div>
-      <div class="ai-bar" style="margin-top:8px">
-        <input id="addPhoneIp" type="text" inputmode="decimal" placeholder="Thêm Phone IP thủ công (vd: 192.168.1.240)..." onkeydown="if(event.key==='Enter')addManualPhone()">
-        <button class="btn-cyan" style="padding:10px 14px" onclick="addManualPhone()">➕ Thêm IP</button>
-        <button style="padding:10px 12px" onclick="pollPhones(true)">🔄 Quét Máy</button>
-      </div>
-      <div class="ai-bar" style="margin-top:8px">
-        <input id="addTvIp" type="text" inputmode="decimal" placeholder="Thêm IP Tivi / Box mới (vd: 192.168.1.169)..." onkeydown="if(event.key==='Enter')addCustomTvTab()">
-        <button class="btn-cyan" style="padding:10px 13px" onclick="addCustomTvTab()">➕ Thêm Tab Tivi</button>
-        <button style="padding:10px 12px" onclick="pollRooms()">🔄 Quét Tivi</button>
-      </div>
-    </div>
-  </details>
-
-  <details class="adv" id="advTele">
-    <summary><span>📡 Thông Số Kỹ Thuật: Wi-Fi PHY · RAM Hyper-Cache · Nhiệt Độ</span><span style="font-size:11.5px;color:#94a3b8" id="steerNote">Đang đo... ▾</span></summary>
-    <div class="adv-body">
-      <div class="tele">
-        <div class="tbox">
-          <div class="tlbl">Tốc Độ Wi-Fi PHY</div>
-          <div class="tval" id="tWifiMbps">-- Mbps</div>
-          <div class="tsub" id="tWifiSub">Tx -- / Rx -- Mbps</div>
-        </div>
-        <div class="tbox">
-          <div class="tlbl">Kênh 5GHz &amp; BSSID</div>
-          <div class="tval" id="tWifiBand">CH --</div>
-          <div class="tsub" id="tWifiBssid">--</div>
-        </div>
-        <div class="tbox">
-          <div class="tlbl">RAM Hyper-Cache</div>
-          <div class="tval" id="tRamCache">-- / -- MB</div>
-          <div class="tsub" id="tRamSub">Trúng --% · Trống -- MB</div>
-        </div>
-        <div class="tbox">
-          <div class="tlbl">Nhiệt Độ &amp; Vision AI</div>
-          <div class="tval" id="tTempAi">--°C</div>
-          <div class="tsub" id="tAiTier">--</div>
-        </div>
-      </div>
-      <button class="btn-ok" style="width:100%;padding:12px;font-size:14px" onclick="runWifiRamTurbo()">🚀 Tối Ưu Wi-Fi Kịch Trần (802.11ax 2x2) &amp; Nạp Ấm RAM Hyper-Cache</button>
-    </div>
-  </details>
-
-  <details class="adv" id="advMgmt">
-    <summary><span>⚙️ Quản Lý Riêng Tivi Đang Chọn · Remote BT · Loa Bose · Mesh · Mã PIN</span><span style="font-size:11.5px;color:#94a3b8" id="mgmtTvLabel">$safeTv ▾</span></summary>
-    <div class="adv-body">
-    <div class="ai-bar" style="margin-bottom:8px">
-      <input id="tvAliasInput" type="text" placeholder="Đổi tên Tivi đang chọn (vd: Phòng Ngủ Tầng 2)...">
-      <button class="btn-cyan" style="padding:10px 14px" onclick="renameSelectedTv()">✏️ Lưu Tên</button>
-    </div>
-    <div class="row c2" style="margin-bottom:8px">
-      <input id="btRemoteName" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 12px;font-size:13px" placeholder="Tên Remote BT (vd: Remote Phòng Khách)">
-      <input id="btRemoteDesc" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 12px;font-size:13px" placeholder="Descriptor/MAC Remote BT">
-    </div>
-    <div class="row c3" style="margin-bottom:8px">
-      <button class="btn-cyan" onclick="bindBtRemote()">🎮 Khóa Remote BT</button>
-      <button class="btn-gold" onclick="toggleBoseAudio(true)">🔊 Loa Bose Full</button>
-      <button onclick="act({type:'refresh_router_probe'},'Làm mới dò Router')">🌐 Dò Router</button>
-    </div>
-    <div class="row c3">
-      <select id="meshRoleSel" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 8px;font-size:13px">
-        <option value="MASTER_HUB">Hub Chính</option>
-        <option value="SATELLITE_NODE">Trạm Vệ Tinh</option>
-      </select>
-      <input id="meshMasterIp" type="text" style="background:#070d1a;color:#fff;border:1.5px solid #334155;border-radius:11px;padding:10px 10px;font-size:13px" placeholder="Master IP (vd: 192.168.1.114)">
-      <button class="btn-ok" onclick="saveMeshCfg()">🛜 Lưu Mesh</button>
-    </div>
-    <div class="ai-bar" style="margin-top:8px">
-      <input id="newWebPin" type="text" inputmode="numeric" maxlength="6" placeholder="Đổi mã PIN Web 6 số (mặc định: 090386)...">
-      <button class="btn-gold" style="padding:10px 14px" onclick="changeWebPin()">🔐 Lưu Mã PIN</button>
-    </div>
+  <details class="card">
+    <summary><span>⚙️ Máy Phát &amp; Đổi Mã PIN (mặc định 090386)</span><span id="phoneBadge">$safeHost ▾</span></summary>
+    <div class="bar" id="phoneChips" style="margin-bottom:10px"></div>
+    <div class="bar">
+      <input id="newPin" type="text" inputmode="numeric" maxlength="6" placeholder="Mã PIN mới (6 chữ số)...">
+      <button class="b-cyan" onclick="savePin()">🔐 Lưu Mã PIN</button>
     </div>
   </details>
 </div>
-
 <script>
 const DUYBOX_CSRF = "$safeCsrf";
 const HUB_SELF_IP = "$phoneIp";
 let activePhoneIp = HUB_SELF_IP;
 let phones = [];
-let activeTv = "$safeTv";
 let rooms = [];
-let prevBlobUrl = null;
-let previewBusy = false;
-let lastMoveSentAt = 0;
+let btData = { bonded: [], locks_by_tv: {} };
+let openPickerIp = "";
 
-function apiUrl(path) {
-  if (activePhoneIp && activePhoneIp !== HUB_SELF_IP) {
-    return '/peer/' + encodeURIComponent(activePhoneIp) + path;
-  }
-  return path;
-}
+function apiUrl(p){ return (activePhoneIp && activePhoneIp !== HUB_SELF_IP) ? '/peer/' + encodeURIComponent(activePhoneIp) + p : p; }
+function setToast(m){ document.getElementById('toast').textContent = m; }
+function iconKind(k){ return k === 'SPEAKER' ? '🔊' : k === 'REMOTE' ? '🎮' : '📎'; }
 
-if (location.search.indexOf('k=') >= 0) {
-  try { history.replaceState(null, '', location.pathname + (activeTv ? ('?tv=' + encodeURIComponent(activeTv)) : '')); } catch (e) {}
-}
-
-function setToast(msg) {
-  document.getElementById('toast').textContent = msg;
-}
-
-async function act(payload, label) {
-  payload.tvIp = payload.tvIp || activeTv;
-  if (label) setToast('⚡ ' + label + ' → ' + payload.tvIp);
+async function act(payload, label){
+  if (label) setToast('⚡ ' + label + '...');
   try {
-    const r = await fetch(apiUrl('/tv/action?tv=' + encodeURIComponent(payload.tvIp)), {
+    const r = await fetch(apiUrl('/tv/action?tv=' + encodeURIComponent(payload.tvIp || '')), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
       body: JSON.stringify(payload)
     });
     if (r.ok) {
-      if (label) setToast('✅ Đã gửi: ' + label + ' (' + payload.tvIp + ')');
-      setTimeout(() => { refreshPreview(false); pollStatus(); }, 320);
+      if (label) setToast('✅ ' + label);
+      setTimeout(refreshAll, 250);
     } else if (r.status === 401 || r.status === 403) {
       location.reload();
     } else {
-      setToast('⚠️ Máy chủ từ chối lệnh (HTTP ' + r.status + ')');
+      setToast('⚠️ Lỗi HTTP ' + r.status);
     }
   } catch (e) {
-    setToast('⚠️ Kiểm tra kết nối Wi-Fi nội bộ tới DuyBox');
+    setToast('⚠️ Mất kết nối tới điện thoại DuyBox');
   }
 }
 
-function rk(k) { act({ type: 'remote_key', key: k }, 'Phím ' + k); }
-function sendCmd(c) { act({ type: 'cmd', cmd: c }, c); }
-function projectHome() { act({ type: 'select_tv', tvIp: activeTv, projectHome: true }, 'Chiếu Màn Hình 16:9'); }
-function powerOffSelected() { act({ type: 'power_off_tv_only', tvIp: activeTv }, 'Tắt Tivi ' + activeTv); }
-function powerOffAll() { act({ type: 'power_off_all_tvs' }, 'Tắt toàn bộ Tivi'); }
-function mouseRightBack() { act({ type: 'mouse_event', action: 'click', button: 'RIGHT' }, 'Chuột Phải (Quay lại)'); }
-function askGeminiQuick() { act({ type: 'ask_ai_concierge', question: 'Gợi ý phim 4K hay và lịch bóng đá hôm nay', projectNow: true }, 'Hỏi AI Gemini'); }
-
-function submitInput(asGemini) {
-  const el = document.getElementById('cmdInput');
-  const v = el.value.trim();
-  if (!v) return;
-  el.value = '';
-  if (asGemini) {
-    act({ type: 'ask_ai_concierge', question: v, projectNow: true }, 'AI Gemini: ' + v);
-  } else {
-    sendCmd(v);
-  }
+function addTv(){
+  const alias = document.getElementById('newTvName').value.trim();
+  const ip = document.getElementById('newTvIp').value.trim();
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) { setToast('⚠️ Nhập đúng IP LAN của Tivi / Box'); return; }
+  document.getElementById('newTvName').value = '';
+  document.getElementById('newTvIp').value = '';
+  act({ type: 'add_tv_room', tvIp: ip, alias: alias || ('Tivi ' + ip) }, 'Đã thêm Tivi ' + (alias || ip));
 }
 
-async function runWifiRamTurbo() {
-  setToast('🚀 Đang chuyển vùng BSSID 5GHz mạnh nhất, khóa 2x2 Hi-Perf & nạp ấm RAM Hyper-Cache...');
-  await act({ type: 'wifi_ram_turbo' }, 'Tối ưu Wi-Fi & Nạp ấm RAM');
-  setTimeout(pollStatus, 1600);
+function wakeTv(ip, name){ act({ type: 'wake_tv', tvIp: ip }, 'Đang bật ' + name); }
+function offTv(ip, name){ act({ type: 'power_off_tv_only', tvIp: ip }, 'Đã tắt ' + name); }
+function powerOffAll(){ act({ type: 'power_off_all_tvs' }, 'Đã gửi lệnh tắt tất cả Tivi'); }
+
+function lockBt(tvIp, mac, name, kind){
+  openPickerIp = '';
+  act({ type: 'lock_bt_device', tvIp, mac, name, kind }, 'Đã khóa ' + name + ' → ' + tvIp);
+}
+function unlockBt(mac, name){
+  act({ type: 'unlock_bt_device', mac }, 'Đã gỡ khóa ' + name);
+}
+function addManualBt(tvIp){
+  const n = document.getElementById('mName_' + tvIp.replace(/\./g,'_')).value.trim();
+  const m = document.getElementById('mMac_' + tvIp.replace(/\./g,'_')).value.trim().toUpperCase();
+  const k = document.getElementById('mKind_' + tvIp.replace(/\./g,'_')).value;
+  if (!n || !m) { setToast('⚠️ Nhập tên và mã/MAC thiết bị'); return; }
+  lockBt(tvIp, m, n, k);
 }
 
-function openAdvSection(id) {
-  const d = document.getElementById(id);
-  if (d) { d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+function savePin(){
+  const p = document.getElementById('newPin').value.trim();
+  if (!/^\d{6}$/.test(p)) { setToast('⚠️ Mã PIN phải đúng 6 chữ số'); return; }
+  document.getElementById('newPin').value = '';
+  act({ type: 'set_web_pin', pin: p }, 'Đã đổi mã PIN thành ' + p);
 }
 
-const DRAWER_DATA = {
-  movies_theater: {
-    title: '🎬 Phim Chiếu Rạp · Bấm mở ngay lên Tivi',
-    tab: 2,
-    items: [
-      ['🔥 Phim Hành Động 4K', 'mở phim hành động'],
-      ['😂 Phim Hài Chiếu Rạp', 'mở phim hài'],
-      ['❤️ Phim Tình Cảm', 'mở phim tình cảm'],
-      ['👻 Phim Kinh Dị', 'mở phim kinh dị'],
-      ['🚀 Khoa Học Viễn Tưởng', 'mở phim viễn tưởng'],
-      ['🥋 Phim Võ Thuật', 'mở phim võ thuật'],
-      ['🎬 Mở Kho Phim Chiếu Rạp', '__TAB2__']
-    ]
-  },
-  movies_single: {
-    title: '🎞 Phim Lẻ · Bấm mở ngay lên Tivi',
-    tab: 2,
-    items: [
-      ['🔥 Phim Lẻ Hành Động', 'mở phim lẻ hành động'],
-      ['😂 Phim Lẻ Hài', 'mở phim lẻ hài'],
-      ['❤️ Phim Lẻ Tình Cảm', 'mở phim lẻ tình cảm'],
-      ['👻 Phim Lẻ Kinh Dị', 'mở phim lẻ kinh dị'],
-      ['🚀 Viễn Tưởng 4K', 'mở phim viễn tưởng'],
-      ['🎞 Mở Toàn Bộ Phim Lẻ', '__TAB2__']
-    ]
-  },
-  movies_series: {
-    title: '📺 Phim Bộ · Bấm mở ngay lên Tivi',
-    tab: 3,
-    items: [
-      ['🇰🇷 Phim Bộ Hàn Quốc', 'mở phim bộ hàn quốc'],
-      ['🇨🇳 Phim Bộ Cổ Trang', 'mở phim bộ cổ trang'],
-      ['🇺🇸 Phim Bộ Mỹ', 'mở phim bộ mỹ'],
-      ['🇻🇳 Phim Bộ Việt Nam', 'mở phim bộ việt nam'],
-      ['🧒 Hoạt Hình Bộ', 'mở phim hoạt hình'],
-      ['📺 Mở Toàn Bộ Phim Bộ', '__TAB3__']
-    ]
-  },
-  channels_all: {
-    title: '📡 Bảng Kênh Truyền Hình Đầy Đủ',
-    tab: 1,
-    items: [
-      ['VTV1 HD', 'mở vtv1'], ['VTV2 HD', 'mở vtv2'], ['VTV3 HD', 'mở vtv3'],
-      ['VTV4 HD', 'mở vtv4'], ['VTV5 HD', 'mở vtv5'], ['VTV7 HD', 'mở vtv7'],
-      ['VTV8 HD', 'mở vtv8'], ['VTV9 HD', 'mở vtv9'], ['HTV7 HD', 'mở htv7'],
-      ['HTV9 HD', 'mở htv9'], ['THVL1 HD', 'mở thvl1'], ['THVL2 HD', 'mở thvl2']
-    ]
-  },
-  music_4k: {
-    title: '🎵 YouTube Nhạc & Demo 4K / 8K HDR',
-    tab: null,
-    items: [
-      ['▶️ YouTube 4K HDR', 'mở youtube 4k'],
-      ['▶️ YouTube 8K Ultra', 'mở youtube 8k'],
-      ['🎵 Nhạc Bolero Trữ Tình', 'mở nhạc bolero'],
-      ['🎧 Nhạc Không Lời Thư Giãn', 'mở nhạc thư giãn'],
-      ['🎤 Karaoke Gia Đình', 'mở karaoke']
-    ]
-  },
-  football: {
-    title: '⚽ Lịch Bóng Đá Trực Tiếp',
-    tab: null,
-    items: [
-      ['⚽ Phát Trận Đang Đá Live', '__FB__'],
-      ['📋 Mở Bảng Lịch Trên Tivi', 'mở bóng đá']
-    ]
-  }
-};
-
-function openSubDrawer(key) {
-  const cfg = DRAWER_DATA[key];
-  if (!cfg) return;
-  document.getElementById('drawerTitle').textContent = cfg.title;
-  const grid = document.getElementById('drawerGrid');
-  grid.textContent = '';
-  cfg.items.forEach(([label, cmd]) => {
-    const b = document.createElement('button');
-    b.className = 'btn-cyan';
-    b.style.padding = '10px 8px';
-    b.style.fontSize = '12.5px';
-    b.textContent = label;
-    b.onclick = () => {
-      if (cmd === '__TAB2__') act({ type: 'tab', idx: 2 }, label);
-      else if (cmd === '__TAB3__') act({ type: 'tab', idx: 3 }, label);
-      else if (cmd === '__FB__') act({ type: 'play_football' }, label);
-      else sendCmd(cmd);
-    };
-    grid.appendChild(b);
-  });
-  document.getElementById('subDrawer').classList.add('open');
-  if (cfg.tab !== null) act({ type: 'tab', idx: cfg.tab }, cfg.title);
-}
-
-function closeSubDrawer() {
-  document.getElementById('subDrawer').classList.remove('open');
-}
-
-function updateCinemaClock() {
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  const elC = document.getElementById('heroClock');
-  if (elC) elC.textContent = hh + ':' + mm;
-  const days = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
-  const elD = document.getElementById('heroDate');
-  if (elD) elD.textContent = days[now.getDay()] + ', ' + now.getDate() + '/' + (now.getMonth() + 1) + '/' + now.getFullYear() + ' · DuyTV Cinema Glass';
-  const tet = new Date('2027-02-06T00:00:00+07:00').getTime() - now.getTime();
-  const elT = document.getElementById('tetCountdown');
-  if (elT) {
-    if (tet > 0) {
-      const dd = Math.floor(tet / 86400000);
-      const hr = Math.floor((tet % 86400000) / 3600000);
-      const mn = Math.floor((tet % 3600000) / 60000);
-      elT.textContent = dd + ' ngày ' + hr + ' giờ ' + mn + ' phút';
-    } else {
-      elT.textContent = 'Chúc Mừng Năm Mới!';
-    }
-  }
-}
-setInterval(updateCinemaClock, 10000);
-updateCinemaClock();
-
-function addCustomTvTab() {
-  const el = document.getElementById('addTvIp');
-  const ip = (el && el.value || '').trim();
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) { setToast('⚠️ Nhập đúng địa chỉ IPv4 LAN của Tivi / Box'); return; }
-  el.value = '';
-  activeTv = ip;
-  if (!rooms.some(r => r.ip === ip)) {
-    rooms.push({ ip, name: 'TV ' + ip, alias: '', label: 'TV ' + ip, reachable: false, duytv_online: false, is_active: true, remote_name: '' });
-  }
-  const b = document.getElementById('activeTvBadge'); if (b) b.textContent = ip;
-  const m = document.getElementById('mgmtTvLabel'); if (m) m.textContent = ip;
-  renderRooms();
-  act({ type: 'select_tv', tvIp: ip, projectHome: true }, 'Mở Tab Tivi ' + ip);
-}
-
-function renameSelectedTv() {
-  const el = document.getElementById('tvAliasInput');
-  const alias = el.value.trim();
-  if (!alias) return;
-  el.value = '';
-  act({ type: 'rename_tv', tvIp: activeTv, alias }, 'Đổi tên Tivi: ' + alias);
-}
-
-function bindBtRemote() {
-  const rName = document.getElementById('btRemoteName').value.trim() || 'Remote BT';
-  const desc = document.getElementById('btRemoteDesc').value.trim();
-  if (!desc) { setToast('⚠️ Nhập Descriptor/MAC của Remote Bluetooth trước khi khóa'); return; }
-  act({ type: 'bind_remote', tvIp: activeTv, remoteName: rName, descriptor: desc }, 'Khóa Remote BT: ' + rName);
-}
-
-function toggleBoseAudio(en) {
-  act({ type: 'set_bose_full_audio', tvIp: activeTv, enabled: !!en, level: 1.0 }, 'Âm thanh Bose Full');
-}
-
-function saveMeshCfg() {
-  const role = document.getElementById('meshRoleSel').value;
-  const masterIp = document.getElementById('meshMasterIp').value.trim();
-  act({ type: 'mesh_configure', role, masterIp, assignedTvIp: activeTv, floorLabel: 'Phòng ' + activeTv.split('.').pop() }, 'Lưu cấu hình Phone Mesh');
-}
-
-function changeWebPin() {
-  const el = document.getElementById('newWebPin');
-  const pin = (el && el.value || '').trim();
-  if (!/^\d{6}$/.test(pin)) { setToast('⚠️ Mã PIN phải gồm đúng 6 chữ số (vd: 090386)'); return; }
-  el.value = '';
-  act({ type: 'set_web_pin', pin }, 'Đổi mã PIN Web thành ' + pin);
-}
-
-function renderPhones() {
+function renderPhones(){
   const box = document.getElementById('phoneChips');
   box.textContent = '';
-  if (!phones.length) phones = [{ ip: HUB_SELF_IP, model: 'Máy Hub này', online: true, is_self: true, wifi_link_mbps: 0 }];
   phones.forEach(p => {
-    const btn = document.createElement('button');
-    btn.className = 'chip' + (p.ip === activePhoneIp ? ' act' : '');
-    const spd = p.wifi_link_mbps ? (' · ' + p.wifi_link_mbps + 'M') : '';
-    btn.textContent = (p.online ? '🟢 ' : '⚪ ') + (p.model || p.ip) + ' (' + p.ip + ')' + spd;
-    btn.onclick = () => {
+    const b = document.createElement('button');
+    b.className = 'b-sm' + (p.ip === activePhoneIp ? ' b-cyan' : '');
+    b.textContent = (p.online ? '🟢 ' : '⚪ ') + (p.model || p.ip) + ' (' + p.ip + ')';
+    b.onclick = () => {
       activePhoneIp = p.ip;
-      document.getElementById('activePhoneBadge').textContent = (p.model || p.ip) + ' · ' + p.ip;
+      document.getElementById('phoneBadge').textContent = (p.model || p.ip) + ' ▾';
       renderPhones();
-      pollRooms();
-      pollStatus();
-      refreshPreview(true);
+      refreshAll();
     };
-    box.appendChild(btn);
+    box.appendChild(b);
   });
 }
 
-async function pollPhones(force) {
+function renderTvGrid(){
+  const grid = document.getElementById('tvGrid');
+  grid.textContent = '';
+  document.getElementById('tvCount').textContent = rooms.length + ' Tivi';
+  const locks = btData.locks_by_tv || {};
+  const bonded = btData.bonded || [];
+
+  rooms.forEach(r => {
+    const ip = r.ip;
+    const name = r.alias || r.label || r.name || ip;
+    const myDevs = locks[ip] || [];
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'tv-hdr';
+    const left = document.createElement('div');
+    const nm = document.createElement('div');
+    nm.className = 'tv-name';
+    const dot = document.createElement('span');
+    dot.className = 'dot' + (r.reachable ? ' on' : '');
+    nm.appendChild(dot);
+    nm.appendChild(document.createTextNode(name));
+    const sub = document.createElement('div');
+    sub.className = 'tv-ip';
+    sub.textContent = ip + (r.reachable ? ' · Online' : ' · Đang chờ');
+    left.appendChild(nm); left.appendChild(sub);
+    hdr.appendChild(left);
+    card.appendChild(hdr);
+
+    const pwr = document.createElement('div');
+    pwr.className = 'pwr-row';
+    const bOn = document.createElement('button');
+    bOn.className = 'b-ok'; bOn.textContent = '☀️ Bật Tivi';
+    bOn.onclick = () => wakeTv(ip, name);
+    const bOff = document.createElement('button');
+    bOff.className = 'b-red'; bOff.textContent = '🔴 Tắt Tivi';
+    bOff.onclick = () => offTv(ip, name);
+    pwr.appendChild(bOn); pwr.appendChild(bOff);
+    card.appendChild(pwr);
+
+    const lbl = document.createElement('div');
+    lbl.className = 'sec-lbl';
+    lbl.textContent = '🔒 Thiết bị đã khóa riêng (' + myDevs.length + ')';
+    card.appendChild(lbl);
+
+    const list = document.createElement('div');
+    list.className = 'dev-list';
+    if (!myDevs.length) {
+      const em = document.createElement('span');
+      em.className = 'empty';
+      em.textContent = 'Chưa khóa Loa / Remote Bluetooth nào';
+      list.appendChild(em);
+    } else {
+      myDevs.forEach(d => {
+        const chip = document.createElement('span');
+        chip.className = 'dev-chip';
+        chip.appendChild(document.createTextNode(iconKind(d.kind) + ' ' + d.name));
+        const x = document.createElement('button');
+        x.textContent = '×';
+        x.title = 'Gỡ khóa thiết bị';
+        x.onclick = () => unlockBt(d.mac, d.name);
+        chip.appendChild(x);
+        list.appendChild(chip);
+      });
+    }
+    card.appendChild(list);
+
+    const addBtn = document.createElement('button');
+    addBtn.style.width = '100%';
+    addBtn.className = openPickerIp === ip ? 'b-cyan' : '';
+    addBtn.textContent = openPickerIp === ip ? '▲ Đóng danh sách thiết bị Bluetooth' : '➕ Thêm Loa / Remote Bluetooth';
+    addBtn.onclick = () => { openPickerIp = (openPickerIp === ip ? '' : ip); renderTvGrid(); };
+    card.appendChild(addBtn);
+
+    if (openPickerIp === ip) {
+      const pk = document.createElement('div');
+      pk.className = 'picker';
+      if (!bonded.length) {
+        const em = document.createElement('div');
+        em.className = 'empty';
+        em.textContent = 'Chưa đọc được thiết bị Bluetooth ghép sẵn trên điện thoại (có thể thêm thủ công bên dưới).';
+        pk.appendChild(em);
+      } else {
+        bonded.forEach(d => {
+          const row = document.createElement('div');
+          row.className = 'bt-opt';
+          const info = document.createElement('div');
+          info.appendChild(document.createTextNode(iconKind(d.kind) + ' ' + d.name + ' (' + d.mac.slice(-5) + ')'));
+          if (d.locked_to_ip && d.locked_to_ip !== ip) {
+            const w = document.createElement('span');
+            w.className = 'bt-warn';
+            w.textContent = '🔒 Đang khóa ở: ' + (d.locked_to_name || d.locked_to_ip);
+            info.appendChild(w);
+          }
+          const btn = document.createElement('button');
+          btn.className = d.locked_to_ip === ip ? 'b-sm' : 'b-sm b-cyan';
+          btn.textContent = d.locked_to_ip === ip ? '✓ Đang gắn' : (d.locked_to_ip ? 'Chuyển sang đây' : 'Khóa vào Tivi');
+          btn.disabled = d.locked_to_ip === ip;
+          btn.onclick = () => lockBt(ip, d.mac, d.name, d.kind);
+          row.appendChild(info); row.appendChild(btn);
+          pk.appendChild(row);
+        });
+      }
+      const idSuf = ip.replace(/\./g, '_');
+      const mRow = document.createElement('div');
+      mRow.className = 'bar';
+      const inN = document.createElement('input'); inN.id = 'mName_' + idSuf; inN.placeholder = 'Tên (vd: Loa Bose)';
+      const inM = document.createElement('input'); inM.id = 'mMac_' + idSuf; inM.placeholder = 'MAC/ID (vd: AA:BB:CC:11:22:33)';
+      const sel = document.createElement('select'); sel.id = 'mKind_' + idSuf; sel.style.maxWidth = '130px';
+      [['SPEAKER','🔊 Loa/Tai nghe'],['REMOTE','🎮 Remote'],['OTHER','📎 Khác']].forEach(([v,t]) => {
+        const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o);
+      });
+      const go = document.createElement('button'); go.className = 'b-ok b-sm'; go.textContent = '🔒 Khóa';
+      go.onclick = () => addManualBt(ip);
+      mRow.appendChild(inN); mRow.appendChild(inM); mRow.appendChild(sel); mRow.appendChild(go);
+      pk.appendChild(mRow);
+      card.appendChild(pk);
+    }
+
+    grid.appendChild(card);
+  });
+}
+
+async function pollPhones(){
   try {
-    const r = await fetch('/hub/phones.json' + (force ? '?refresh=1' : ''), { cache: 'no-store' });
-    if (!r.ok) return;
-    const j = await r.json();
-    phones = Array.isArray(j.phones) ? j.phones : [];
-    renderPhones();
-    if (force) setToast('📡 Đã quét xong ' + phones.length + ' điện thoại DuyBox trong LAN');
+    const r = await fetch('/hub/phones.json', { cache: 'no-store' });
+    if (r.ok) { const j = await r.json(); phones = j.phones || []; renderPhones(); }
   } catch (e) {}
 }
 
-async function addManualPhone() {
-  const el = document.getElementById('addPhoneIp');
-  const ip = el.value.trim();
-  if (!ip) return;
+async function refreshAll(){
   try {
-    const r = await fetch('/hub/phones', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
-      body: JSON.stringify({ op: 'add', ip })
-    });
-    if (r.ok) { el.value = ''; setToast('✅ Đã lưu Phone IP ' + ip); pollPhones(true); }
-    else { setToast('⚠️ IP không hợp lệ (cùng dải /24, không loopback)'); }
+    const [rr, br] = await Promise.all([
+      fetch(apiUrl('/tv/rooms.json'), { cache: 'no-store' }),
+      fetch(apiUrl('/bt/devices.json'), { cache: 'no-store' })
+    ]);
+    if (rr.status === 401 || br.status === 401) { location.reload(); return; }
+    if (rr.ok) { const rj = await rr.json(); rooms = rj.rooms || []; }
+    if (br.ok) { btData = await br.json(); }
+    renderTvGrid();
   } catch (e) {}
 }
 
-function renderRooms() {
-  const box = document.getElementById('tvChips');
-  box.textContent = '';
-  if (!rooms.length) {
-    rooms = [{ ip: activeTv, label: activeTv, reachable: true }];
-  }
-  rooms.forEach(rm => {
-    const btn = document.createElement('button');
-    btn.className = 'chip' + (rm.ip === activeTv ? ' act' : '');
-    const dot = rm.reachable ? '🟢 ' : '⚪ ';
-    const sub = rm.now_playing ? (' · ' + rm.now_playing.slice(0, 18)) : '';
-    btn.textContent = dot + (rm.label || rm.ip) + sub;
-    btn.onclick = () => {
-      activeTv = rm.ip;
-      document.getElementById('activeTvBadge').textContent = (rm.label || rm.ip) + ' (' + rm.ip + ')';
-      renderRooms();
-      act({ type: 'select_tv', tvIp: rm.ip, projectHome: false }, 'Chọn ' + (rm.label || rm.ip));
-      refreshPreview(true);
-    };
-    box.appendChild(btn);
-  });
-  const cur = rooms.find(x => x.ip === activeTv);
-  document.getElementById('activeTvBadge').textContent = cur ? ((cur.label || cur.ip) + ' (' + cur.ip + ')') : activeTv;
-}
-
-async function pollRooms() {
-  try {
-    const r = await fetch(apiUrl('/tv/rooms.json'));
-    if (!r.ok) return;
-    const j = await r.json();
-    rooms = Array.isArray(j.rooms) ? j.rooms : [];
-    if (!rooms.some(x => x.ip === activeTv) && j.active_target_ip && j.active_target_ip !== '127.0.0.1') {
-      activeTv = j.active_target_ip;
-    }
-    renderRooms();
-  } catch (e) {}
-}
-
-async function refreshPreview(forceToast) {
-  if (previewBusy) return;
-  previewBusy = true;
-  try {
-    const r = await fetch(apiUrl('/tvbox-screen.jpg?tv=' + encodeURIComponent(activeTv) + '&v=' + Date.now()), { cache: 'no-store' });
-    if (r.ok) {
-      const blob = await r.blob();
-      const url = URL.createObjectURL(blob);
-      const img = document.getElementById('tvPreview');
-      img.src = url;
-      if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
-      prevBlobUrl = url;
-      if (forceToast) setToast('🖼️ Đã cập nhật khung hình 16:9 của ' + activeTv);
-    }
-  } catch (e) {
-  } finally {
-    previewBusy = false;
-  }
-}
-
-async function pollStatus() {
-  try {
-    const r = await fetch(apiUrl('/status'), { cache: 'no-store' });
-    if (!r.ok) return;
-    const s = await r.json();
-    const phy = s.wifi_phy || {};
-    const ram = s.ram_hypercache || {};
-    const spd = phy.link_mbps || s.wifi_link_mbps || 0;
-    document.getElementById('tWifiMbps').textContent = spd + ' Mbps' + (phy.hi_perf_locked ? ' · 2x2' : '');
-    document.getElementById('tWifiSub').textContent = 'Tx ' + (phy.tx_mbps || spd) + ' / Rx ' + (phy.rx_mbps || spd) + ' (Max ' + (phy.max_mbps || spd) + ')';
-    document.getElementById('tWifiBand').textContent = 'CH ' + (phy.channel || '--') + ' · ' + (phy.freq_mhz || '--') + 'MHz';
-    const bssidLabel = (phy.bssid && phy.bssid !== '02:00:00:00:00:00') ? phy.bssid : (phy.band || 'Wi-Fi 6');
-    document.getElementById('tWifiBssid').textContent = bssidLabel + ' (' + (phy.rssi_dbm || s.wifi_rssi_dbm || '--') + ' dBm)';
-    const usedMb = ((ram.used_bytes || 0) / 1048576).toFixed(1);
-    const budMb = Math.round((ram.budget_bytes || 0) / 1048576);
-    document.getElementById('tRamCache').textContent = usedMb + ' / ' + budMb + ' MB';
-    document.getElementById('tRamSub').textContent = 'Trúng ' + (ram.hit_rate_pct || 0) + '% (HIT ' + (ram.hits || 0) + ') · Trống ' + (ram.phone_avail_ram_mb || '--') + ' MB';
-    document.getElementById('tTempAi').textContent = (s.battery_temp_c ? Number(s.battery_temp_c).toFixed(1) : '--') + '°C';
-    document.getElementById('tAiTier').textContent = (s.ai_target_output_tier || '4K') + ' · ' + (s.ai_scene_genre || 'AI Auto');
-    document.getElementById('steerNote').textContent = phy.last_steer_note || (s.router_relay_online ? 'Router Relay :8899 ON' : 'Direct LAN Turbo');
-    if (s.phone_ai_summary) document.getElementById('aiBadge').textContent = s.phone_ai_summary;
-    const rm = (s.rooms || {})[activeTv];
-    if (rm && rm.mouse_hover) {
-      document.getElementById('hoverBadge').textContent = '🖱️ ' + rm.mouse_hover;
-    }
-  } catch (e) {}
-}
-
-(function bindSpatialTrackpad() {
-  const pad = document.getElementById('padBox');
-  const ret = document.getElementById('reticle');
-  let downAt = 0, startX = 0, startY = 0, moved = false;
-
-  function normCoords(clientX, clientY) {
-    const r = pad.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return null;
-    const nx = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-    const ny = Math.min(1, Math.max(0, (clientY - r.top) / r.height));
-    ret.style.display = 'block';
-    ret.style.left = (nx * 100) + '%';
-    ret.style.top = (ny * 100) + '%';
-    return { nx, ny };
-  }
-
-  function sendMoveThrottled(nx, ny) {
-    const now = Date.now();
-    if (now - lastMoveSentAt < 145) return;
-    lastMoveSentAt = now;
-    fetch(apiUrl('/tv/action?tv=' + encodeURIComponent(activeTv)), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-DuyBox-Client': 'tv-os', 'X-DuyBox-Token': DUYBOX_CSRF },
-      body: JSON.stringify({ type: 'mouse_event', tvIp: activeTv, action: 'move', ensureProjected: false, normX: nx, normY: ny })
-    }).then(() => setTimeout(() => refreshPreview(false), 180)).catch(() => {});
-  }
-
-  pad.addEventListener('pointerdown', e => {
-    if (e.button === 2) { e.preventDefault(); mouseRightBack(); return; }
-    downAt = Date.now(); startX = e.clientX; startY = e.clientY; moved = false;
-    pad.setPointerCapture(e.pointerId);
-    normCoords(e.clientX, e.clientY);
-  });
-  pad.addEventListener('pointermove', e => {
-    const c = normCoords(e.clientX, e.clientY);
-    if (!c) return;
-    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 8) moved = true;
-    if (e.buttons === 1 || e.pointerType === 'mouse') sendMoveThrottled(c.nx, c.ny);
-  });
-  pad.addEventListener('pointerup', e => {
-    if (e.button === 2) return;
-    const c = normCoords(e.clientX, e.clientY);
-    if (!c) return;
-    if (!moved && Date.now() - downAt < 450) {
-      act({ type: 'mouse_event', action: 'click', button: 'LEFT', normX: c.nx, normY: c.ny }, 'Click chuột (' + Math.round(c.nx * 1920) + ',' + Math.round(c.ny * 1080) + ')');
-    }
-  });
-  pad.addEventListener('contextmenu', e => { e.preventDefault(); mouseRightBack(); });
-})();
-
-pollPhones(false);
-pollRooms();
-pollStatus();
-refreshPreview(false);
-setInterval(pollStatus, 2500);
-setInterval(() => refreshPreview(false), 2600);
-setInterval(pollRooms, 9000);
-setInterval(() => pollPhones(false), 15000);
+pollPhones();
+refreshAll();
+setInterval(refreshAll, 6000);
 </script>
 </body>
 </html>
+
         """.trimIndent()
     }
 }
-// [/VERIFIED-GOLDEN]
