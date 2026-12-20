@@ -1173,7 +1173,7 @@ object DuyBoxTvPresentationEngine {
         }
         val phoneIp = ZeroAppTvCasterEngine.getLocalPhoneIpv4(context) ?: return false
         val seq = seqCounter.incrementAndGet()
-        val imgUrl = "http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tvbox-screen.jpg?tv=$targetIp&v=$seq"
+        val imgUrl = "http://$phoneIp:${ZeroAppTvCasterEngine.PROXY_PORT}/tvbox-screen.jpg?tv=$targetIp&v=$seq&sig=${DuyBoxWebControlCenter.castMediaToken}"
         ZeroAppTvCasterEngine.updateWebReceiverMedia(imgUrl, isPhoto = true, title = "DUYTV Cinema Glass ($targetTvName)", targetTvIp = targetIp)
         val ok = GoogleCastV2Client.castMediaViaDefaultReceiver(
             hostIp = targetIp,

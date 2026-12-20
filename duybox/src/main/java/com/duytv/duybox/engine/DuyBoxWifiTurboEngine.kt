@@ -106,6 +106,10 @@ object DuyBoxWifiTurboEngine {
         return shellOutput.contains("ROOT_OK=1") && shellOutput.contains("HIPERF_OK=1")
     }
 
+    internal fun didRestoreVerifyReadbackPure(shellOutput: String): Boolean {
+        return shellOutput.contains("RESTORE_OK=1") && !shellOutput.contains("RESTORE_OK=0")
+    }
+
     internal fun parseCmdWifiScanResultsPure(rawOutput: String, targetSsid: String): List<ScanBssidCandidate> {
         val want = targetSsid.trim().removeSurrounding("\"")
         if (rawOutput.isBlank() || want.isEmpty()) return emptyList()
@@ -307,13 +311,13 @@ object DuyBoxWifiTurboEngine {
                 append("echo 'ROOT_OK=1'\n")
                 append("if cmd wifi force-hi-perf-mode enabled >/dev/null 2>&1; then echo 'HIPERF_OK=1'; else echo 'HIPERF_OK=0'; fi\n")
                 append("qd=\$(cat /proc/sys/net/core/default_qdisc 2>/dev/null)\n")
-                append("cur_qlen=\$(cat /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
+                append("cur_qlen=\$(tr -d ' \\r\\n' < /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
                 append("if [ ! -s '$ORIG_TXQ_BACKUP_FILE' ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
-                append("  printf '%s\\n' \"\$cur_qlen\" > '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || true\n")
+                append("  printf '%s\\n' \"\$cur_qlen\" > '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null && mv -f '$ORIG_TXQ_BACKUP_FILE.tmp' '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || rm -f '$ORIG_TXQ_BACKUP_FILE.tmp' 2>/dev/null\n")
                 append("fi\n")
-                append("saved_qlen=\$(cat '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || printf '%s' \"\$cur_qlen\")\n")
-                append("echo \"ORIG_QLEN=\$saved_qlen QD=\$qd\"\n")
-                append("if [ \"\$qd\" = \"pfifo_fast\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] 2>/dev/null; then\n")
+                append("saved_qlen=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
+                append("echo \"ORIG_QLEN=\$saved_qlen CUR_QLEN=\$cur_qlen QD=\$qd\"\n")
+                append("if [ \"\$qd\" = \"pfifo_fast\" ] && [ -n \"\$cur_qlen\" ] && [ \"\$cur_qlen\" -gt 250 ] && [ -n \"\$saved_qlen\" ] && [ \"\$saved_qlen\" -gt 250 ] 2>/dev/null; then\n")
                 append("  echo 250 > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen 250 2>/dev/null || true\n")
                 append("fi\n")
                 if (needFreshScan) {
@@ -394,36 +398,74 @@ object DuyBoxWifiTurboEngine {
     }
 
     /**
-     * Hoàn nguyên tuần tự dưới cùng `mutex` (chống race với phiên mới vừa engage!) và chỉ xóa mốc `tx_queue_len` gốc sau khi khôi phục thành công.
+     * Hoàn nguyên đồng bộ, ưu tiên sysfs trước (KHÔNG đứng sau `wpa_cli`), đọc ngược `tx_queue_len` kiểm chứng khớp 100%
+     * rồi mới xóa file backup `/data/local/tmp/duybox_wlan0_orig_txq`.
      */
     fun releaseHighThroughputCastingMode() {
         wantHiPerfDesired.set(false)
+        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            releaseHighThroughputCastingModeSuspend()
+        }
+    }
+
+    /**
+     * Tự động đối soát & khôi phục file backup mồ côi ngay khi app/service khởi động lại sau khi bị `force-stop` / `SIGKILL`.
+     */
+    fun reconcileOrphanBackupIfIdleAsync(context: Context) {
+        val appCtx = context.applicationContext
+        if (wantHiPerfDesired.get() || WirelessTvCastEngine.isWifiSessionActive(appCtx)) return
         scope.launch {
-            mutex.withLock {
-                if (wantHiPerfDesired.get()) return@withLock
-                val checkDiskOnce = startupCheckedBackup.compareAndSet(false, true)
-                if (!hiPerfEngaged.get() && !engageAttempted.get() && origTxQueueLen == null && !checkDiskOnce) return@withLock
-                val fallbackQlen = origTxQueueLen ?: 0
-                val cmd = buildString {
-                    append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then exit 13; fi\n")
-                    append("cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1 || true\n")
-                    append("wpa_cli -p /data/vendor/wifi/wpa/sockets -i wlan0 set power_save 1 >/dev/null 2>&1 || true\n")
-                    append("rq=\$(cat '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
-                    append("if [ -z \"\$rq\" ] && [ $fallbackQlen -gt 0 ]; then rq=$fallbackQlen; fi\n")
-                    append("if [ -n \"\$rq\" ] && [ \"\$rq\" -gt 0 ] 2>/dev/null; then\n")
-                    append("  echo \"\$rq\" > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen \"\$rq\" 2>/dev/null || true\n")
-                    append("fi\n")
-                    append("rm -f '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null || true\n")
-                    append("echo 'RESTORE_OK=1'\n")
-                }
-                val res = runRootShell(cmd, timeoutMs = 3000L).orEmpty()
-                if (res.contains("RESTORE_OK=1")) {
-                    origTxQueueLen = null
-                    engageAttempted.set(false)
-                    hiPerfEngaged.set(false)
-                    Log.i(TAG, "Released Hi-Perf Wi-Fi casting lock cleanly")
-                }
+            if (!wantHiPerfDesired.get() && !WirelessTvCastEngine.isWifiSessionActive(appCtx)) {
+                releaseHighThroughputCastingModeSuspend()
             }
+        }
+    }
+
+    private suspend fun releaseHighThroughputCastingModeSuspend() {
+        mutex.withLock {
+            if (wantHiPerfDesired.get()) return@withLock
+            val needStartupCheck = !startupCheckedBackup.get()
+            if (!hiPerfEngaged.get() && !engageAttempted.get() && origTxQueueLen == null && !needStartupCheck) {
+                return@withLock
+            }
+            val fallbackQlen = origTxQueueLen ?: 0
+            val restoreCmd = buildString {
+                append("if [ \"\$(id -u 2>/dev/null)\" != \"0\" ]; then echo 'ROOT_OK=0'; echo 'RESTORE_OK=0'; exit 13; fi\n")
+                append("echo 'ROOT_OK=1'\n")
+                append("rq=\$(tr -d ' \\r\\n' < '$ORIG_TXQ_BACKUP_FILE' 2>/dev/null)\n")
+                append("if [ -z \"\$rq\" ] && [ $fallbackQlen -gt 0 ]; then rq=$fallbackQlen; fi\n")
+                append("if [ -n \"\$rq\" ] && [ \"\$rq\" -gt 0 ] 2>/dev/null; then\n")
+                append("  if ! (echo \"\$rq\" > /sys/class/net/wlan0/tx_queue_len 2>/dev/null || ip link set wlan0 txqueuelen \"\$rq\" 2>/dev/null); then\n")
+                append("    echo 'RESTORE_OK=0'; exit 14\n")
+                append("  fi\n")
+                append("  now_q=\$(tr -d ' \\r\\n' < /sys/class/net/wlan0/tx_queue_len 2>/dev/null)\n")
+                append("  if [ \"\$now_q\" != \"\$rq\" ]; then\n")
+                append("    echo \"RESTORE_MISMATCH=\$now_q!=\$rq\"; echo 'RESTORE_OK=0'; exit 15\n")
+                append("  fi\n")
+                append("  rm -f '$ORIG_TXQ_BACKUP_FILE'\n")
+                append("  if [ -e '$ORIG_TXQ_BACKUP_FILE' ]; then echo 'RESTORE_OK=0'; exit 16; fi\n")
+                append("fi\n")
+                append("echo 'RESTORE_OK=1'\n")
+            }
+            val res = runRootShell(restoreCmd, timeoutMs = 1800L).orEmpty()
+            if (res.contains("ROOT_OK=0")) {
+                startupCheckedBackup.set(true)
+                engageAttempted.set(false)
+                hiPerfEngaged.set(false)
+                return@withLock
+            }
+            if (didRestoreVerifyReadbackPure(res)) {
+                startupCheckedBackup.set(true)
+                origTxQueueLen = null
+                engageAttempted.set(false)
+                hiPerfEngaged.set(false)
+                Log.i(TAG, "Released Hi-Perf Wi-Fi casting lock cleanly (verified sysfs readback)")
+            }
+            runRootShell(
+                "cmd wifi force-hi-perf-mode disabled >/dev/null 2>&1 || true\n" +
+                    "wpa_cli -p /data/vendor/wifi/wpa/sockets -i wlan0 set power_save 1 >/dev/null 2>&1 || true\n",
+                timeoutMs = 1500L
+            )
         }
     }
 }

@@ -2586,5 +2586,120 @@ class DuyBoxUltraTest {
                 configuredMeshSecret = "mesh_secret_2026_ok"
             )
         )
+
+        // 5. Vòng thẩm định Round-3 (ChatGPT + Grok):
+        // 5a. Khôi phục sysfs tx_queue_len phải xác thực đọc ngược (RESTORE_OK=1 và không có RESTORE_OK=0)
+        assertFalse(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRestoreVerifyReadbackPure(""))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRestoreVerifyReadbackPure("ROOT_OK=1\nRESTORE_MISMATCH=250!=3000\nRESTORE_OK=0"))
+        assertFalse(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRestoreVerifyReadbackPure("RESTORE_OK=0\nRESTORE_OK=1"))
+        assertTrue(com.duytv.duybox.engine.DuyBoxWifiTurboEngine.didRestoreVerifyReadbackPure("ROOT_OK=1\nRESTORE_OK=1"))
+
+        // 5b. Chặn Same-IP khác Port (:3000 / port 80 ngầm định vs :8899), khác Scheme (https vs http), và thiếu Host header
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "http://192.168.1.240:3000",
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899"
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "http://192.168.1.240",
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899"
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "https://192.168.1.240:8899",
+                refererHeader = null,
+                hostHeader = "192.168.1.240:8899"
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "http://192.168.1.240:8899",
+                refererHeader = null,
+                hostHeader = null
+            )
+        )
+        assertFalse(
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.isSameHostLanOriginOrRefererPure(
+                originHeader = "http://192.168.1.240:8899",
+                refererHeader = "http://192.168.1.240:3000/pwn",
+                hostHeader = "192.168.1.240:8899"
+            )
+        )
+
+        // 5c. Bộ giới hạn PIN nguyên tử dưới tải đồng thời 24 luồng: đúng 5 luồng 401, 19 luồng 429, tối đa 5 phép so sánh bí mật
+        val attemptsMap = java.util.concurrent.ConcurrentHashMap<String, com.duytv.duybox.engine.DuyBoxWebControlCenter.AuthAttemptWindow>()
+        val comparisons = java.util.concurrent.atomic.AtomicInteger(0)
+        val startGate = java.util.concurrent.CountDownLatch(1)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(24)
+        val futures = (1..24).map { idx ->
+            pool.submit<Int> {
+                startGate.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                com.duytv.duybox.engine.DuyBoxWebControlCenter.verifySecretWithAtomicRateLimitPure(
+                    attemptsMap = attemptsMap,
+                    remoteIp = "192.168.1.77",
+                    submittedSecret = String.format(java.util.Locale.ROOT, "%06d", idx),
+                    validPin = "849201",
+                    validKey = "0123456789abcdef0123456789abcdef",
+                    nowMs = 1_000_000L,
+                    comparisonCounter = comparisons
+                )
+            }
+        }
+        startGate.countDown()
+        val codes = futures.map { it.get(5, java.util.concurrent.TimeUnit.SECONDS) }
+        pool.shutdownNow()
+        assertEquals(5, codes.count { it == 401 })
+        assertEquals(19, codes.count { it == 429 })
+        assertEquals(5, comparisons.get())
+
+        // IP khác nhập sai 2 lần rồi nhập đúng lần 3 -> 200 OK và xóa sạch cửa sổ đếm lỗi
+        assertEquals(
+            401,
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.verifySecretWithAtomicRateLimitPure(
+                attemptsMap, "192.168.1.88", "000001", "849201", "0123456789abcdef0123456789abcdef", 1_000_000L
+            )
+        )
+        assertEquals(
+            200,
+            com.duytv.duybox.engine.DuyBoxWebControlCenter.verifySecretWithAtomicRateLimitPure(
+                attemptsMap, "192.168.1.88", "849201", "849201", "0123456789abcdef0123456789abcdef", 1_000_100L
+            )
+        )
+        assertFalse(attemptsMap.containsKey("192.168.1.88"))
+
+        // 5d. Lọc sạch Content-Type chống HTTP Response Splitting (CR/LF injection)
+        assertEquals(
+            "video/mp2t",
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.sanitizeContentTypePure("video/mp2t; charset=utf-8", "application/octet-stream")
+        )
+        assertEquals(
+            "application/octet-stream",
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.sanitizeContentTypePure("video/mp2t\r\nX-Split: 1", "application/octet-stream")
+        )
+        assertEquals(
+            "video/mp2t",
+            com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.sanitizeContentTypePure("not a valid mime", "video/mp2t")
+        )
+        val splitOut = java.io.ByteArrayOutputStream()
+        com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.writeEntryToHttpStream(
+            entry = com.duytv.duybox.engine.DuyBoxRamHyperCacheEngine.CacheEntry(
+                bytes = byteArrayOf(0x47, 0x40, 0x00, 0x10),
+                contentType = "video/mp2t\r\nSet-Cookie: pwn=1"
+            ),
+            rangeHeader = null,
+            headOnly = false,
+            cacheBadge = "HIT\r\nX-Evil: 1",
+            corsAndPnaHeaders = "",
+            out = splitOut
+        )
+        val splitHdr = String(splitOut.toByteArray(), Charsets.ISO_8859_1).substringBefore("\r\n\r\n")
+        assertTrue(splitHdr.contains("Content-Type: video/mp2t"))
+        assertFalse(splitHdr.contains("Set-Cookie"))
+        assertFalse(splitHdr.contains("X-Evil"))
     }
 }

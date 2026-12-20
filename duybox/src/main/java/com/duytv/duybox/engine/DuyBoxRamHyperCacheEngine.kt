@@ -42,6 +42,7 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
     const val MAX_CACHEABLE_SEGMENT_BYTES = 6 * 1024 * 1024 // 6 MiB/segment; file >6 MiB tự động stream-through 32KB
     private const val SEGMENT_TTL_MS = 180_000L
     private const val DEFAULT_LOOKAHEAD_SEGMENTS = 4
+    private val STRICT_MIME_ESSENCE_RX = Regex("^[A-Za-z0-9!#\$&^_.+-]+/[A-Za-z0-9!#\$&^_.+-]+$")
 
     data class CacheEntry(
         val bytes: ByteArray,
@@ -111,6 +112,12 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
 
     internal fun buildCacheKeyPure(url: String, referer: String = "", userAgent: String = ""): String {
         return "${url.trim()}\n${referer.trim()}\n${userAgent.trim()}"
+    }
+
+    internal fun sanitizeContentTypePure(raw: String?, fallback: String = "video/mp2t"): String {
+        if (raw.isNullOrBlank() || raw.indexOf('\r') >= 0 || raw.indexOf('\n') >= 0) return fallback
+        val essence = raw.substringBefore(';').trim()
+        return if (STRICT_MIME_ESSENCE_RX.matches(essence)) essence else fallback
     }
 
     internal fun computeSafeBudgetBytesPure(
@@ -272,14 +279,25 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         userAgent: String = ""
     ) {
         if (entry.bytes.isEmpty() || entry.bytes.size > MAX_CACHEABLE_SEGMENT_BYTES) return
-        if (entry.bytes.size.toLong() > maxBudgetBytes / 2L) return
+        val entryBytes = entry.bytes.size.toLong()
+        if (entryBytes > maxBudgetBytes / 2L) return
+        val safeEntry = CacheEntry(
+            bytes = entry.bytes,
+            contentType = sanitizeContentTypePure(entry.contentType, "video/mp2t"),
+            fetchedAtMs = entry.fetchedAtMs
+        )
         val key = buildCacheKeyPure(url, referer, userAgent)
+        evictTo((maxBudgetBytes - inFlightReservedBytes.get() - entryBytes).coerceAtLeast(0L))
         synchronized(lruLock) {
             lruMap.remove(key)?.let { old -> currentBytes.addAndGet(-old.bytes.size.toLong()) }
-            lruMap[key] = entry
-            currentBytes.addAndGet(entry.bytes.size.toLong())
+            val allowedNow = (maxBudgetBytes - inFlightReservedBytes.get() - entryBytes).coerceAtLeast(0L)
+            if (currentBytes.get() > allowedNow) {
+                evictTo(allowedNow)
+            }
+            if (currentBytes.get() + inFlightReservedBytes.get() + entryBytes > maxBudgetBytes) return
+            lruMap[key] = safeEntry
+            currentBytes.addAndGet(entryBytes)
         }
-        evictTo((maxBudgetBytes - inFlightReservedBytes.get()).coerceAtLeast(0L))
     }
 
     private fun evictTo(targetBytes: Long) = synchronized(lruLock) {
@@ -332,6 +350,11 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
 
         var result: CacheEntry? = null
         try {
+            peekValidSegment(url, referer, userAgent, ttlMs)?.let { lateHit ->
+                result = lateHit
+                if (countStats) hitCounter.incrementAndGet()
+                return lateHit to "HIT"
+            }
             result = downloadCacheableObject(httpClient, url, referer, userAgent)
             if (result != null) {
                 putEntryForTestOrRuntime(url, result, referer, userAgent)
@@ -380,26 +403,68 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                 return candidate.use { res ->
                     if (!res.isSuccessful) return@use null
                     val declaredLen = res.header("Content-Length")?.toLongOrNull() ?: -1L
-                    if (declaredLen > MAX_CACHEABLE_SEGMENT_BYTES) return@use null
-                    reserved = if (declaredLen in 1L..MAX_CACHEABLE_SEGMENT_BYTES.toLong()) declaredLen else (2L * MB)
-                    val totalReserved = inFlightReservedBytes.addAndGet(reserved)
-                    evictTo((maxBudgetBytes - totalReserved).coerceAtLeast(0L))
-
+                    if (declaredLen == 0L || declaredLen > MAX_CACHEABLE_SEGMENT_BYTES) return@use null
+                    val budget = maxBudgetBytes
+                    val ctype = sanitizeContentTypePure(res.header("Content-Type"), "video/mp2t")
                     val inp = res.body?.byteStream() ?: return@use null
-                    val initCap = if (declaredLen in 1024..MAX_CACHEABLE_SEGMENT_BYTES.toLong()) declaredLen.toInt() else 256 * 1024
-                    val baos = ZeroCopyByteArrayBuffer(initCap)
-                    val buf = ByteArray(32 * 1024)
+
+                    if (declaredLen in 1L..MAX_CACHEABLE_SEGMENT_BYTES.toLong()) {
+                        if (declaredLen > budget / 2L) return@use null
+                        reserved = declaredLen
+                        val totalReserved = inFlightReservedBytes.addAndGet(reserved)
+                        if (totalReserved > budget) return@use null
+                        evictTo((budget - totalReserved).coerceAtLeast(0L))
+                        if (currentBytes.get() + totalReserved > budget) return@use null
+
+                        val exact = ByteArray(declaredLen.toInt())
+                        var offset = 0
+                        while (offset < exact.size) {
+                            val r = inp.read(exact, offset, exact.size - offset)
+                            if (r <= 0) break
+                            offset += r
+                        }
+                        if (offset != exact.size || inp.read() != -1) return@use null
+                        return@use CacheEntry(bytes = exact, contentType = ctype)
+                    }
+
+                    // Không có Content-Length (chunked): đặt chỗ trọn đỉnh bộ nhớ tạm (tối đa 6 MiB danh sách khối + 6 MiB mảng gộp + 64 KiB đệm đọc)
+                    val worstUnknownPeak = 2L * MAX_CACHEABLE_SEGMENT_BYTES.toLong() + 64L * 1024L
+                    if (worstUnknownPeak > budget) return@use null
+                    reserved = worstUnknownPeak
+                    val totalReserved = inFlightReservedBytes.addAndGet(reserved)
+                    if (totalReserved > budget) return@use null
+                    evictTo((budget - totalReserved).coerceAtLeast(0L))
+                    if (currentBytes.get() + totalReserved > budget) return@use null
+
+                    val chunkSize = 64 * 1024
+                    val chunks = ArrayList<ByteArray>(16)
+                    var currentChunk = ByteArray(chunkSize)
+                    var chunkPos = 0
                     var total = 0
                     while (true) {
-                        val r = inp.read(buf)
+                        val r = inp.read(currentChunk, chunkPos, chunkSize - chunkPos)
                         if (r <= 0) break
                         total += r
                         if (total > MAX_CACHEABLE_SEGMENT_BYTES) return@use null
-                        baos.write(buf, 0, r)
+                        chunkPos += r
+                        if (chunkPos == chunkSize) {
+                            chunks.add(currentChunk)
+                            currentChunk = ByteArray(chunkSize)
+                            chunkPos = 0
+                        }
                     }
                     if (total <= 0) return@use null
-                    val ctype = res.header("Content-Type") ?: "video/mp2t"
-                    CacheEntry(bytes = baos.toExactByteArray(), contentType = ctype)
+                    val exact = ByteArray(total)
+                    var dst = 0
+                    for (c in chunks) {
+                        System.arraycopy(c, 0, exact, dst, c.size)
+                        dst += c.size
+                    }
+                    if (chunkPos > 0) {
+                        System.arraycopy(currentChunk, 0, exact, dst, chunkPos)
+                    }
+                    chunks.clear()
+                    CacheEntry(bytes = exact, contentType = ctype)
                 }
             }
             return null
@@ -563,6 +628,8 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         out: OutputStream
     ): Long {
         val total = entry.bytes.size.toLong()
+        val safeCtype = sanitizeContentTypePure(entry.contentType, "video/mp2t")
+        val safeBadge = if (cacheBadge == "COALESCED" || cacheBadge == "MISS" || cacheBadge == "PREFETCH") cacheBadge else "HIT"
         if (!rangeHeader.isNullOrBlank()) {
             val parsed = parseHttpByteRangePure(rangeHeader, total)
             if (parsed == null) {
@@ -576,12 +643,12 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                 return 0L
             }
             val hdr206 = "HTTP/1.1 206 Partial Content\r\n" +
-                "Content-Type: ${entry.contentType}\r\n" +
+                "Content-Type: $safeCtype\r\n" +
                 "Content-Length: ${parsed.sliceLength}\r\n" +
                 "Content-Range: bytes ${parsed.start}-${parsed.endInclusive}/$total\r\n" +
                 "Accept-Ranges: bytes\r\n" +
-                "X-DuyBox-RamCache: $cacheBadge\r\n" +
-                "X-DuyBox-Prefetch: $cacheBadge\r\n" +
+                "X-DuyBox-RamCache: $safeBadge\r\n" +
+                "X-DuyBox-Prefetch: $safeBadge\r\n" +
                 "transferMode.dlna.org: Streaming\r\n" +
                 "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
                 corsAndPnaHeaders +
@@ -595,11 +662,11 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
         }
 
         val hdr200 = "HTTP/1.1 200 OK\r\n" +
-            "Content-Type: ${entry.contentType}\r\n" +
+            "Content-Type: $safeCtype\r\n" +
             "Content-Length: $total\r\n" +
             "Accept-Ranges: bytes\r\n" +
-            "X-DuyBox-RamCache: $cacheBadge\r\n" +
-            "X-DuyBox-Prefetch: $cacheBadge\r\n" +
+            "X-DuyBox-RamCache: $safeBadge\r\n" +
+            "X-DuyBox-Prefetch: $safeBadge\r\n" +
             "transferMode.dlna.org: Streaming\r\n" +
             "contentFeatures.dlna.org: DLNA.ORG_OP=01;DLNA.ORG_CI=0\r\n" +
             corsAndPnaHeaders +
@@ -648,8 +715,8 @@ object DuyBoxRamHyperCacheEngine : ComponentCallbacks2 {
                 evictTo(0L)
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
-                Log.i(TAG, "onTrimMemory($level): trimming RAM Hyper-Cache to 50% budget")
-                evictTo(maxBudgetBytes / 2L)
+                Log.i(TAG, "onTrimMemory($level): trimming RAM Hyper-Cache to 50% budget minus in-flight reservations")
+                evictTo(((maxBudgetBytes / 2L) - inFlightReservedBytes.get()).coerceAtLeast(0L))
             }
         }
     }
