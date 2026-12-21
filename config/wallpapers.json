@@ -1,8 +1,13 @@
 {
   "version": "2.2.0",
-  "updated_at": "2026-12-20",
+  "updated_at": "2026-12-21",
   "note": "Bộ sưu tập 40 màn hình 4K nghệ thuật theo 4 mùa & đêm phòng khách + 8 ảnh đẹp mỗi ngày từ Bing Daily — DuyLauncher v2.2.0 tự động đổi theo mùa hoặc theo ngày mượt mà.",
   "daily_bing": [
+    {
+      "id": "bing_20261221",
+      "title": "Bing Hôm Nay · Golden light on the longest night",
+      "url": "https://www.bing.com/th?id=OHR.KunmingSolstice_EN-US5747347508_1920x1080.jpg"
+    },
     {
       "id": "bing_20261220",
       "title": "Bing Hôm Nay · Warming up the polar night",
@@ -37,11 +42,6 @@
       "id": "bing_20261214",
       "title": "Bing Hôm Nay · Birdwatchers assemble!",
       "url": "https://www.bing.com/th?id=OHR.CarduelisFlammea_EN-US3173535785_1920x1080.jpg"
-    },
-    {
-      "id": "bing_20261213",
-      "title": "Bing Hôm Nay · Small but sturdy",
-      "url": "https://www.bing.com/th?id=OHR.FourGait_EN-US3037551528_1920x1080.jpg"
     }
   ],
   "spring_tet": [
