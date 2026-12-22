@@ -1,7 +1,7 @@
 {
-  "versionCode": 13,
-  "versionName": "2.3.1",
+  "versionCode": 14,
+  "versionName": "2.3.2",
   "sha256": "7489A7DE792DEE2DBC5754B87F30292F6155C0A75D690C4BEF3FE93AFDAE9625",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.47-build-189/DuyLauncher-Latest.apk",
-  "releaseNotes": "DuyLauncher v2.3.1: Tràn viền 100% thực sự cả 2 bên màn hình (bỏ viền 44dp, hỗ trợ cutout/edge-to-edge, dock app trải đều 100% chiều ngang) & giữ đủ 47/47 kênh HD."
+  "releaseNotes": "DuyLauncher v2.3.2: Thanh đếm ngược ngày lễ hoàng kim (Noel, Tết Dương Lịch, Tết Âm Lịch) thay chữ rườm rà, bỏ thẻ Ẩn/Hiện App khỏi dock đáy (dùng icon mắt góc trên phải / giữ OK / phím xanh), tinh chỉnh viền vàng champagne sang trọng quý phái."
 }

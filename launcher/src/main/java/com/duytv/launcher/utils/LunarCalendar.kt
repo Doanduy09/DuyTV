@@ -85,6 +85,78 @@ object LunarCalendar {
         return Pair(lunarDay, lunarMonth)
     }
 
+    data class HolidayCountdown(
+        val label: String,
+        val daysRemaining: Int,
+        val targetDateText: String,
+        val accentHex: Long
+    )
+
+    fun getUpcomingHolidays(
+        cal: Calendar = Calendar.getInstance(),
+        limit: Int = 3
+    ): List<HolidayCountdown> {
+        val base = (cal.clone() as Calendar).apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val candidates = mutableListOf<HolidayCountdown>()
+        var foundNoel = false
+        var foundSolarNewYear = false
+        var foundLunarNewYear = false
+        var foundHungKings = false
+        var foundLiberation = false
+        var foundLabor = false
+        var foundMidAutumn = false
+        var foundNationalDay = false
+
+        val scan = base.clone() as Calendar
+        for (offset in 0..400) {
+            val dd = scan.get(Calendar.DAY_OF_MONTH)
+            val mm = scan.get(Calendar.MONTH) + 1
+            val yy = scan.get(Calendar.YEAR)
+            val (lDay, lMonth) = convertSolar2Lunar(dd, mm, yy)
+            val dateText = "%02d/%02d/%d".format(dd, mm, yy)
+
+            if (!foundNoel && mm == 12 && dd == 25) {
+                foundNoel = true
+                candidates.add(HolidayCountdown("NOEL", offset, dateText, 0xFFF3D27AL))
+            }
+            if (!foundSolarNewYear && mm == 1 && dd == 1) {
+                foundSolarNewYear = true
+                candidates.add(HolidayCountdown("TẾT DƯƠNG LỊCH", offset, dateText, 0xFFE2E8F0L))
+            }
+            if (!foundLunarNewYear && lMonth == 1 && lDay == 1) {
+                foundLunarNewYear = true
+                candidates.add(HolidayCountdown("TẾT ÂM LỊCH", offset, dateText, 0xFFFBBF24L))
+            }
+            if (!foundHungKings && lMonth == 3 && lDay == 10) {
+                foundHungKings = true
+                candidates.add(HolidayCountdown("GIỖ TỔ", offset, dateText, 0xFFF3D27AL))
+            }
+            if (!foundLiberation && mm == 4 && dd == 30) {
+                foundLiberation = true
+                candidates.add(HolidayCountdown("30/4", offset, dateText, 0xFFFCA5A5L))
+            }
+            if (!foundLabor && mm == 5 && dd == 1) {
+                foundLabor = true
+                candidates.add(HolidayCountdown("1/5", offset, dateText, 0xFFFDE68AL))
+            }
+            if (!foundMidAutumn && lMonth == 8 && lDay == 15) {
+                foundMidAutumn = true
+                candidates.add(HolidayCountdown("TRUNG THU", offset, dateText, 0xFFFBBF24L))
+            }
+            if (!foundNationalDay && mm == 9 && dd == 2) {
+                foundNationalDay = true
+                candidates.add(HolidayCountdown("QUỐC KHÁNH", offset, dateText, 0xFFFCA5A5L))
+            }
+            scan.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return candidates.sortedBy { it.daysRemaining }.take(limit)
+    }
+
     fun getTodayLunarString(): String {
         val cal = Calendar.getInstance()
         val dd = cal.get(Calendar.DAY_OF_MONTH)
