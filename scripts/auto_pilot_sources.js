@@ -268,14 +268,18 @@ function probeSegmentReachable(segmentUrl, timeoutMs = 2600, maxRedirects = 2) {
     });
 }
 
-function isVnGeoFencedRedirect(probe) {
-    if (!probe || !probe.redirected || !probe.finalUrl) return false;
+function isVnGeoCdnHost(targetUrl) {
+    if (!targetUrl) return false;
     try {
-        const host = new URL(probe.finalUrl).hostname.toLowerCase();
+        const host = new URL(targetUrl).hostname.toLowerCase();
         return /\.(vieon\.vn|vtvprime\.vn|vtvcab\.vn|vtvdigital\.vn|hplus\.com\.vn|fptplay\.net)$/i.test(host);
     } catch {
         return false;
     }
+}
+
+function isVnGeoFencedRedirect(probe) {
+    return Boolean(probe && probe.redirected && isVnGeoCdnHost(probe.finalUrl));
 }
 
 // Kiểm tra sâu 2 tầng: child playlist (lọc DRM khóa cứng) + kiểm tra 1KB segment media đầu tiên chống link ma 200 OK
@@ -285,10 +289,10 @@ async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
         // Trên runner Mỹ (GitHub Actions), nếu redirector sống vừa trả 302 tới CDN VN (vieon/vtvprime/vtvdigital...) bị chặn IP (400/403/404/451) thì coi là GEO_BLOCKED (giữ kênh cho VN)
         if (
             process.env.GITHUB_ACTIONS === 'true' &&
-            isVnGeoFencedRedirect(first) &&
+            (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(first.finalUrl || url)) &&
             [400, 403, 404, 451].includes(Number(first.status || 0))
         ) {
-            return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: true, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
+            return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: first.redirected, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
         }
         return first;
     }
@@ -306,8 +310,8 @@ async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
                     return { ok: false, status: child.status, latency: first.latency, isM3u: false, isDrm: true, error: 'CHILD_LOCKED_DRM' };
                 }
                 if (!child.ok && (child.status === 400 || child.status === 404 || child.status === 410)) {
-                    if (process.env.GITHUB_ACTIONS === 'true' && isVnGeoFencedRedirect(first)) {
-                        return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: true, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
+                    if (process.env.GITHUB_ACTIONS === 'true' && (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(mediaPlaylistUrl))) {
+                        return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: first.redirected, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
                     }
                     return { ok: false, status: child.status, latency: first.latency, isM3u: false, error: `CHILD_HTTP_${child.status}` };
                 }
@@ -324,6 +328,9 @@ async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
     if (firstSeg) {
         const segRes = await probeSegmentReachable(firstSeg, 2400, 2);
         if (!segRes.ok && String(segRes.error || '').startsWith('DEAD_SEGMENT')) {
+            if (process.env.GITHUB_ACTIONS === 'true' && (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(mediaPlaylistUrl))) {
+                return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: first.redirected, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
+            }
             return { ok: false, status: segRes.status, latency: first.latency, isM3u: false, isDrm: false, error: segRes.error };
         }
     }

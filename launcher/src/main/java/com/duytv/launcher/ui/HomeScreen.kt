@@ -1388,14 +1388,14 @@ fun HomeScreen() {
             seasonalTheme = seasonalTheme,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 44.dp, top = 16.dp)
+                .padding(start = 16.dp, top = 14.dp)
         )
 
         // === TOP-RIGHT: LIQUID GLASS ACTION CAPSULE (CÓ NÚT ĐỔI 3 KIỂU GIAO DIỆN) ===
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 44.dp, top = 20.dp)
+                .padding(end = 16.dp, top = 16.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(CRYSTAL_GLASS_IDLE_BG)
                 .border(
@@ -1557,7 +1557,7 @@ fun HomeScreen() {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 44.dp, top = 70.dp),
+                    .padding(end = 16.dp, top = 62.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1659,7 +1659,7 @@ fun HomeScreen() {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = 46.dp, end = 46.dp, top = 82.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 76.dp)
                         .fillMaxWidth(0.74f),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1670,10 +1670,10 @@ fun HomeScreen() {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color(spotlightSpec.accentHex).copy(alpha = 0.22f))
+                                .background(Color(0x6608101E))
                                 .border(
                                     0.9.dp,
-                                    Color(spotlightSpec.accentHex).copy(alpha = 0.78f),
+                                    Color(spotlightSpec.accentHex).copy(alpha = 0.85f),
                                     RoundedCornerShape(20.dp)
                                 )
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
@@ -1685,7 +1685,8 @@ fun HomeScreen() {
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 0.7.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
                         Text(
@@ -1740,11 +1741,12 @@ fun HomeScreen() {
                     }
                 }
 
-                // --- 3 HÀNG KÍNH NỔI KHÔNG KHUNG HỘP (APPLE tvOS / PROJECTIVY SHELVES) ---
+                // --- 3 HÀNG KÍNH NỔI FULL 100% CHIỀU NGANG MÀN HÌNH (EDGE-TO-EDGE) ---
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp, start = 44.dp, end = 44.dp),
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // HÀNG 1: TRUYỀN HÌNH TRỰC TIẾP
@@ -1752,7 +1754,7 @@ fun HomeScreen() {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(start = 4.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -1762,15 +1764,16 @@ fun HomeScreen() {
                             )
                             Text(
                                 text = "TRUYỀN HÌNH TRỰC TIẾP · ${tvChannels.size} KÊNH HD",
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = Color.White.copy(alpha = 0.92f),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 1.sp,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
                         LazyRow(
                             state = channelsListState,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -1803,7 +1806,7 @@ fun HomeScreen() {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(start = 4.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -1816,13 +1819,15 @@ fun HomeScreen() {
                                 color = Color(0xFFFDE68A),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 1.sp,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
                         if (matches.isEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
                                     .height(74.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(CRYSTAL_GLASS_IDLE_BG)
@@ -1851,7 +1856,7 @@ fun HomeScreen() {
                         } else {
                             LazyRow(
                                 state = matchesListState,
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
@@ -1871,12 +1876,12 @@ fun HomeScreen() {
                         }
                     }
 
-                    // HÀNG 3: SMART DOCK ỨNG DỤNG PHÒNG KHÁCH (ĐÃ LỌC SẠCH APP RÁC HỆ THỐNG)
+                    // HÀNG 3: SMART DOCK ỨNG DỤNG PHÒNG KHÁCH (FULL ĐỀU 2 BÊN MÀN HÌNH)
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(start = 4.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -1889,33 +1894,63 @@ fun HomeScreen() {
                                 color = Color(0xFFA7F3D0),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 1.sp,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
-                        LazyRow(
-                            state = appsListState,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            itemsIndexed(apps, key = { _, item -> item.id }) { _, app ->
-                                AppCardItem(
-                                    app = app,
-                                    focusRequester = null,
-                                    onFocused = {
-                                        focusedApp = app
-                                        focusedRowType = FocusedRowType.APP
-                                    },
-                                    onClick = { app.launch(context) },
-                                    onLongClick = { appToManage = app }
-                                )
-                            }
-                            item(key = "manage_app_visibility_card") {
+                        if (apps.size + 1 <= 7) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                apps.forEach { app ->
+                                    AppCardItem(
+                                        app = app,
+                                        focusRequester = null,
+                                        widthModifier = Modifier.weight(1f),
+                                        onFocused = {
+                                            focusedApp = app
+                                            focusedRowType = FocusedRowType.APP
+                                        },
+                                        onClick = { app.launch(context) },
+                                        onLongClick = { appToManage = app }
+                                    )
+                                }
                                 ManageAppsVisibilityCard(
+                                    widthModifier = Modifier.weight(1f),
                                     onFocused = { focusedRowType = FocusedRowType.APP },
                                     onClick = { showVisibilityManagerDialog = true }
                                 )
+                            }
+                        } else {
+                            LazyRow(
+                                state = appsListState,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                itemsIndexed(apps, key = { _, item -> item.id }) { _, app ->
+                                    AppCardItem(
+                                        app = app,
+                                        focusRequester = null,
+                                        onFocused = {
+                                            focusedApp = app
+                                            focusedRowType = FocusedRowType.APP
+                                        },
+                                        onClick = { app.launch(context) },
+                                        onLongClick = { appToManage = app }
+                                    )
+                                }
+                                item(key = "manage_app_visibility_card") {
+                                    ManageAppsVisibilityCard(
+                                        onFocused = { focusedRowType = FocusedRowType.APP },
+                                        onClick = { showVisibilityManagerDialog = true }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1927,7 +1962,7 @@ fun HomeScreen() {
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .padding(start = 52.dp, bottom = 74.dp),
+                        .padding(start = 20.dp, bottom = 74.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
@@ -1969,20 +2004,21 @@ fun HomeScreen() {
                     }
                 }
 
-                // Thanh Floating Liquid Glass Dock duy nhất sát đáy (4 App chính + Quản lý -> cân đối tuyệt đối)
+                // Thanh Floating Liquid Glass Dock duy nhất sát đáy (full đều 2 bên màn hình)
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 26.dp, start = 44.dp, end = 44.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 18.dp, start = 16.dp, end = 16.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(Color(0x990B1324))
+                        .background(CRYSTAL_GLASS_IDLE_BG)
                         .border(
                             1.2.dp,
-                            Brush.verticalGradient(listOf(Color(0x99FFFFFF), Color(0x22FFFFFF))),
+                            CRYSTAL_GLASS_IDLE_BORDER,
                             RoundedCornerShape(24.dp)
                         )
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val zenDockApps = apps.take(4)
@@ -1990,6 +2026,7 @@ fun HomeScreen() {
                         AppCardItem(
                             app = app,
                             focusRequester = if (idx == 0) initialFocusRequester else null,
+                            widthModifier = Modifier.weight(1f),
                             onFocused = {
                                 focusedApp = app
                                 focusedRowType = FocusedRowType.APP
@@ -1999,6 +2036,7 @@ fun HomeScreen() {
                         )
                     }
                     ManageAppsVisibilityCard(
+                        widthModifier = Modifier.weight(1f),
                         onFocused = { focusedRowType = FocusedRowType.APP },
                         onClick = { showVisibilityManagerDialog = true }
                     )
@@ -2038,7 +2076,7 @@ fun HomeScreen() {
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(start = 48.dp, end = 48.dp, top = 96.dp, bottom = 28.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 92.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     seniorTiles.chunked(3).forEachIndexed { rowIdx, rowItems ->
@@ -2918,6 +2956,7 @@ fun TopBarIconButton(
 fun AppCardItem(
     app: AppItem,
     focusRequester: FocusRequester?,
+    widthModifier: Modifier = Modifier.width(142.dp),
     onFocused: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
@@ -2946,8 +2985,7 @@ fun AppCardItem(
     }
 
     val cardShape = RoundedCornerShape(16.dp)
-    var modifier = Modifier
-        .width(142.dp)
+    var modifier = widthModifier
         .height(72.dp)
         .graphicsLayer {
             scaleX = scale
@@ -3200,6 +3238,7 @@ fun AppCardItem(
 
 @Composable
 fun ManageAppsVisibilityCard(
+    widthModifier: Modifier = Modifier.width(138.dp),
     onFocused: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -3217,8 +3256,7 @@ fun ManageAppsVisibilityCard(
 
     val cardShape = RoundedCornerShape(16.dp)
     Box(
-        modifier = Modifier
-            .width(138.dp)
+        modifier = widthModifier
             .height(72.dp)
             .graphicsLayer {
                 scaleX = scale
