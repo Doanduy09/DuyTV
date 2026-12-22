@@ -1,7 +1,7 @@
 {
   "versionCode": 13,
   "versionName": "2.3.1",
-  "sha256": "C69FB04A543B679DAC4E806E8090F5D670B94DE10ACAA2351EE329206F521F2D",
+  "sha256": "7489A7DE792DEE2DBC5754B87F30292F6155C0A75D690C4BEF3FE93AFDAE9625",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.47-build-189/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v2.3.1: Tràn viền 100% thực sự cả 2 bên màn hình (bỏ viền 44dp, hỗ trợ cutout/edge-to-edge, dock app trải đều 100% chiều ngang) & giữ đủ 47/47 kênh HD."
 }
