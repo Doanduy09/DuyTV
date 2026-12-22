@@ -67,16 +67,6 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         try {
-            // Dọn sạch Coil disk cache cũ (1 lần duy nhất khi nâng cấp logo bundled) để không còn ảnh removed.png của Imgur
-            val cachePrefs = getSharedPreferences("duytv_launcher_prefs", Context.MODE_PRIVATE)
-            if (cachePrefs.getInt("logo_cache_epoch", 0) < 4) {
-                java.io.File(cacheDir, "image_cache").deleteRecursively()
-                java.io.File(cacheDir, "wallpaper_cache").deleteRecursively()
-                java.io.File(cacheDir, "wallpapers_catalog_v22.json").delete()
-                // Xóa raw_m3u cache cũ để nạp ngay 15 kênh SCTV mới & hình nền 4K sáng nét 32-bit
-                getSharedPreferences("duytv_launcher_m3u_cache", Context.MODE_PRIVATE).edit().clear().apply()
-                cachePrefs.edit().putInt("logo_cache_epoch", 4).apply()
-            }
             val imageLoader = coil.ImageLoader.Builder(applicationContext)
                 .allowHardware(false)
                 .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
@@ -96,6 +86,20 @@ class MainActivity : ComponentActivity() {
                 .build()
             coil.Coil.setImageLoader(imageLoader)
         } catch (_: Exception) {}
+
+        // Dọn cache cũ trên background thread để không chặn luồng chính (tránh màn hình đen/ANR trên flash TV chậm)
+        Thread {
+            try {
+                val cachePrefs = getSharedPreferences("duytv_launcher_prefs", Context.MODE_PRIVATE)
+                if (cachePrefs.getInt("logo_cache_epoch", 0) < 4) {
+                    java.io.File(cacheDir, "image_cache").deleteRecursively()
+                    java.io.File(cacheDir, "wallpaper_cache").deleteRecursively()
+                    java.io.File(cacheDir, "wallpapers_catalog_v22.json").delete()
+                    getSharedPreferences("duytv_launcher_m3u_cache", Context.MODE_PRIVATE).edit().clear().apply()
+                    cachePrefs.edit().putInt("logo_cache_epoch", 4).apply()
+                }
+            } catch (_: Exception) {}
+        }.start()
 
         // Chỉ chặn phím BACK ở tầng gốc (khi không còn Dialog/Overlay nào mở) để Compose Dialog & BackHandler luôn thoát được bằng nút BACK!
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {

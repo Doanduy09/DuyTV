@@ -48,11 +48,9 @@ data class LauncherMatchItem(
             val matchTotalMins = matchHour * 60 + matchMin
             val curTotalMins = curHour * 60 + curMin
 
-            var diff = curTotalMins - matchTotalMins
-            // Cửa sổ [-18h..+6h] để trận đấu còn 13-18 tiếng nữa vẫn là UPCOMING (không bị gập thành FINISHED)
-            if (diff < -1080) diff += 1440
-            if (diff > 360) diff -= 1440
-            diff
+            val diff = curTotalMins - matchTotalMins
+            // Không cuộn các trận đã đá xong (diff > 360) về quá khứ giả để tránh trận sáng 10:00 sống lại lúc 16:01
+            if (diff < -1080) diff + 1440 else diff
         } catch (_: Exception) {
             0
         }
@@ -84,6 +82,7 @@ data class LauncherMatchItem(
 
 object SportsRepository {
     private const val CACHE_FILE = "duytv_launcher_sports_cache.json"
+    private val cacheLock = Any()
     /** SharedPreferences file for optional local launcher overrides (never hardcode private tokens). */
     const val LAUNCHER_PREFS_NAME = "duytv_launcher_prefs"
     /** Optional user-configured HTTPS M3U playlist URL stored only on-device in SharedPreferences. */
@@ -201,7 +200,15 @@ object SportsRepository {
                 }
                 arr.put(obj)
             }
-            File(context.filesDir, CACHE_FILE).writeText(arr.toString())
+            synchronized(cacheLock) {
+                val target = File(context.filesDir, CACHE_FILE)
+                val tmp = File(context.filesDir, "$CACHE_FILE.tmp")
+                tmp.writeText(arr.toString())
+                if (!tmp.renameTo(target)) {
+                    target.writeText(arr.toString())
+                    tmp.delete()
+                }
+            }
         } catch (_: Exception) {
         }
     }
@@ -257,7 +264,9 @@ object SportsRepository {
             .groupBy {
                 val h = it.homeTeam.lowercase().replace(Regex("\\b(fc|cf|sc|ac|utd|united|city)\\b"), "").replace(Regex("[^a-z0-9]"), "")
                 val a = it.awayTeam.lowercase().replace(Regex("\\b(fc|cf|sc|ac|utd|united|city)\\b"), "").replace(Regex("[^a-z0-9]"), "")
-                "${h}_vs_${a}_${it.kickoffTime}"
+                val tour = it.tournament.lowercase().replace(Regex("[^a-z0-9]"), "")
+                val dayBucket = it.kickoffEpochMs?.let { ep -> ep / 86_400_000L } ?: 0L
+                "${h}_vs_${a}_${it.kickoffTime}_${tour}_$dayBucket"
             }
             .map { (_, list) ->
                 val primary = list.first()

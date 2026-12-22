@@ -48,4 +48,12 @@ class LunarCalendarSeasonalTest {
         assertEquals("TẾT ÂM LỊCH", upcoming[2].label)
         assertEquals(46, upcoming[2].daysRemaining)
     }
+
+    @Test
+    fun `test leap month conversion accuracy for mid autumn 2025`() {
+        // Trung thu 2025 (15/08 Am lich) falls on 06/10/2025 Duong lich after leap month 6
+        val (lDay, lMonth) = LunarCalendar.convertSolar2Lunar(6, 10, 2025)
+        assertEquals(15, lDay)
+        assertEquals(8, lMonth)
+    }
 }

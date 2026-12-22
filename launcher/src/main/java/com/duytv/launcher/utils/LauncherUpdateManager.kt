@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -80,14 +82,22 @@ object LauncherUpdateManager {
             withContext(Dispatchers.Main) { onError("Chưa có link APK trên máy chủ") }
             return@withContext
         }
+        val expectedSha = info.sha256.trim().uppercase()
+        if (!expectedSha.matches(Regex("^[0-9A-F]{64}$"))) {
+            withContext(Dispatchers.Main) { onError("Thiếu hoặc sai định dạng mã SHA-256 trên máy chủ, hủy cập nhật!") }
+            return@withContext
+        }
+        val apkFile = File(context.cacheDir, "DuyLauncher-update.apk")
+        var verified = false
+        var conn: HttpURLConnection? = null
         try {
-            val apkFile = File(context.cacheDir, "DuyLauncher-update.apk")
             if (apkFile.exists()) apkFile.delete()
 
-            val conn = URL(info.apkUrlCloud).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = true
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 20_000
+            conn = (URL(info.apkUrlCloud).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 10_000
+                readTimeout = 20_000
+            }
             if (conn.responseCode !in 200..299) {
                 withContext(Dispatchers.Main) { onError("Lỗi tải APK (${conn.responseCode})") }
                 return@withContext
@@ -96,28 +106,32 @@ object LauncherUpdateManager {
             val totalBytes = conn.contentLengthLong.coerceAtLeast(1L)
             val digest = MessageDigest.getInstance("SHA-256")
             var downloaded = 0L
+            var lastPct = -1
             conn.inputStream.use { input ->
                 FileOutputStream(apkFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
+                        ensureActive()
                         val r = input.read(buf)
                         if (r <= 0) break
                         output.write(buf, 0, r)
                         digest.update(buf, 0, r)
                         downloaded += r
                         val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(1, 99)
-                        withContext(Dispatchers.Main) { onProgress(pct) }
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            withContext(Dispatchers.Main) { onProgress(pct) }
+                        }
                     }
                 }
             }
 
             val actualSha = digest.digest().joinToString("") { "%02X".format(it) }
-            val expectedSha = info.sha256.trim().uppercase()
-            if (expectedSha.length == 64 && expectedSha != actualSha) {
-                apkFile.delete()
+            if (expectedSha != actualSha) {
                 withContext(Dispatchers.Main) { onError("Sai mã kiểm tra SHA-256, hủy cài đặt!") }
                 return@withContext
             }
+            verified = true
 
             withContext(Dispatchers.Main) {
                 onProgress(100)
@@ -132,8 +146,15 @@ object LauncherUpdateManager {
                 }
                 context.startActivity(installIntent)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             withContext(Dispatchers.Main) { onError("Lỗi cập nhật: ${e.message ?: "Không xác định"}") }
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+            if (!verified) {
+                try { apkFile.delete() } catch (_: Exception) {}
+            }
         }
     }
 }
