@@ -722,6 +722,20 @@ private val CRYSTAL_GLASS_FOCUS_BORDER = Brush.verticalGradient(
     colors = listOf(Color.White, Color(0xFF7DD3FC))
 )
 
+private val ROYAL_GOLD = Color(0xFFF3D27A)
+
+private val ROYAL_OBSIDIAN_BG = Brush.verticalGradient(
+    colors = listOf(Color(0x9E0B101E), Color(0x88060A14))
+)
+
+private val ROYAL_GOLD_BORDER = Brush.horizontalGradient(
+    colors = listOf(Color(0x99E5C168), Color(0x45FFFFFF), Color(0x99E5C168))
+)
+
+private val ROYAL_CAPSULE_BORDER = Brush.verticalGradient(
+    colors = listOf(Color(0x88F3D27A), Color(0x32FFFFFF))
+)
+
 @Composable
 private fun ClockAndCalendarHeader(
     seasonalTheme: LunarCalendar.SeasonalThemeSpec,
@@ -768,10 +782,10 @@ private fun ClockAndCalendarHeader(
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(seasonalTheme.accentHex).copy(alpha = 0.2f))
-                        .border(0.8.dp, Color(seasonalTheme.accentHex), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x700A0F1C))
+                        .border(0.8.dp, ROYAL_GOLD.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = if (seasonalTheme.effectiveSeason == LunarCalendar.SeasonMode.OFF) {
@@ -779,19 +793,20 @@ private fun ClockAndCalendarHeader(
                         } else {
                             seasonalTheme.badgeText
                         },
-                        color = Color(seasonalTheme.accentHex),
+                        color = ROYAL_GOLD,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 1.sp
                     )
                 }
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = seasonalTheme.greetingHint?.let { "$greetingString · $it" } ?: greetingString,
-                color = Color.White.copy(alpha = 0.90f),
+                color = Color(0xFFEAE3D2),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
+                letterSpacing = 0.2.sp,
                 style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
             )
         }
@@ -800,7 +815,11 @@ private fun ClockAndCalendarHeader(
             modifier = Modifier
                 .width(1.dp)
                 .height(40.dp)
-                .background(Color(0x55FFFFFF))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, ROYAL_GOLD.copy(alpha = 0.65f), Color.Transparent)
+                    )
+                )
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -816,17 +835,19 @@ private fun ClockAndCalendarHeader(
             Column {
                 Text(
                     text = solarDateString,
-                    color = Color.White,
-                    fontSize = 13.sp,
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.6.sp,
                     style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = lunarDateString,
-                    color = Color(0xFFFDE047),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = ROYAL_GOLD,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp,
                     style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
             }
@@ -1397,10 +1418,10 @@ fun HomeScreen() {
                 .align(Alignment.TopEnd)
                 .padding(end = 16.dp, top = 16.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(CRYSTAL_GLASS_IDLE_BG)
+                .background(ROYAL_OBSIDIAN_BG)
                 .border(
-                    width = 1.dp,
-                    brush = CRYSTAL_GLASS_IDLE_BORDER,
+                    width = 0.9.dp,
+                    brush = ROYAL_CAPSULE_BORDER,
                     shape = RoundedCornerShape(24.dp)
                 )
                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1547,105 +1568,85 @@ fun HomeScreen() {
             )
         }
 
-        // === SMART WALLPAPER SOURCE & AUTO-ROTATE PILLS (CHỌN NGUỒN MÙA/BING HÀNG NGÀY + CHU KỲ THEO NGÀY/1p/3p/10p/TẮT) ===
-        if (activeWallpaperItem != null && layoutMode != LauncherLayoutMode.FAMILY_SENIOR) {
-            val srcPillInteraction = remember { MutableInteractionSource() }
-            val srcPillFocused by srcPillInteraction.collectIsFocusedAsState()
-            val wpPillInteraction = remember { MutableInteractionSource() }
-            val wpPillFocused by wpPillInteraction.collectIsFocusedAsState()
-            val wpPillShape = RoundedCornerShape(16.dp)
+        // === ROYAL HOLIDAY COUNTDOWN BAR (ĐẾM NGƯỢC NOEL · TẾT DƯƠNG LỊCH · TẾT ÂM LỊCH SANG TRỌNG) ===
+        if (layoutMode != LauncherLayoutMode.FAMILY_SENIOR) {
+            val upcomingHolidays = remember(currentDayOfYear, currentYear) {
+                LunarCalendar.getUpcomingHolidays(limit = 3)
+            }
+            val holidayPillInteraction = remember { MutableInteractionSource() }
+            val holidayPillFocused by holidayPillInteraction.collectIsFocusedAsState()
+            val holidayPillShape = RoundedCornerShape(18.dp)
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 16.dp, top = 62.dp),
+                    .padding(end = 16.dp, top = 62.dp)
+                    .clip(holidayPillShape)
+                    .background(
+                        if (holidayPillFocused) Brush.horizontalGradient(
+                            listOf(Color(0xAA1E293B), Color(0xAA3B2F12))
+                        ) else ROYAL_OBSIDIAN_BG
+                    )
+                    .border(
+                        width = if (holidayPillFocused) 1.3.dp else 0.85.dp,
+                        brush = if (holidayPillFocused) Brush.horizontalGradient(
+                            listOf(ROYAL_GOLD, Color.White, ROYAL_GOLD)
+                        ) else ROYAL_GOLD_BORDER,
+                        shape = holidayPillShape
+                    )
+                    .onPreviewKeyEvent { ev ->
+                        if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
+                            if (ev.type == KeyEventType.KeyUp) {
+                                val summary = upcomingHolidays.joinToString("  •  ") { h ->
+                                    val cd = if (h.daysRemaining == 0) "Hôm nay" else "còn ${h.daysRemaining} ngày"
+                                    "${h.label}: ${h.targetDateText} ($cd)"
+                                }
+                                Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                            }
+                            true
+                        } else false
+                    }
+                    .clickable(interactionSource = holidayPillInteraction, indication = null) {
+                        val summary = upcomingHolidays.joinToString("  •  ") { h ->
+                            val cd = if (h.daysRemaining == 0) "Hôm nay" else "còn ${h.daysRemaining} ngày"
+                            "${h.label}: ${h.targetDateText} ($cd)"
+                        }
+                        Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                    }
+                    .focusable(interactionSource = holidayPillInteraction)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(wpPillShape)
-                        .background(if (srcPillFocused) Color(0x880F766E) else Color(0x300B1324))
-                        .border(
-                            width = if (srcPillFocused) 1.5.dp else 0.8.dp,
-                            color = if (srcPillFocused) Color(0xFF5EEAD4) else Color(0x66FFFFFF),
-                            shape = wpPillShape
+                upcomingHolidays.forEachIndexed { idx, holiday ->
+                    if (idx > 0) {
+                        Text(
+                            text = "◆",
+                            color = ROYAL_GOLD.copy(alpha = 0.55f),
+                            fontSize = 7.sp
                         )
-                        .onPreviewKeyEvent { ev ->
-                            if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
-                                if (ev.type == KeyEventType.KeyUp) {
-                                    val nextSrc = wallpaperSourceMode.next()
-                                    wallpaperSourceMode = nextSrc
-                                    SmartWallpaperEngine.saveSourceMode(context, nextSrc)
-                                    Toast.makeText(context, "🎨 Nguồn ảnh nền: ${nextSrc.shortLabel}", Toast.LENGTH_SHORT).show()
-                                }
-                                true
-                            } else false
-                        }
-                        .clickable(interactionSource = srcPillInteraction, indication = null) {
-                            val nextSrc = wallpaperSourceMode.next()
-                            wallpaperSourceMode = nextSrc
-                            SmartWallpaperEngine.saveSourceMode(context, nextSrc)
-                            Toast.makeText(context, "🎨 Nguồn ảnh nền: ${nextSrc.shortLabel}", Toast.LENGTH_SHORT).show()
-                        }
-                        .focusable(interactionSource = srcPillInteraction)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "✨ ${wallpaperSourceMode.shortLabel}",
-                        color = Color(0xFF7DD3FC),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(wpPillShape)
-                        .background(if (wpPillFocused) Color(0x881E3A8A) else Color(0x300B1324))
-                        .border(
-                            width = if (wpPillFocused) 1.5.dp else 0.8.dp,
-                            color = if (wpPillFocused) Color(0xFF7DD3FC) else Color(0x66FFFFFF),
-                            shape = wpPillShape
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = holiday.label,
+                            color = Color(0xFFEAE3D2),
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.7.sp,
+                            maxLines = 1,
+                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                         )
-                        .onPreviewKeyEvent { ev ->
-                            if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
-                                if (ev.type == KeyEventType.KeyUp) {
-                                    val nextInt = rotateInterval.next()
-                                    rotateInterval = nextInt
-                                    SmartWallpaperEngine.saveRotateInterval(context, nextInt)
-                                    Toast.makeText(context, "⏱️ Tự đổi hình nền: ${nextInt.shortLabel}", Toast.LENGTH_SHORT).show()
-                                }
-                                true
-                            } else false
-                        }
-                        .clickable(interactionSource = wpPillInteraction, indication = null) {
-                            val nextInt = rotateInterval.next()
-                            rotateInterval = nextInt
-                            SmartWallpaperEngine.saveRotateInterval(context, nextInt)
-                            Toast.makeText(context, "⏱️ Tự đổi hình nền: ${nextInt.shortLabel}", Toast.LENGTH_SHORT).show()
-                        }
-                        .focusable(interactionSource = wpPillInteraction)
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "🖼️ ${activeWallpaperItem.title}",
-                        color = Color.White.copy(alpha = 0.88f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "· ⏱ ${rotateInterval.shortLabel}",
-                        color = Color(seasonalTheme.accentHex),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+                        Text(
+                            text = if (holiday.daysRemaining == 0) "Hôm nay" else "${holiday.daysRemaining} ngày",
+                            color = Color(holiday.accentHex),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
+                        )
+                    }
                 }
             }
         }
@@ -1670,31 +1671,25 @@ fun HomeScreen() {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0x6608101E))
+                                .background(Color(0x700A0F1C))
                                 .border(
-                                    0.9.dp,
-                                    Color(spotlightSpec.accentHex).copy(alpha = 0.85f),
+                                    0.85.dp,
+                                    ROYAL_GOLD.copy(alpha = 0.72f),
                                     RoundedCornerShape(20.dp)
                                 )
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                                .padding(horizontal = 11.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = spotlightSpec.eyebrow,
-                                color = Color(spotlightSpec.accentHex),
+                                color = ROYAL_GOLD,
                                 fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = 0.7.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.9.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
-                        Text(
-                            text = "· ${layoutMode.label}",
-                            color = Color.White.copy(alpha = 0.55f),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                     Text(
                         text = spotlightSpec.headline,
@@ -1890,15 +1885,15 @@ fun HomeScreen() {
                                     .background(Color(0xFF34D399))
                             )
                             Text(
-                                text = "ỨNG DỤNG PHÒNG KHÁCH · GIỮ OK ĐỂ ẨN/QUẢN LÝ",
-                                color = Color(0xFFA7F3D0),
+                                text = "ỨNG DỤNG PHÒNG KHÁCH",
+                                color = ROYAL_GOLD,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp,
+                                letterSpacing = 1.2.sp,
                                 style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
-                        if (apps.size + 1 <= 7) {
+                        if (apps.size <= 7) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1919,11 +1914,6 @@ fun HomeScreen() {
                                         onLongClick = { appToManage = app }
                                     )
                                 }
-                                ManageAppsVisibilityCard(
-                                    widthModifier = Modifier.weight(1f),
-                                    onFocused = { focusedRowType = FocusedRowType.APP },
-                                    onClick = { showVisibilityManagerDialog = true }
-                                )
                             }
                         } else {
                             LazyRow(
@@ -1943,12 +1933,6 @@ fun HomeScreen() {
                                         },
                                         onClick = { app.launch(context) },
                                         onLongClick = { appToManage = app }
-                                    )
-                                }
-                                item(key = "manage_app_visibility_card") {
-                                    ManageAppsVisibilityCard(
-                                        onFocused = { focusedRowType = FocusedRowType.APP },
-                                        onClick = { showVisibilityManagerDialog = true }
                                     )
                                 }
                             }
@@ -2021,7 +2005,7 @@ fun HomeScreen() {
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val zenDockApps = apps.take(4)
+                    val zenDockApps = apps.take(5)
                     zenDockApps.forEachIndexed { idx, app ->
                         AppCardItem(
                             app = app,
@@ -2035,11 +2019,6 @@ fun HomeScreen() {
                             onLongClick = { appToManage = app }
                         )
                     }
-                    ManageAppsVisibilityCard(
-                        widthModifier = Modifier.weight(1f),
-                        onFocused = { focusedRowType = FocusedRowType.APP },
-                        onClick = { showVisibilityManagerDialog = true }
-                    )
                 }
             }
 
