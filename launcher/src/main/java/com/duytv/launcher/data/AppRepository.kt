@@ -20,17 +20,51 @@ object AppRepository {
     private val iconBitmapCache = ConcurrentHashMap<String, ImageBitmap>()
     private val labelCache = ConcurrentHashMap<String, String>()
 
-    // Các gói hệ thống nội bộ của Tivi Sharp / MediaTek gây rối mắt sẽ tự động ẩn mặc định
+    // Các gói hệ thống nội bộ / thừa của Tivi Sharp, NVIDIA SHIELD & MediaTek gây rối mắt sẽ tự động ẩn mặc định
     // (Anh Duy vẫn có thể bật hiện lại bất kỳ lúc nào trong bảng Quản Lý Ẩn/Hiện App)
     private val DEFAULT_HIDDEN_SYSTEM_PACKAGES = setOf(
         "com.mediatek.ui",
         "com.mediatek.tvinput",
+        "jp.co.sharp.av.android.aquostvappasia",
         "jp.co.sharp.av.android.epglinker",
+        "jp.co.sharp.av.android.epgasia",
         "jp.co.sharp.av.android.pouf",
         "jp.co.sharp.av.android.systemupdate",
         "jp.co.sharp.av.android.tvcore",
         "jp.co.sharp.av.android.storedemoapplication",
-        "com.minhtamvn.customchannels"
+        "jp.co.sharp.av.android.emanual",
+        "jp.co.sharp.av.android.bmode",
+        "com.nvidia.ota",
+        "com.nvidia.shieldbeta",
+        "com.nvidia.shield.beta",
+        "com.nvidia.inputviewer",
+        "com.nvidia.remotelocator",
+        "com.nvidia.tegrazone3",
+        "com.nvidia.shield.welcome",
+        "com.nvidia.feedback",
+        "com.nvidia.diagtools",
+        "com.nvidia.stats",
+        "com.nvidia.nvgamecast",
+        "com.nvidia.NvCPLUpdater",
+        "com.nvidia.developerwidget",
+        "com.plexapp.android",
+        "com.plexapp.mediaserver.smb",
+        "com.amazon.amazonvideo.livingroom",
+        "com.amazon.amazonvideo.livingroom.nvidia",
+        "com.amazon.music.tv",
+        "com.google.android.music",
+        "com.google.android.videos",
+        "com.google.android.play.games",
+        "com.google.android.youtube.tvmusic",
+        "com.google.android.tv",
+        "com.googlecode.eyesfree.setorientation",
+        "com.artemis.helper",
+        "vn.duytv.r1cast",
+        "com.redantz.game.zombie3",
+        "com.minhtamvn.customchannels",
+        "com.lonelycatgames.Xplore",
+        "studio.scillarium.ottnavigator",
+        "org.videolan.vlc"
     )
 
     data class AppConfig(
@@ -169,6 +203,11 @@ object AppRepository {
             val pkg = cfg.pkg
             try {
                 val appInfo = pm.getApplicationInfo(pkg, 0)
+                if (!appInfo.enabled) continue
+                if (pkg != "com.android.tv.settings" &&
+                    pm.getLeanbackLaunchIntentForPackage(pkg) == null &&
+                    pm.getLaunchIntentForPackage(pkg) == null
+                ) continue
                 val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 val cachedBmp = getOrDecodeIconBitmap(pkg) {
                     try {
@@ -214,6 +253,7 @@ object AppRepository {
             val leanbackResolveInfos = pm.queryIntentActivities(leanbackIntent, 0)
             for (info in leanbackResolveInfos) {
                 val pkg = info.activityInfo.packageName
+                if (!info.activityInfo.applicationInfo.enabled || !info.activityInfo.enabled) continue
                 if (pkg != context.packageName && !seen.contains(pkg) && !pkg.contains("launcher") && !pkg.contains("setup")) {
                     val label = labelCache.getOrPut(pkg) { info.loadLabel(pm).toString() }
                     val isSystem = (info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -242,6 +282,7 @@ object AppRepository {
             val mainResolveInfos = pm.queryIntentActivities(mainIntent, 0)
             for (info in mainResolveInfos) {
                 val pkg = info.activityInfo.packageName
+                if (!info.activityInfo.applicationInfo.enabled || !info.activityInfo.enabled) continue
                 if (pkg != context.packageName && !seen.contains(pkg) && !pkg.contains("launcher") && !pkg.startsWith("com.android.cts") && !pkg.contains("setup")) {
                     val label = labelCache.getOrPut(pkg) { info.loadLabel(pm).toString() }
                     val isSystem = (info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0

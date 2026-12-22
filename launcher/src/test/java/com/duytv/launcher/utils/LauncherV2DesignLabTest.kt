@@ -29,8 +29,16 @@ class LauncherV2DesignLabTest {
         assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.vendor.unknown", "EngMenu"))
         assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.android.gallery3d", "Thư viện"))
         assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.mediatek.ui", "MTK UI"))
-        assertTrue(SystemJunkAppFilter.isJunkSystemApp("jp.co.sharp.av.android.tvcore", "TV Core"))
-        assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.google.android.katniss", "Google"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("jp.co.sharp.av.android.tvcore", "TV Core"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("jp.co.sharp.av.android.aquostvappasia", "AQUOS TV"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.nvidia.shieldbeta", "SHIELD Beta"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.nvidia.remotelocator", "Locate Remote"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.nvidia.inputviewer", "Input Viewer"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.google.android.music", "Play Music"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.google.android.videos", "Play Movies"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.artemis.helper", "Artemis Helper"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("vn.duytv.r1cast", "R1 Cast"))
+    assertTrue(SystemJunkAppFilter.isJunkSystemApp("com.google.android.katniss", "Google"))
 
         // Legitimate entertainment & essential TV apps MUST NEVER be hidden
         assertFalse(SystemJunkAppFilter.isJunkSystemApp("com.duytv.app", "DuyTV"))

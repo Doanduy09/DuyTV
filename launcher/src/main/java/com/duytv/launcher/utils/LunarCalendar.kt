@@ -226,10 +226,10 @@ object LunarCalendar {
                 effectiveSeason = SeasonMode.WINTER,
                 badgeText = if (isNoel) "🎄 GIÁNG SINH" else "❄️ MÙA ĐÔNG",
                 greetingHint = if (isNoel) "Giáng Sinh An Lành" else "Đông ấm áp",
-                accentHex = if (isNoel) 0xFFF43F5EL else 0xFF7DD3FCL,
-                topTintHex = 0xB8071628L,
-                midTintHex = 0x58071120L,
-                bottomTintHex = 0xEB040812L,
+                accentHex = if (isNoel) 0xFFFDE047L else 0xFF7DD3FCL,
+                topTintHex = 0x4D071628L,
+                midTintHex = 0x00071120L,
+                bottomTintHex = 0x7A040812L,
                 particleKind = SeasonalParticleKind.SNOW
             )
         }

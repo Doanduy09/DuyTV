@@ -73,54 +73,54 @@ object SmartWallpaperEngine {
 
     val BUILTIN_CATALOG: Map<String, List<SmartWallpaperItem>> = mapOf(
         "spring_tet" to listOf(
-            SmartWallpaperItem("sp1", "Hoa Anh Đào Nở Rộ", "https://images.unsplash.com/photo-1522383225653-ed111181a951?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp2", "Anh Đào Bình Minh", "https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp3", "Thung Lũng Hoa Xuân", "https://images.unsplash.com/photo-1462275646964-a0e3386b89fa?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp4", "Đèn Lồng Phố Đêm Tết", "https://images.unsplash.com/photo-1518998053901-5348d3961a04?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp5", "Phố Cổ Hội An Đèn Lồng", "https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp6", "Vườn Hoa Xuân Rực Rỡ", "https://images.unsplash.com/photo-1457530378978-8bac673b8062?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp7", "Núi Phú Sĩ & Hoa Anh Đào", "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1920&q=85", "spring_tet"),
-            SmartWallpaperItem("sp8", "Hoa Đào Nở Sớm Mai", "https://images.unsplash.com/photo-1524413840807-0c3cb6fa808d?auto=format&fit=crop&w=1920&q=85", "spring_tet")
+            SmartWallpaperItem("sp1", "Hoa Anh Đào Nở Rộ", "https://images.unsplash.com/photo-1522383225653-ed111181a951?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp2", "Anh Đào Bình Minh", "https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp3", "Thung Lũng Hoa Xuân", "https://images.unsplash.com/photo-1462275646964-a0e3386b89fa?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp4", "Đèn Lồng Phố Đêm Tết", "https://images.unsplash.com/photo-1518998053901-5348d3961a04?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp5", "Phố Cổ Hội An Đèn Lồng", "https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp6", "Vườn Hoa Xuân Rực Rỡ", "https://images.unsplash.com/photo-1457530378978-8bac673b8062?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp7", "Núi Phú Sĩ & Hoa Anh Đào", "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1920&q=90", "spring_tet"),
+            SmartWallpaperItem("sp8", "Hoa Đào Nở Sớm Mai", "https://images.unsplash.com/photo-1524413840807-0c3cb6fa808d?auto=format&fit=crop&w=1920&q=90", "spring_tet")
         ),
         "summer" to listOf(
-            SmartWallpaperItem("su1", "Vịnh Hạ Long Sớm Mai", "https://images.unsplash.com/photo-1528127269322-539801943592?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su2", "Biển Xanh Nhiệt Đới", "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su3", "Vịnh Đảo Xanh Mùa Hạ", "https://images.unsplash.com/photo-1506929562872-bb421503ef21?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su4", "Hoàng Hôn Trên Biển", "https://images.unsplash.com/photo-1473496169904-658ba7c44d8a?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su5", "Ninh Bình Non Nước Hữu Tình", "https://images.unsplash.com/photo-1557750255-c76072a7aad1?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su6", "Bờ Biển Ngọc Lam", "https://images.unsplash.com/photo-1505118380757-91f5f5632de0?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su7", "Đảo Xanh Nắng Vàng", "https://images.unsplash.com/photo-1519046904884-53103b34b206?auto=format&fit=crop&w=1920&q=85", "summer"),
-            SmartWallpaperItem("su8", "Thác Nước Rừng Xanh", "https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?auto=format&fit=crop&w=1920&q=85", "summer")
+            SmartWallpaperItem("su1", "Vịnh Hạ Long Sớm Mai", "https://images.unsplash.com/photo-1528127269322-539801943592?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su2", "Biển Xanh Nhiệt Đới", "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su3", "Vịnh Đảo Xanh Mùa Hạ", "https://images.unsplash.com/photo-1506929562872-bb421503ef21?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su4", "Hoàng Hôn Trên Biển", "https://images.unsplash.com/photo-1473496169904-658ba7c44d8a?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su5", "Ninh Bình Non Nước Hữu Tình", "https://images.unsplash.com/photo-1557750255-c76072a7aad1?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su6", "Bờ Biển Ngọc Lam", "https://images.unsplash.com/photo-1505118380757-91f5f5632de0?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su7", "Đảo Xanh Nắng Vàng", "https://images.unsplash.com/photo-1519046904884-53103b34b206?auto=format&fit=crop&w=1920&q=90", "summer"),
+            SmartWallpaperItem("su8", "Thác Nước Rừng Xanh", "https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?auto=format&fit=crop&w=1920&q=90", "summer")
         ),
         "autumn" to listOf(
-            SmartWallpaperItem("au1", "Rừng Lá Vàng Nắng Thu", "https://images.unsplash.com/photo-1477414348463-c0eb7f1359b6?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au2", "Con Đường Mùa Thu", "https://images.unsplash.com/photo-1476820865390-c52aeebb9891?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au3", "Hồ Nước Rừng Thu", "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au4", "Sương Sớm Đồi Lá Đỏ", "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au5", "Ruộng Bậc Thang Mùa Lúa Chín", "https://images.unsplash.com/photo-1509030450996-dd1a26dda07a?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au6", "Rừng Phong Lá Đỏ Chiều Thu", "https://images.unsplash.com/photo-1507041957456-9c397ce39c97?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au7", "Sương Mù Rừng Thông Đà Lạt", "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=85", "autumn"),
-            SmartWallpaperItem("au8", "Trăng Rằm Đêm Trung Thu", "https://images.unsplash.com/photo-1532693322450-2cb5c511067d?auto=format&fit=crop&w=1920&q=85", "autumn")
+            SmartWallpaperItem("au1", "Rừng Lá Vàng Nắng Thu", "https://images.unsplash.com/photo-1477414348463-c0eb7f1359b6?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au2", "Con Đường Mùa Thu", "https://images.unsplash.com/photo-1476820865390-c52aeebb9891?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au3", "Hồ Nước Rừng Thu", "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au4", "Sương Sớm Đồi Lá Đỏ", "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au5", "Ruộng Bậc Thang Mùa Lúa Chín", "https://images.unsplash.com/photo-1509030450996-dd1a26dda07a?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au6", "Rừng Phong Lá Đỏ Chiều Thu", "https://images.unsplash.com/photo-1507041957456-9c397ce39c97?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au7", "Sương Mù Rừng Thông Đà Lạt", "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=90", "autumn"),
+            SmartWallpaperItem("au8", "Trăng Rằm Đêm Trung Thu", "https://images.unsplash.com/photo-1532693322450-2cb5c511067d?auto=format&fit=crop&w=1920&q=90", "autumn")
         ),
         "winter_xmas" to listOf(
-            SmartWallpaperItem("wi1", "Cực Quang Đêm Đông", "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi2", "Rừng Thông Giáng Sinh", "https://images.unsplash.com/photo-1482517967863-00e15c9b44be?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi3", "Đỉnh Núi Tuyết Trắng", "https://images.unsplash.com/photo-1483921020237-2ff51e8e4b22?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi4", "Hồ Băng Hoàng Hôn Đông", "https://images.unsplash.com/photo-1491002052546-bf38f186af56?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi5", "Ngôi Làng Tuyết Đêm Giáng Sinh", "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi6", "Rừng Tuyết Trắng Bình Minh", "https://images.unsplash.com/photo-1478265409131-1f65c88f965c?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi7", "Ánh Đèn Ấm Đêm Đông", "https://images.unsplash.com/photo-1513297887119-d46091b24bfa?auto=format&fit=crop&w=1920&q=85", "winter_xmas"),
-            SmartWallpaperItem("wi8", "Dãy Alps Tuyết Phủ", "https://images.unsplash.com/photo-1454496522488-7a8e488e8606?auto=format&fit=crop&w=1920&q=85", "winter_xmas")
+            SmartWallpaperItem("wi1", "Cực Quang Đêm Đông", "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi2", "Hồ Tuyết Nắng Vàng Alps", "https://images.unsplash.com/photo-1517299321609-52687d1bc55a?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi3", "Đỉnh Núi Tuyết Trắng", "https://images.unsplash.com/photo-1483921020237-2ff51e8e4b22?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi4", "Hồ Băng Hoàng Hôn Đông", "https://images.unsplash.com/photo-1491002052546-bf38f186af56?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi5", "Thung Lũng Tuyết Trắng Nắng Mai", "https://images.unsplash.com/photo-1548777123-e216912df7d8?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi6", "Rừng Tuyết Trắng Bình Minh", "https://images.unsplash.com/photo-1478265409131-1f65c88f965c?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi7", "Đỉnh Tuyết Xanh Ngọc Bích", "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1920&q=90", "winter_xmas"),
+            SmartWallpaperItem("wi8", "Dãy Alps Tuyết Phủ", "https://images.unsplash.com/photo-1454496522488-7a8e488e8606?auto=format&fit=crop&w=1920&q=90", "winter_xmas")
         ),
         "night_ambient" to listOf(
-            SmartWallpaperItem("ni1", "Đêm Cực Quang Xanh Ngọc", "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni2", "Dải Ngân Hà Đêm Khuya", "https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni3", "Hồ Tĩnh Lặng Chạng Vạng", "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni4", "Bầu Trời Sao Núi Đêm", "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni5", "Thành Phố Lung Linh Về Đêm", "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni6", "Cực Quang Xanh Tím Bắc Cực", "https://images.unsplash.com/photo-1483347756197-71ef80e95f73?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni7", "Trăng Sáng Đỉnh Núi Yên Bình", "https://images.unsplash.com/photo-1475274047050-1d0c0975c63e?auto=format&fit=crop&w=1920&q=85", "night_ambient"),
-            SmartWallpaperItem("ni8", "Đêm Sao Rừng Thông Tĩnh Lặng", "https://images.unsplash.com/photo-1507400492013-162706c8c05e?auto=format&fit=crop&w=1920&q=85", "night_ambient")
+            SmartWallpaperItem("ni1", "Đêm Cực Quang Xanh Ngọc", "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni2", "Bờ Biển Xanh Chạng Vạng", "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni3", "Hồ Tĩnh Lặng Chạng Vạng", "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni4", "Bầu Trời Sao Núi Đêm", "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni5", "Thành Phố Lung Linh Về Đêm", "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni6", "Cực Quang Xanh Tím Bắc Cực", "https://images.unsplash.com/photo-1483347756197-71ef80e95f73?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni7", "Đường Chân Trời Ánh Vàng", "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1920&q=90", "night_ambient"),
+            SmartWallpaperItem("ni8", "Cực Quang Đỉnh Núi Xanh Lam", "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1920&q=90", "night_ambient")
         )
     )
 
