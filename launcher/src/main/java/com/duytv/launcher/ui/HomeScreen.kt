@@ -737,6 +737,130 @@ private val ROYAL_CAPSULE_BORDER = Brush.verticalGradient(
 )
 
 @Composable
+private fun ClassicTearOffCalendarCard(
+    holiday: LunarCalendar.HolidayCountdown,
+    modifier: Modifier = Modifier
+) {
+    val headerColor = when (holiday.label) {
+        "NOEL" -> Color(0xFFB91C1C)
+        "TẾT DƯƠNG LỊCH" -> Color(0xFF1D4ED8)
+        "TẾT ÂM LỊCH" -> Color(0xFF991B1B)
+        "QUỐC KHÁNH", "30/4" -> Color(0xFFB91C1C)
+        else -> Color(0xFF92400E)
+    }
+    val numberColor = when (holiday.label) {
+        "NOEL", "TẾT ÂM LỊCH", "QUỐC KHÁNH", "30/4" -> Color(0xFF991B1B)
+        "TẾT DƯƠNG LỊCH" -> Color(0xFF1E3A8A)
+        else -> Color(0xFF78350F)
+    }
+    val shortTitle = when (holiday.label) {
+        "TẾT DƯƠNG LỊCH" -> "TẾT DƯƠNG"
+        "TẾT ÂM LỊCH" -> "TẾT ÂM LỊCH"
+        else -> holiday.label
+    }
+    val shortDate = holiday.targetDateText.substringBeforeLast("/")
+
+    Box(
+        modifier = modifier
+            .width(106.dp)
+            .height(106.dp)
+    ) {
+        // Bottom stacked paper shadow layer (authentic tear-off block edge)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 4.dp, start = 2.dp, end = 2.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFFD6CBB5))
+                .border(0.6.dp, Color(0x88927B58), RoundedCornerShape(10.dp))
+        )
+        // Main front tear-off paper sheet
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 4.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFFDF8EE), Color(0xFFF6ECDA))
+                    )
+                )
+                .border(0.9.dp, Color(0xAAD4AF37), RoundedCornerShape(10.dp)),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Top colored header strip with two metallic gold binding rings
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerColor)
+                    .padding(top = 5.dp, bottom = 5.dp, start = 4.dp, end = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    repeat(2) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(ROYAL_GOLD)
+                                .border(0.8.dp, Color(0xFF451A03), CircleShape)
+                        )
+                    }
+                }
+                Text(
+                    text = shortTitle,
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(top = 8.dp)
+                )
+            }
+            // Perforated tear line
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Color(0x3378350F))
+            )
+            // Giant bold countdown number
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = if (holiday.daysRemaining == 0) "NAY" else "${holiday.daysRemaining}",
+                    color = numberColor,
+                    fontSize = if (holiday.daysRemaining == 0) 24.sp else 36.sp,
+                    fontWeight = FontWeight.Black,
+                    lineHeight = 36.sp,
+                    letterSpacing = (-1).sp
+                )
+                Text(
+                    text = if (holiday.daysRemaining == 0) "HÔM NAY · $shortDate" else "CÒN ${holiday.daysRemaining} NGÀY · $shortDate",
+                    color = Color(0xFF4B3D2A),
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ClockAndCalendarHeader(
     seasonalTheme: LunarCalendar.SeasonalThemeSpec,
     modifier: Modifier = Modifier
@@ -744,7 +868,6 @@ private fun ClockAndCalendarHeader(
     var currentTimeString by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
     var solarDateString by remember { mutableStateOf(LunarCalendar.getTodaySolarString()) }
     var lunarDateString by remember { mutableStateOf(LunarCalendar.getTodayLunarString()) }
-    var greetingString by remember { mutableStateOf(LunarCalendar.getGreetingString()) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -752,102 +875,96 @@ private fun ClockAndCalendarHeader(
             currentTimeString = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
             solarDateString = LunarCalendar.getTodaySolarString()
             lunarDateString = LunarCalendar.getTodayLunarString()
-            greetingString = LunarCalendar.getGreetingString()
             val delayMs = (60_000L - (System.currentTimeMillis() % 60_000L)).coerceAtLeast(1_000L)
             delay(delayMs)
         }
     }
 
-    Row(
+    Column(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "DUY",
                     color = Color(0xFFE50914),
-                    fontSize = 24.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 1.sp
+                    letterSpacing = 1.sp,
+                    style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
                 Text(
                     text = "TV",
                     color = Color(0xFF38BDF8),
-                    fontSize = 24.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Black,
+                    letterSpacing = 1.sp,
+                    style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0x700A0F1C))
+                    .border(0.8.dp, ROYAL_GOLD.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (seasonalTheme.effectiveSeason == LunarCalendar.SeasonMode.OFF) {
+                        "4K CINEMA"
+                    } else {
+                        seasonalTheme.badgeText
+                    },
+                    color = ROYAL_GOLD,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 1.sp
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0x700A0F1C))
-                        .border(0.8.dp, ROYAL_GOLD.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = if (seasonalTheme.effectiveSeason == LunarCalendar.SeasonMode.OFF) {
-                            "4K CINEMA"
-                        } else {
-                            seasonalTheme.badgeText
-                        },
-                        color = ROYAL_GOLD,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                }
             }
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = seasonalTheme.greetingHint?.let { "$greetingString · $it" } ?: greetingString,
-                color = Color(0xFFEAE3D2),
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.2.sp,
-                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-            )
         }
 
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .height(40.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, ROYAL_GOLD.copy(alpha = 0.65f), Color.Transparent)
-                    )
-                )
-        )
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             Text(
                 text = currentTimeString,
                 color = Color.White,
-                fontSize = 44.sp,
+                fontSize = 58.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-1).sp,
+                letterSpacing = (-1.5).sp,
+                lineHeight = 58.sp,
                 style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
             )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column {
+            Box(
+                modifier = Modifier
+                    .width(1.2.dp)
+                    .height(44.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, ROYAL_GOLD.copy(alpha = 0.75f), Color.Transparent)
+                        )
+                    )
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = solarDateString,
                     color = Color(0xFFF8FAFC),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.6.sp,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp,
                     style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = lunarDateString,
                     color = ROYAL_GOLD,
-                    fontSize = 11.5.sp,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.3.sp,
                     style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
             }
@@ -1568,31 +1685,22 @@ fun HomeScreen() {
             )
         }
 
-        // === ROYAL HOLIDAY COUNTDOWN BAR (ĐẾM NGƯỢC NOEL · TẾT DƯƠNG LỊCH · TẾT ÂM LỊCH SANG TRỌNG) ===
+        // === CLASSIC TEAR-OFF HOLIDAY CALENDARS (TỜ LỊCH XÉ CỔ ĐIỂN: NOEL · TẾT DƯƠNG · TẾT ÂM LỊCH) ===
         if (layoutMode != LauncherLayoutMode.FAMILY_SENIOR) {
             val upcomingHolidays = remember(currentDayOfYear, currentYear) {
                 LunarCalendar.getUpcomingHolidays(limit = 3)
             }
-            val holidayPillInteraction = remember { MutableInteractionSource() }
-            val holidayPillFocused by holidayPillInteraction.collectIsFocusedAsState()
-            val holidayPillShape = RoundedCornerShape(18.dp)
+            val holidayRowInteraction = remember { MutableInteractionSource() }
+            val holidayRowFocused by holidayRowInteraction.collectIsFocusedAsState()
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 16.dp, top = 62.dp)
-                    .clip(holidayPillShape)
-                    .background(
-                        if (holidayPillFocused) Brush.horizontalGradient(
-                            listOf(Color(0xAA1E293B), Color(0xAA3B2F12))
-                        ) else ROYAL_OBSIDIAN_BG
-                    )
-                    .border(
-                        width = if (holidayPillFocused) 1.3.dp else 0.85.dp,
-                        brush = if (holidayPillFocused) Brush.horizontalGradient(
-                            listOf(ROYAL_GOLD, Color.White, ROYAL_GOLD)
-                        ) else ROYAL_GOLD_BORDER,
-                        shape = holidayPillShape
-                    )
+                    .padding(end = 16.dp, top = 58.dp)
+                    .graphicsLayer {
+                        val s = if (holidayRowFocused) 1.03f else 1f
+                        scaleX = s
+                        scaleY = s
+                    }
                     .onPreviewKeyEvent { ev ->
                         if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
                             if (ev.type == KeyEventType.KeyUp) {
@@ -1605,48 +1713,19 @@ fun HomeScreen() {
                             true
                         } else false
                     }
-                    .clickable(interactionSource = holidayPillInteraction, indication = null) {
+                    .clickable(interactionSource = holidayRowInteraction, indication = null) {
                         val summary = upcomingHolidays.joinToString("  •  ") { h ->
                             val cd = if (h.daysRemaining == 0) "Hôm nay" else "còn ${h.daysRemaining} ngày"
                             "${h.label}: ${h.targetDateText} ($cd)"
                         }
                         Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
                     }
-                    .focusable(interactionSource = holidayPillInteraction)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .focusable(interactionSource = holidayRowInteraction),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                upcomingHolidays.forEachIndexed { idx, holiday ->
-                    if (idx > 0) {
-                        Text(
-                            text = "◆",
-                            color = ROYAL_GOLD.copy(alpha = 0.55f),
-                            fontSize = 7.sp
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = holiday.label,
-                            color = Color(0xFFEAE3D2),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.7.sp,
-                            maxLines = 1,
-                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-                        )
-                        Text(
-                            text = if (holiday.daysRemaining == 0) "Hôm nay" else "${holiday.daysRemaining} ngày",
-                            color = Color(holiday.accentHex),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-                        )
-                    }
+                upcomingHolidays.forEach { holiday ->
+                    ClassicTearOffCalendarCard(holiday = holiday)
                 }
             }
         }
@@ -1656,86 +1735,6 @@ fun HomeScreen() {
         // =========================================================================
         when (layoutMode) {
             LauncherLayoutMode.CINEMA_GLASS -> {
-                // --- TOP-SHELF CINEMA SPOTLIGHT (APPLE tvOS 26 + DISPATCH) ---
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 16.dp, end = 16.dp, top = 76.dp)
-                        .fillMaxWidth(0.74f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0x700A0F1C))
-                                .border(
-                                    0.85.dp,
-                                    ROYAL_GOLD.copy(alpha = 0.72f),
-                                    RoundedCornerShape(20.dp)
-                                )
-                                .padding(horizontal = 11.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = spotlightSpec.eyebrow,
-                                color = ROYAL_GOLD,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.9.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-                            )
-                        }
-                    }
-                    Text(
-                        text = spotlightSpec.headline,
-                        color = Color.White,
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = (-0.5).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(CRYSTAL_GLASS_IDLE_BG)
-                                .border(
-                                    1.dp,
-                                    CRYSTAL_GLASS_IDLE_BORDER,
-                                    RoundedCornerShape(18.dp)
-                                )
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = spotlightSpec.ctaLabel,
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-                            )
-                        }
-                        Text(
-                            text = spotlightSpec.subtitle,
-                            color = Color.White.copy(alpha = 0.92f),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
-                        )
-                    }
-                }
-
                 // --- 3 HÀNG KÍNH NỔI FULL 100% CHIỀU NGANG MÀN HÌNH (EDGE-TO-EDGE) ---
                 Column(
                     modifier = Modifier
