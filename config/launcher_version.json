@@ -1,7 +1,7 @@
 {
-  "versionCode": 14,
-  "versionName": "2.3.2",
+  "versionCode": 15,
+  "versionName": "2.3.3",
   "sha256": "C84E5AEA5672185C0BBB43FFF6B013C7F40E30FE26D90A549AB89EE11E06DB60",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.47-build-189/DuyLauncher-Latest.apk",
-  "releaseNotes": "DuyLauncher v2.3.2: Thanh đếm ngược ngày lễ hoàng kim (Noel, Tết Dương Lịch, Tết Âm Lịch) thay chữ rườm rà, bỏ thẻ Ẩn/Hiện App khỏi dock đáy (dùng icon mắt góc trên phải / giữ OK / phím xanh), tinh chỉnh viền vàng champagne sang trọng quý phái."
+  "releaseNotes": "DuyLauncher v2.3.3: Tờ lịch xé cổ điển đếm ngược Noel/Tết Dương/Tết Âm Lịch cỡ lớn, đồng hồ & lịch âm/dương bố cục thoáng to rõ, xóa sạch chữ spotlight rườm rà."
 }
