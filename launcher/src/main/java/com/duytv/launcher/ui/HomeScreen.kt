@@ -94,8 +94,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
@@ -103,6 +105,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -693,6 +696,32 @@ private fun SeasonalParticleOverlay(
     }
 }
 
+private val CRYSTAL_TEXT_SHADOW = Shadow(
+    color = Color(0xB8000000),
+    offset = Offset(0f, 1.5f),
+    blurRadius = 6f
+)
+
+private val CRYSTAL_GLASS_IDLE_BG = Brush.verticalGradient(
+    colors = listOf(Color(0x46FFFFFF), Color(0x200C1628), Color(0x3608101E))
+)
+
+private val CRYSTAL_GLASS_FOCUS_BG = Brush.verticalGradient(
+    colors = listOf(Color(0x7038BDF8), Color(0x5A1E3A8A))
+)
+
+private val CRYSTAL_GLASS_LIVE_BG = Brush.verticalGradient(
+    colors = listOf(Color(0x52EF4444), Color(0x3A1E1B2E))
+)
+
+private val CRYSTAL_GLASS_IDLE_BORDER = Brush.verticalGradient(
+    colors = listOf(Color(0x88FFFFFF), Color(0x22FFFFFF))
+)
+
+private val CRYSTAL_GLASS_FOCUS_BORDER = Brush.verticalGradient(
+    colors = listOf(Color.White, Color(0xFF7DD3FC))
+)
+
 @Composable
 private fun ClockAndCalendarHeader(
     seasonalTheme: LunarCalendar.SeasonalThemeSpec,
@@ -760,9 +789,10 @@ private fun ClockAndCalendarHeader(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = seasonalTheme.greetingHint?.let { "$greetingString · $it" } ?: greetingString,
-                color = Color.White.copy(alpha = 0.78f),
+                color = Color.White.copy(alpha = 0.90f),
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
             )
         }
 
@@ -770,7 +800,7 @@ private fun ClockAndCalendarHeader(
             modifier = Modifier
                 .width(1.dp)
                 .height(40.dp)
-                .background(Color(0x33FFFFFF))
+                .background(Color(0x55FFFFFF))
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -779,7 +809,8 @@ private fun ClockAndCalendarHeader(
                 color = Color.White,
                 fontSize = 44.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = (-1).sp
+                letterSpacing = (-1).sp,
+                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
             )
             Spacer(modifier = Modifier.width(14.dp))
             Column {
@@ -787,14 +818,16 @@ private fun ClockAndCalendarHeader(
                     text = solarDateString,
                     color = Color.White,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = lunarDateString,
-                    color = Color(0xFFFBBF24),
+                    color = Color(0xFFFDE047),
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                 )
             }
         }
@@ -817,9 +850,7 @@ fun HomeScreen() {
         val totalRamMb = if (mi.totalMem > 0) mi.totalMem / (1024 * 1024) else 2048L
         am?.isLowRamDevice == true || totalRamMb <= 2400L
     }
-    val wallpaperDecodeSize = remember(isLowRamDevice) {
-        if (isLowRamDevice) Size(1280, 720) else Size(1920, 1080)
-    }
+    val wallpaperDecodeSize = remember { Size(1920, 1080) }
     var wallpaperCatalog by remember { mutableStateOf(SmartWallpaperEngine.loadCachedCatalog(context)) }
     var dailyBingWallpapers by remember { mutableStateOf(SmartWallpaperEngine.loadCachedBingDaily(context)) }
     var rotateInterval by remember { mutableStateOf(SmartWallpaperEngine.getRotateInterval(context)) }
@@ -1064,7 +1095,7 @@ fun HomeScreen() {
                     ImageRequest.Builder(context)
                         .data(nextItem.url)
                         .size(wallpaperDecodeSize)
-                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .bitmapConfig(Bitmap.Config.ARGB_8888)
                         .allowHardware(false)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1292,7 +1323,7 @@ fun HomeScreen() {
                     .error(offlineFallbackRes)
                     .fallback(offlineFallbackRes)
                     .size(wallpaperDecodeSize)
-                    .bitmapConfig(Bitmap.Config.RGB_565)
+                    .bitmapConfig(Bitmap.Config.ARGB_8888)
                     .allowHardware(false)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1331,29 +1362,18 @@ fun HomeScreen() {
             }
         }
 
-        // Gradient Cinema Vignette + Monet Dynamic Ambient Glow (GPU thuần 60fps, không blur nặng RAM)
+        // Crystal Daylight Cinema Scrim (giữ 85-90% ảnh nền 4K sáng trong trẻo, không phủ đỏ/đen u ám)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            Color(seasonalTheme.topTintHex).copy(alpha = 0.58f),
-                            Color(seasonalTheme.midTintHex).copy(alpha = 0.45f),
-                            Color(0xE0060B16)
-                        )
-                    )
-                )
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(spotlightSpec.glowColorHex).copy(alpha = 0.34f),
-                            Color.Transparent,
-                            Color(0x55060B16)
+                        colorStops = arrayOf(
+                            0.00f to Color(0x4D040914),
+                            0.20f to Color.Transparent,
+                            0.52f to Color.Transparent,
+                            0.76f to Color(0x38060C1A),
+                            1.00f to Color(0x7A060C1A)
                         )
                     )
                 )
@@ -1377,10 +1397,10 @@ fun HomeScreen() {
                 .align(Alignment.TopEnd)
                 .padding(end = 44.dp, top = 20.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(Color(0x400B1324))
+                .background(CRYSTAL_GLASS_IDLE_BG)
                 .border(
                     width = 1.dp,
-                    brush = Brush.verticalGradient(listOf(Color(0x88FFFFFF), Color(0x22FFFFFF))),
+                    brush = CRYSTAL_GLASS_IDLE_BORDER,
                     shape = RoundedCornerShape(24.dp)
                 )
                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1544,10 +1564,10 @@ fun HomeScreen() {
                 Row(
                     modifier = Modifier
                         .clip(wpPillShape)
-                        .background(if (srcPillFocused) Color(0xCC0F766E) else Color(0x520B1324))
+                        .background(if (srcPillFocused) Color(0x880F766E) else Color(0x300B1324))
                         .border(
                             width = if (srcPillFocused) 1.5.dp else 0.8.dp,
-                            color = if (srcPillFocused) Color(0xFF5EEAD4) else Color(0x44FFFFFF),
+                            color = if (srcPillFocused) Color(0xFF5EEAD4) else Color(0x66FFFFFF),
                             shape = wpPillShape
                         )
                         .onPreviewKeyEvent { ev ->
@@ -1583,10 +1603,10 @@ fun HomeScreen() {
                 Row(
                     modifier = Modifier
                         .clip(wpPillShape)
-                        .background(if (wpPillFocused) Color(0xCC1E3A8A) else Color(0x520B1324))
+                        .background(if (wpPillFocused) Color(0x881E3A8A) else Color(0x300B1324))
                         .border(
                             width = if (wpPillFocused) 1.5.dp else 0.8.dp,
-                            color = if (wpPillFocused) Color(0xFF7DD3FC) else Color(0x44FFFFFF),
+                            color = if (wpPillFocused) Color(0xFF7DD3FC) else Color(0x66FFFFFF),
                             shape = wpPillShape
                         )
                         .onPreviewKeyEvent { ev ->
@@ -1682,7 +1702,8 @@ fun HomeScreen() {
                         fontWeight = FontWeight.Black,
                         letterSpacing = (-0.5).sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1691,10 +1712,10 @@ fun HomeScreen() {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color.White.copy(alpha = 0.16f))
+                                .background(CRYSTAL_GLASS_IDLE_BG)
                                 .border(
                                     1.dp,
-                                    Brush.verticalGradient(listOf(Color(0xAAFFFFFF), Color(0x28FFFFFF))),
+                                    CRYSTAL_GLASS_IDLE_BORDER,
                                     RoundedCornerShape(18.dp)
                                 )
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1703,16 +1724,18 @@ fun HomeScreen() {
                                 text = spotlightSpec.ctaLabel,
                                 color = Color.White,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
+                                fontWeight = FontWeight.ExtraBold,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                             )
                         }
                         Text(
                             text = spotlightSpec.subtitle,
-                            color = Color.White.copy(alpha = 0.78f),
+                            color = Color.White.copy(alpha = 0.92f),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                         )
                     }
                 }
@@ -1802,10 +1825,10 @@ fun HomeScreen() {
                                     .fillMaxWidth()
                                     .height(74.dp)
                                     .clip(RoundedCornerShape(16.dp))
-                                    .background(Color(0x880B1324))
+                                    .background(CRYSTAL_GLASS_IDLE_BG)
                                     .border(
                                         1.dp,
-                                        Brush.verticalGradient(listOf(Color(0x66FFFFFF), Color(0x18FFFFFF))),
+                                        CRYSTAL_GLASS_IDLE_BORDER,
                                         RoundedCornerShape(16.dp)
                                     )
                                     .clickable { reloadSportsAsync(showToast = true) }
@@ -2456,11 +2479,7 @@ fun TvChannelCard(
         }
     }
 
-    val bgBrush = if (isFocused) {
-        Brush.verticalGradient(colors = listOf(Color(0xEE1E3254), Color(0xE80E1A30)))
-    } else {
-        Brush.verticalGradient(colors = listOf(Color(0xB80E1628), Color(0xB0090E1B)))
-    }
+    val bgBrush = if (isFocused) CRYSTAL_GLASS_FOCUS_BG else CRYSTAL_GLASS_IDLE_BG
 
     val cardShape = RoundedCornerShape(16.dp)
     var modifier = Modifier
@@ -2481,13 +2500,11 @@ fun TvChannelCard(
             .background(brush = bgBrush)
             .border(
                 width = if (isFocused) 2.2.dp else if (isLastWatched) 1.4.dp else 1.dp,
-                brush = Brush.verticalGradient(
-                    when {
-                        isFocused -> listOf(Color.White, Color(0xFF7DD3FC))
-                        isLastWatched -> listOf(Color(0xFFFDE047), Color(0x66F59E0B))
-                        else -> listOf(Color(0x77FFFFFF), Color(0x16FFFFFF))
-                    }
-                ),
+                brush = when {
+                    isFocused -> CRYSTAL_GLASS_FOCUS_BORDER
+                    isLastWatched -> Brush.verticalGradient(listOf(Color(0xFFFDE047), Color(0x66F59E0B)))
+                    else -> CRYSTAL_GLASS_IDLE_BORDER
+                },
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
@@ -2537,7 +2554,9 @@ fun TvChannelCard(
     ) {
         // Giữ khoảng thở sạch chuẩn Apple tvOS — không đặt badge chồng đè lên logo VTV/SCTV
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (isFocused) 1.0f else 0.84f },
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -2663,9 +2682,9 @@ fun FootballMatchCardItem(
     }
 
     val bgBrush = when {
-        isFocused -> Brush.verticalGradient(colors = listOf(Color(0xEE1E3A8A), Color(0xE80F172A)))
-        status == MatchLiveStatus.LIVE -> Brush.verticalGradient(colors = listOf(Color(0xCC3B1117), Color(0xC00E1320)))
-        else -> Brush.verticalGradient(colors = listOf(Color(0xB8111D33), Color(0xB0090F1D)))
+        isFocused -> CRYSTAL_GLASS_FOCUS_BG
+        status == MatchLiveStatus.LIVE -> CRYSTAL_GLASS_LIVE_BG
+        else -> CRYSTAL_GLASS_IDLE_BG
     }
 
     val cardShape = RoundedCornerShape(16.dp)
@@ -2682,13 +2701,11 @@ fun FootballMatchCardItem(
             .background(brush = bgBrush)
             .border(
                 width = if (isFocused) 2.2.dp else 1.dp,
-                brush = Brush.verticalGradient(
-                    when {
-                        isFocused -> listOf(Color.White, Color(0xFFFBBF24))
-                        status == MatchLiveStatus.LIVE -> listOf(Color(0xCCEF4444), Color(0x28EF4444))
-                        else -> listOf(Color(0x77FFFFFF), Color(0x16FFFFFF))
-                    }
-                ),
+                brush = when {
+                    isFocused -> Brush.verticalGradient(listOf(Color.White, Color(0xFFFDE047)))
+                    status == MatchLiveStatus.LIVE -> Brush.verticalGradient(listOf(Color(0xB8F87171), Color(0x33EF4444)))
+                    else -> CRYSTAL_GLASS_IDLE_BORDER
+                },
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
@@ -2737,7 +2754,9 @@ fun FootballMatchCardItem(
             .padding(horizontal = 9.dp, vertical = 5.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (isFocused) 1.0f else 0.86f },
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // Top Row: Live/Time Badge + Server Count / BLV
@@ -2942,21 +2961,10 @@ fun AppCardItem(
     Box(
         modifier = modifier
             .clip(cardShape)
-            .background(
-                if (app.packageName == "com.google.android.youtube.tv") {
-                    if (isFocused) Color.White else Color.White.copy(alpha = 0.92f)
-                } else if (isFocused) {
-                    Color(app.cardColor).copy(alpha = 0.96f)
-                } else {
-                    Color(app.cardColor).copy(alpha = 0.78f)
-                }
-            )
+            .background(brush = if (isFocused) CRYSTAL_GLASS_FOCUS_BG else CRYSTAL_GLASS_IDLE_BG)
             .border(
                 width = if (isFocused) 2.2.dp else 1.dp,
-                brush = Brush.verticalGradient(
-                    if (isFocused) listOf(Color.White, Color(0xFF7DD3FC))
-                    else listOf(Color(0x77FFFFFF), Color(0x18FFFFFF))
-                ),
+                brush = if (isFocused) CRYSTAL_GLASS_FOCUS_BORDER else CRYSTAL_GLASS_IDLE_BORDER,
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
@@ -3004,153 +3012,186 @@ fun AppCardItem(
             .focusable(interactionSource = interactionSource),
         contentAlignment = Alignment.Center
     ) {
-        when (app.packageName) {
-            "com.duytv.app" -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "DUY",
-                            color = Color(0xFFE50914),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "TV",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF38BDF8).copy(alpha = 0.2f))
-                            .border(0.8.dp, Color(0xFF38BDF8), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = if (isFocused) 1.0f else 0.82f },
+            contentAlignment = Alignment.Center
+        ) {
+            when (app.packageName) {
+                "com.duytv.app" -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Text(
-                            text = "4K CINEMA",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "DUY",
+                                color = Color(0xFFFF3B45),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
+                            )
+                            Text(
+                                text = "TV",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Black,
+                                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFF38BDF8).copy(alpha = 0.22f))
+                                .border(0.8.dp, Color(0xAA7DD3FC), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "4K CINEMA",
+                                color = Color(0xFFE0F2FE),
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
-            }
 
-            "com.google.android.youtube.tv" -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 30.dp, height = 22.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(Color(0xFFFF0000)),
-                        contentAlignment = Alignment.Center
+                "com.google.android.youtube.tv" -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "YouTube",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "YouTube",
-                        color = Color(0xFF1E293B),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            "com.quang.monstertv" -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = "Viet", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
-                        Text(text = "Mi", color = Color(0xFF10B981), fontSize = 18.sp, fontWeight = FontWeight.Black)
-                        Text(text = "TV", color = Color(0xFFEF4444), fontSize = 18.sp, fontWeight = FontWeight.Black)
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "TRUYỀN HÌNH",
-                        color = Color.White.copy(alpha = 0.7f),
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-
-            "com.sports.tv" -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFEF4444))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 30.dp, height = 22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFFF0000).copy(alpha = if (isFocused) 1f else 0.88f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "YouTube",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "LIVE SPORT",
+                            text = "YouTube",
                             color = Color.White,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
+                }
+
+                "com.netflix.ninja" -> {
                     Text(
-                        text = "STREAM",
-                        color = Color(0xFFFBBF24),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Black
+                        text = "NETFLIX",
+                        color = Color(0xFFE50914),
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.5.sp,
+                        style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
                     )
                 }
-            }
 
-            else -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(5.dp)
-                ) {
-                    if (app.iconBitmap != null) {
-                        Image(
-                            bitmap = app.iconBitmap,
-                            contentDescription = app.label,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Tv,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp)
+                "com.quang.monstertv" -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(text = "Viet", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW))
+                            Text(text = "Mi", color = Color(0xFF10B981), fontSize = 18.sp, fontWeight = FontWeight.Black, style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW))
+                            Text(text = "TV", color = Color(0xFFEF4444), fontSize = 18.sp, fontWeight = FontWeight.Black, style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW))
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "TRUYỀN HÌNH",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(3.dp))
+                "com.sports.tv" -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFFEF4444).copy(alpha = 0.88f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "LIVE SPORT",
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "STREAM",
+                            color = Color(0xFFFDE047),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
+                        )
+                    }
+                }
 
-                    Text(
-                        text = app.label,
-                        color = Color.White,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                else -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(5.dp)
+                    ) {
+                        if (app.iconBitmap != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = app.iconBitmap,
+                                    contentDescription = app.label,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Tv,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(3.dp))
+
+                        Text(
+                            text = app.label,
+                            color = Color.White,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
+                        )
+                    }
                 }
             }
         }
@@ -3174,7 +3215,7 @@ fun ManageAppsVisibilityCard(
         if (isFocused) onFocused()
     }
 
-    val cardShape = RoundedCornerShape(13.dp)
+    val cardShape = RoundedCornerShape(16.dp)
     Box(
         modifier = Modifier
             .width(138.dp)
@@ -3185,11 +3226,19 @@ fun ManageAppsVisibilityCard(
             }
             .clip(cardShape)
             .background(
-                if (isFocused) Color(0xFF065F46) else Color(0xFF0F172A).copy(alpha = 0.85f)
+                brush = if (isFocused) {
+                    Brush.verticalGradient(listOf(Color(0x7010B981), Color(0x5A065F46)))
+                } else {
+                    CRYSTAL_GLASS_IDLE_BG
+                }
             )
             .border(
                 width = if (isFocused) 2.2.dp else 1.dp,
-                color = if (isFocused) Color(0xFF34D399) else Color(0x5534D399),
+                brush = if (isFocused) {
+                    Brush.verticalGradient(listOf(Color.White, Color(0xFF34D399)))
+                } else {
+                    CRYSTAL_GLASS_IDLE_BORDER
+                },
                 shape = cardShape
             )
             .onPreviewKeyEvent { keyEvent ->
@@ -3221,7 +3270,8 @@ fun ManageAppsVisibilityCard(
                 color = Color.White,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                style = TextStyle(shadow = CRYSTAL_TEXT_SHADOW)
             )
         }
     }

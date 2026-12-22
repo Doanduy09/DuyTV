@@ -43,20 +43,22 @@ class MainActivity : ComponentActivity() {
         try {
             // Dọn sạch Coil disk cache cũ (1 lần duy nhất khi nâng cấp logo bundled) để không còn ảnh removed.png của Imgur
             val cachePrefs = getSharedPreferences("duytv_launcher_prefs", Context.MODE_PRIVATE)
-            if (cachePrefs.getInt("logo_cache_epoch", 0) < 3) {
+            if (cachePrefs.getInt("logo_cache_epoch", 0) < 4) {
                 java.io.File(cacheDir, "image_cache").deleteRecursively()
-                // Xóa raw_m3u cache cũ để nạp ngay 15 kênh SCTV mới ngay lần mở đầu tiên
+                java.io.File(cacheDir, "wallpaper_cache").deleteRecursively()
+                java.io.File(cacheDir, "wallpapers_catalog_v22.json").delete()
+                // Xóa raw_m3u cache cũ để nạp ngay 15 kênh SCTV mới & hình nền 4K sáng nét 32-bit
                 getSharedPreferences("duytv_launcher_m3u_cache", Context.MODE_PRIVATE).edit().clear().apply()
-                cachePrefs.edit().putInt("logo_cache_epoch", 3).apply()
+                cachePrefs.edit().putInt("logo_cache_epoch", 4).apply()
             }
             val imageLoader = coil.ImageLoader.Builder(applicationContext)
                 .allowHardware(false)
-                .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
                 .crossfade(false)
                 .respectCacheHeaders(false)
                 .memoryCache {
                     coil.memory.MemoryCache.Builder(applicationContext)
-                        .maxSizeBytes(10 * 1024 * 1024)
+                        .maxSizeBytes(18 * 1024 * 1024)
                         .build()
                 }
                 .diskCache {

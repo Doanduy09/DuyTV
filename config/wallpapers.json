@@ -1,7 +1,7 @@
 {
-  "version": "2.2.0",
-  "updated_at": "2026-12-21",
-  "note": "Bộ sưu tập 40 màn hình 4K nghệ thuật theo 4 mùa & đêm phòng khách + 8 ảnh đẹp mỗi ngày từ Bing Daily — DuyLauncher v2.2.0 tự động đổi theo mùa hoặc theo ngày mượt mà.",
+  "version": "2.3.0",
+  "updated_at": "2026-12-22",
+  "note": "Bộ sưu tập 40 màn hình 4K tươi sáng theo 4 mùa & đêm phòng khách + 8 ảnh đẹp mỗi ngày từ Bing Daily — DuyLauncher v2.3.0 (32-bit ARGB_8888, Crystal Glass).",
   "daily_bing": [
     {
       "id": "bing_20261221",
@@ -48,210 +48,210 @@
     {
       "id": "sp1",
       "title": "Hoa Anh Đào Nở Rộ",
-      "url": "https://images.unsplash.com/photo-1522383225653-ed111181a951?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1522383225653-ed111181a951?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp2",
       "title": "Anh Đào Bình Minh",
-      "url": "https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1490750967868-88aa4486c946?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp3",
       "title": "Thung Lũng Hoa Xuân",
-      "url": "https://images.unsplash.com/photo-1462275646964-a0e3386b89fa?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1462275646964-a0e3386b89fa?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp4",
       "title": "Đèn Lồng Phố Đêm Tết",
-      "url": "https://images.unsplash.com/photo-1518998053901-5348d3961a04?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1518998053901-5348d3961a04?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp5",
       "title": "Phố Cổ Hội An Đèn Lồng",
-      "url": "https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1559592413-7cec4d0cae2b?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp6",
       "title": "Vườn Hoa Xuân Rực Rỡ",
-      "url": "https://images.unsplash.com/photo-1457530378978-8bac673b8062?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1457530378978-8bac673b8062?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp7",
       "title": "Núi Phú Sĩ & Hoa Anh Đào",
-      "url": "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "sp8",
       "title": "Hoa Đào Nở Sớm Mai",
-      "url": "https://images.unsplash.com/photo-1524413840807-0c3cb6fa808d?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1524413840807-0c3cb6fa808d?auto=format&fit=crop&w=1920&q=90"
     }
   ],
   "summer": [
     {
       "id": "su1",
       "title": "Vịnh Hạ Long Sớm Mai",
-      "url": "https://images.unsplash.com/photo-1528127269322-539801943592?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1528127269322-539801943592?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su2",
       "title": "Biển Xanh Nhiệt Đới",
-      "url": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su3",
       "title": "Vịnh Đảo Xanh Mùa Hạ",
-      "url": "https://images.unsplash.com/photo-1506929562872-bb421503ef21?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1506929562872-bb421503ef21?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su4",
       "title": "Hoàng Hôn Trên Biển",
-      "url": "https://images.unsplash.com/photo-1473496169904-658ba7c44d8a?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1473496169904-658ba7c44d8a?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su5",
       "title": "Ninh Bình Non Nước Hữu Tình",
-      "url": "https://images.unsplash.com/photo-1557750255-c76072a7aad1?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1557750255-c76072a7aad1?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su6",
       "title": "Bờ Biển Ngọc Lam",
-      "url": "https://images.unsplash.com/photo-1505118380757-91f5f5632de0?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1505118380757-91f5f5632de0?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su7",
       "title": "Đảo Xanh Nắng Vàng",
-      "url": "https://images.unsplash.com/photo-1519046904884-53103b34b206?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1519046904884-53103b34b206?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "su8",
       "title": "Thác Nước Rừng Xanh",
-      "url": "https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1432405972618-c60b0225b8f9?auto=format&fit=crop&w=1920&q=90"
     }
   ],
   "autumn": [
     {
       "id": "au1",
       "title": "Rừng Lá Vàng Nắng Thu",
-      "url": "https://images.unsplash.com/photo-1477414348463-c0eb7f1359b6?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1477414348463-c0eb7f1359b6?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au2",
       "title": "Con Đường Mùa Thu",
-      "url": "https://images.unsplash.com/photo-1476820865390-c52aeebb9891?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1476820865390-c52aeebb9891?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au3",
       "title": "Hồ Nước Rừng Thu",
-      "url": "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1508739773434-c26b3d09e071?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au4",
       "title": "Sương Sớm Đồi Lá Đỏ",
-      "url": "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1441974231531-c6227db76b6e?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au5",
       "title": "Ruộng Bậc Thang Mùa Lúa Chín",
-      "url": "https://images.unsplash.com/photo-1509030450996-dd1a26dda07a?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1509030450996-dd1a26dda07a?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au6",
       "title": "Rừng Phong Lá Đỏ Chiều Thu",
-      "url": "https://images.unsplash.com/photo-1507041957456-9c397ce39c97?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1507041957456-9c397ce39c97?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au7",
       "title": "Sương Mù Rừng Thông Đà Lạt",
-      "url": "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "au8",
       "title": "Trăng Rằm Đêm Trung Thu",
-      "url": "https://images.unsplash.com/photo-1532693322450-2cb5c511067d?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1532693322450-2cb5c511067d?auto=format&fit=crop&w=1920&q=90"
     }
   ],
   "winter_xmas": [
     {
       "id": "wi1",
       "title": "Cực Quang Đêm Đông",
-      "url": "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi2",
-      "title": "Rừng Thông Giáng Sinh",
-      "url": "https://images.unsplash.com/photo-1482517967863-00e15c9b44be?auto=format&fit=crop&w=1920&q=85"
+      "title": "Hồ Tuyết Nắng Vàng Alps",
+      "url": "https://images.unsplash.com/photo-1517299321609-52687d1bc55a?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi3",
       "title": "Đỉnh Núi Tuyết Trắng",
-      "url": "https://images.unsplash.com/photo-1483921020237-2ff51e8e4b22?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1483921020237-2ff51e8e4b22?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi4",
       "title": "Hồ Băng Hoàng Hôn Đông",
-      "url": "https://images.unsplash.com/photo-1491002052546-bf38f186af56?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1491002052546-bf38f186af56?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi5",
-      "title": "Ngôi Làng Tuyết Đêm Giáng Sinh",
-      "url": "https://images.unsplash.com/photo-1512389142860-9c449e58a543?auto=format&fit=crop&w=1920&q=85"
+      "title": "Thung Lũng Tuyết Trắng Nắng Mai",
+      "url": "https://images.unsplash.com/photo-1548777123-e216912df7d8?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi6",
       "title": "Rừng Tuyết Trắng Bình Minh",
-      "url": "https://images.unsplash.com/photo-1478265409131-1f65c88f965c?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1478265409131-1f65c88f965c?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi7",
-      "title": "Ánh Đèn Ấm Đêm Đông",
-      "url": "https://images.unsplash.com/photo-1513297887119-d46091b24bfa?auto=format&fit=crop&w=1920&q=85"
+      "title": "Đỉnh Tuyết Xanh Ngọc Bích",
+      "url": "https://images.unsplash.com/photo-1464822759023-fed622ff2c3b?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "wi8",
       "title": "Dãy Alps Tuyết Phủ",
-      "url": "https://images.unsplash.com/photo-1454496522488-7a8e488e8606?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1454496522488-7a8e488e8606?auto=format&fit=crop&w=1920&q=90"
     }
   ],
   "night_ambient": [
     {
       "id": "ni1",
       "title": "Đêm Cực Quang Xanh Ngọc",
-      "url": "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni2",
-      "title": "Dải Ngân Hà Đêm Khuya",
-      "url": "https://images.unsplash.com/photo-1419242902214-272b3f66ee7a?auto=format&fit=crop&w=1920&q=85"
+      "title": "Bờ Biển Xanh Chạng Vạng",
+      "url": "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni3",
       "title": "Hồ Tĩnh Lặng Chạng Vạng",
-      "url": "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1470770841072-f978cf4d019e?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni4",
       "title": "Bầu Trời Sao Núi Đêm",
-      "url": "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni5",
       "title": "Thành Phố Lung Linh Về Đêm",
-      "url": "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni6",
       "title": "Cực Quang Xanh Tím Bắc Cực",
-      "url": "https://images.unsplash.com/photo-1483347756197-71ef80e95f73?auto=format&fit=crop&w=1920&q=85"
+      "url": "https://images.unsplash.com/photo-1483347756197-71ef80e95f73?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni7",
-      "title": "Trăng Sáng Đỉnh Núi Yên Bình",
-      "url": "https://images.unsplash.com/photo-1475274047050-1d0c0975c63e?auto=format&fit=crop&w=1920&q=85"
+      "title": "Đường Chân Trời Ánh Vàng",
+      "url": "https://images.unsplash.com/photo-1514565131-fce0801e5785?auto=format&fit=crop&w=1920&q=90"
     },
     {
       "id": "ni8",
-      "title": "Đêm Sao Rừng Thông Tĩnh Lặng",
-      "url": "https://images.unsplash.com/photo-1507400492013-162706c8c05e?auto=format&fit=crop&w=1920&q=85"
+      "title": "Cực Quang Đỉnh Núi Xanh Lam",
+      "url": "https://images.unsplash.com/photo-1531366936337-7c912a4589a7?auto=format&fit=crop&w=1920&q=90"
     }
   ]
 }
