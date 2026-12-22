@@ -21,28 +21,28 @@ console.log('================================================================\n'
 
 const { syncVietnamEpg } = require('./epg_sync');
 
-// 1. HTTP stream probe với cơ chế Follow Redirect (301, 302, 307, 308)
-function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
+// 1. HTTP stream probe với cơ chế Follow Redirect (301, 302, 307, 308) + bảo toàn finalUrl & redirected
+function probeStream(url, maxRedirects = 4, timeoutMs = 5000, wasRedirected = false) {
     return new Promise((resolve) => {
         if (!url || typeof url !== 'string' || !url.startsWith('http')) {
-            return resolve({ ok: false, error: 'INVALID_URL' });
+            return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'INVALID_URL' });
         }
         const lowerUrl = url.toLowerCase();
         if (lowerUrl.includes('.coin') || lowerUrl.includes('vnns.net') || lowerUrl.includes('freem3u.xyz') ||
             lowerUrl.includes('error.mp4') || lowerUrl.includes('vmttv.dpdns.org') ||
             lowerUrl.includes('bsod999cuteptgyoutuber') || lowerUrl.includes('sctvonline.vn') ||
             lowerUrl.includes('/manifest/sctv15/') || lowerUrl.includes('/manifest/sctv17/') || lowerUrl.includes('/manifest/sctv22/')) {
-            return resolve({ ok: false, error: 'BLACK_LISTED_DOMAIN' });
+            return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'BLACK_LISTED_DOMAIN' });
         }
         if (maxRedirects < 0) {
-            return resolve({ ok: false, error: 'TOO_MANY_REDIRECTS' });
+            return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'TOO_MANY_REDIRECTS' });
         }
 
         let client;
         try {
             client = url.startsWith('https') ? https : http;
         } catch {
-            return resolve({ ok: false, error: 'PROTOCOL_ERROR' });
+            return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'PROTOCOL_ERROR' });
         }
 
         const start = Date.now();
@@ -56,7 +56,7 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
             resolved = true;
             if (hardTimer) clearTimeout(hardTimer);
             try { req.destroy(); } catch {}
-            resolve(result);
+            resolve({ finalUrl: url, redirected: wasRedirected, ...result });
         };
 
         const req = client.get(url, {
@@ -77,9 +77,9 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
                     if (!targetLoc.startsWith('http')) {
                         targetLoc = new URL(targetLoc, url).href;
                     }
-                    return probeStream(targetLoc, maxRedirects - 1, timeoutMs).then(resolve);
+                    return probeStream(targetLoc, maxRedirects - 1, timeoutMs, true).then(resolve);
                 } catch {
-                    return resolve({ ok: false, error: 'BAD_REDIRECT_LOCATION' });
+                    return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'BAD_REDIRECT_LOCATION' });
                 }
             }
 
@@ -89,7 +89,7 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000) {
             const isHtml = ct.includes('text/html');
 
             if (!ok || isHtml) {
-                return finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, error: isHtml ? 'HTML_NOT_STREAM' : `HTTP ${res.statusCode}` });
+                return finish({ ok: false, status: res.statusCode, latency: Date.now() - start, isM3u: false, error: (ok && isHtml) ? 'HTML_NOT_STREAM' : `HTTP ${res.statusCode}` });
             }
 
             const enc = (res.headers['content-encoding'] || '').toLowerCase();
@@ -164,7 +164,7 @@ function classifyProbeResult(probe) {
     const status = Number(probe.status || 0);
     if (
         probe.isDrm ||
-        status === 400 || status === 404 || status === 410 || status === 451 ||
+        status === 400 || status === 404 || status === 410 ||
         status === 521 || status === 522 || status === 523 ||
         err.includes('DRM') ||
         err.includes('BLACK_LISTED') ||
@@ -268,29 +268,52 @@ function probeSegmentReachable(segmentUrl, timeoutMs = 2600, maxRedirects = 2) {
     });
 }
 
+function isVnGeoFencedRedirect(probe) {
+    if (!probe || !probe.redirected || !probe.finalUrl) return false;
+    try {
+        const host = new URL(probe.finalUrl).hostname.toLowerCase();
+        return /\.(vieon\.vn|vtvprime\.vn|vtvcab\.vn|vtvdigital\.vn|hplus\.com\.vn|fptplay\.net)$/i.test(host);
+    } catch {
+        return false;
+    }
+}
+
 // Kiểm tra sâu 2 tầng: child playlist (lọc DRM khóa cứng) + kiểm tra 1KB segment media đầu tiên chống link ma 200 OK
 async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
     const first = await probeStream(url, maxRedirects, timeoutMs);
-    if (!first.ok || !first.isM3u) return first;
+    if (!first.ok || !first.isM3u) {
+        // Trên runner Mỹ (GitHub Actions), nếu redirector sống vừa trả 302 tới CDN VN (vieon/vtvprime/vtvdigital...) bị chặn IP (400/403/404/451) thì coi là GEO_BLOCKED (giữ kênh cho VN)
+        if (
+            process.env.GITHUB_ACTIONS === 'true' &&
+            isVnGeoFencedRedirect(first) &&
+            [400, 403, 404, 451].includes(Number(first.status || 0))
+        ) {
+            return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: true, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
+        }
+        return first;
+    }
     let mediaPlaylistBody = first.body || '';
-    let mediaPlaylistUrl = url;
+    let mediaPlaylistUrl = first.finalUrl || url;
 
     if (mediaPlaylistBody.includes('#EXT-X-STREAM-INF')) {
         const lines = mediaPlaylistBody.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
         const variantLine = lines.find(l => !l.startsWith('#'));
         if (variantLine) {
             try {
-                const variantUrl = new URL(variantLine, url).href;
+                const variantUrl = new URL(variantLine, mediaPlaylistUrl).href;
                 const child = await probeStream(variantUrl, 2, Math.min(timeoutMs, 3200));
                 if (child.isDrm) {
                     return { ok: false, status: child.status, latency: first.latency, isM3u: false, isDrm: true, error: 'CHILD_LOCKED_DRM' };
                 }
                 if (!child.ok && (child.status === 400 || child.status === 404 || child.status === 410)) {
+                    if (process.env.GITHUB_ACTIONS === 'true' && isVnGeoFencedRedirect(first)) {
+                        return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: true, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
+                    }
                     return { ok: false, status: child.status, latency: first.latency, isM3u: false, error: `CHILD_HTTP_${child.status}` };
                 }
                 if (child.ok && child.body) {
                     mediaPlaylistBody = child.body;
-                    mediaPlaylistUrl = variantUrl;
+                    mediaPlaylistUrl = child.finalUrl || variantUrl;
                 }
             } catch {}
         }
@@ -763,7 +786,8 @@ const MASTER_CHANNELS = [
         group: "THVL Vĩnh Long",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/master.m3u8",
-            "https://dethich.pw/thvl1/index.m3u8"
+            "https://dethich.pw/thvl1/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl1-hd"
         ]
     },
     {
@@ -771,7 +795,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl2.png",
         group: "THVL Vĩnh Long",
         streams: [
-            "https://dethich.pw/thvl2/index.m3u8"
+            "https://dethich.pw/thvl2/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl2-hd"
         ]
     },
     {
@@ -779,7 +804,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl3.png",
         group: "THVL Vĩnh Long",
         streams: [
-            "https://dethich.pw/thvl3/index.m3u8"
+            "https://dethich.pw/thvl3/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl3-hd"
         ]
     },
     {
@@ -787,33 +813,44 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl4.png",
         group: "THVL Vĩnh Long",
         streams: [
-            "https://dethich.pw/thvl4/index.m3u8"
+            "https://dethich.pw/thvl4/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl4-hd"
         ]
     },
     {
         name: "HTV1 HD",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv1.png",
         group: "HTV TP.HCM",
-        streams: ["https://dethich.pw/htv1/index.m3u8"]
+        streams: [
+            "https://dethich.pw/htv1/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=htv1"
+        ]
     },
     {
         name: "HTV2 HD",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv2.png",
         group: "HTV TP.HCM",
-        streams: ["https://dethich.pw/htv2/index.m3u8"]
+        streams: [
+            "https://dethich.pw/htv2/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=vie-channel-htv2-hd"
+        ]
     },
     {
         name: "HTV3 HD",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv3.png",
         group: "HTV TP.HCM",
-        streams: ["https://dethich.pw/htv3/index.m3u8"]
+        streams: [
+            "https://dethich.pw/htv3/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=htv3"
+        ]
     },
     {
         name: "HTV7 HD",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv7.png",
         group: "HTV TP.HCM",
         streams: [
-            "https://dethich.pw/htv7/index.m3u8"
+            "https://dethich.pw/htv7/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=htv7-hd"
         ]
     },
     {
@@ -822,7 +859,8 @@ const MASTER_CHANNELS = [
         group: "HTV TP.HCM",
         streams: [
             "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
-            "https://dethich.pw/htv9/index.m3u8"
+            "https://dethich.pw/htv9/index.m3u8",
+            "https://tv.vietanhtv.top/vieon/vieon.php?id=htv9-hd"
         ]
     },
     // 🎬 TRUYỀN HÌNH CÁP SCTV (15 KÊNH HD 720P KHÔNG DRM ĐÃ KIỂM CHỨNG)
@@ -1651,6 +1689,8 @@ module.exports = {
     classifyProbeResult,
     interleaveCandidatesByHost,
     extractFirstMediaSegmentUrl,
+    probeStream,
+    probeStreamDeep,
     DomainCappedPool,
     MASTER_CHANNELS
 };

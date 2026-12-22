@@ -1,10 +1,12 @@
 // [VERIFIED-GOLDEN: auto-pilot-unit-tests | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
 const assert = require('node:assert/strict');
+const http = require('node:http');
 const {
     normalizeChannelKey,
     classifyProbeResult,
     interleaveCandidatesByHost,
     extractFirstMediaSegmentUrl,
+    probeStreamDeep,
     MASTER_CHANNELS
 } = require('./auto_pilot_sources');
 
@@ -35,6 +37,9 @@ assert.equal(classifyProbeResult({ ok: false, status: 200, error: 'DEAD_SEGMENT_
 assert.equal(classifyProbeResult({ ok: false, status: 0, error: 'getaddrinfo ENOTFOUND dead.example' }), 'HARD_DEAD');
 assert.equal(classifyProbeResult({ ok: false, status: 0, error: 'TIMEOUT' }), 'SOFT_GEO_TIMEOUT');
 assert.equal(classifyProbeResult({ ok: false, status: 403, error: 'HTTP 403' }), 'SOFT_GEO_TIMEOUT');
+assert.equal(classifyProbeResult({ ok: false, status: 451, error: 'HTTP 451' }), 'SOFT_GEO_TIMEOUT');
+assert.equal(classifyProbeResult({ ok: false, status: 403, error: 'GEO_BLOCKED_VN_CDN' }), 'SOFT_GEO_TIMEOUT');
+assert.equal(classifyProbeResult({ ok: false, status: 200, error: 'HTML_NOT_STREAM' }), 'HARD_DEAD');
 
 // 3. Domain-diverse candidate interleaving prioritizes HTTPS & prevents single-host starvation
 const interleaved = interleaveCandidatesByHost([
@@ -103,5 +108,53 @@ assert.equal(bingParsed[0].url, 'https://www.bing.com/th?id=OHR.Test_1920x1080.j
 assert.equal(bingParsed[0].title, 'Bing Hôm Nay · Winter Forest');
 assert.equal(bingParsed[1].title, 'Bing Hôm Nay · Ha Long Bay');
 
-console.log(`✅ ALL AUTO-PILOT, EPG & WALLPAPER LOGIC TESTS PASSED (${MASTER_CHANNELS.length} master channels verified)`);
+// 7. Redirect-aware probeStreamDeep resolves root-relative variant & segment against finalUrl (not redirector URL)
+(async () => {
+    const cdnServer = http.createServer((req, res) => {
+        if (req.url === '/live/playlist.m3u8?c=a') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/live/tracks-v1/index.fmp4.m3u8\n');
+            return;
+        }
+        if (req.url === '/live/tracks-v1/index.fmp4.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4.0,\n/live/tracks-v1/seg1.fmp4\n');
+            return;
+        }
+        if (req.url === '/live/tracks-v1/seg1.fmp4') {
+            res.writeHead(206, { 'Content-Type': 'video/mp4' });
+            res.end(Buffer.alloc(64, 0x41));
+            return;
+        }
+        res.writeHead(404);
+        res.end('not found');
+    });
+    const redirServer = http.createServer((req, res) => {
+        if (req.url === '/htv7/index.m3u8') {
+            const addr = cdnServer.address();
+            res.writeHead(302, { Location: `http://127.0.0.1:${addr.port}/live/playlist.m3u8?c=a` });
+            res.end();
+            return;
+        }
+        res.writeHead(404);
+        res.end('wrong host');
+    });
+    await new Promise(r => cdnServer.listen(0, '127.0.0.1', r));
+    await new Promise(r => redirServer.listen(0, '127.0.0.1', r));
+    try {
+        const rAddr = redirServer.address();
+        const res = await probeStreamDeep(`http://127.0.0.1:${rAddr.port}/htv7/index.m3u8`, 3, 3000);
+        assert.equal(res.ok, true, `Expected redirect deep probe ok=true, got ${JSON.stringify(res)}`);
+        assert.equal(res.isM3u, true);
+        assert.equal(res.redirected, true);
+        assert.ok(res.finalUrl.includes('/live/playlist.m3u8?c=a'));
+        console.log(`✅ ALL AUTO-PILOT, EPG, WALLPAPER & REDIRECT-HLS LOGIC TESTS PASSED (${MASTER_CHANNELS.length} master channels verified)`);
+    } finally {
+        cdnServer.close();
+        redirServer.close();
+    }
+})().catch(err => {
+    console.error('❌ Redirect deep probe test failed:', err);
+    process.exit(1);
+});
 // [/VERIFIED-GOLDEN]
