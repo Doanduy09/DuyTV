@@ -762,8 +762,8 @@ private fun ClassicTearOffCalendarCard(
 
     Box(
         modifier = modifier
-            .width(106.dp)
-            .height(106.dp)
+            .width(114.dp)
+            .height(112.dp)
     ) {
         // Bottom stacked paper shadow layer (authentic tear-off block edge)
         Box(
@@ -799,7 +799,7 @@ private fun ClassicTearOffCalendarCard(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     repeat(2) {
@@ -815,9 +815,9 @@ private fun ClassicTearOffCalendarCard(
                 Text(
                     text = shortTitle,
                     color = Color.White,
-                    fontSize = 9.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp,
+                    letterSpacing = 0.5.sp,
                     maxLines = 1,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -842,15 +842,15 @@ private fun ClassicTearOffCalendarCard(
                 Text(
                     text = if (holiday.daysRemaining == 0) "NAY" else "${holiday.daysRemaining}",
                     color = numberColor,
-                    fontSize = if (holiday.daysRemaining == 0) 24.sp else 36.sp,
+                    fontSize = if (holiday.daysRemaining == 0) 26.sp else 40.sp,
                     fontWeight = FontWeight.Black,
-                    lineHeight = 36.sp,
+                    lineHeight = 40.sp,
                     letterSpacing = (-1).sp
                 )
                 Text(
-                    text = if (holiday.daysRemaining == 0) "HÔM NAY · $shortDate" else "CÒN ${holiday.daysRemaining} NGÀY · $shortDate",
+                    text = if (holiday.daysRemaining == 0) "HÔM NAY · $shortDate" else "CÒN ${holiday.daysRemaining} · $shortDate",
                     color = Color(0xFF4B3D2A),
-                    fontSize = 8.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.2.sp,
                     maxLines = 1
@@ -988,9 +988,14 @@ fun HomeScreen() {
         val totalRamMb = if (mi.totalMem > 0) mi.totalMem / (1024 * 1024) else 2048L
         am?.isLowRamDevice == true || totalRamMb <= 2400L
     }
-    val wallpaperDecodeSize = remember { Size(1920, 1080) }
-    var wallpaperCatalog by remember { mutableStateOf(SmartWallpaperEngine.loadCachedCatalog(context)) }
-    var dailyBingWallpapers by remember { mutableStateOf(SmartWallpaperEngine.loadCachedBingDaily(context)) }
+    val wallpaperDecodeSize = remember(isLowRamDevice) {
+        if (isLowRamDevice) Size(1280, 720) else Size(1920, 1080)
+    }
+    val wallpaperBitmapConfig = remember(isLowRamDevice) {
+        if (isLowRamDevice) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+    }
+    var wallpaperCatalog by remember { mutableStateOf<Map<String, List<com.duytv.launcher.utils.SmartWallpaperItem>>>(emptyMap()) }
+    var dailyBingWallpapers by remember { mutableStateOf<List<com.duytv.launcher.utils.SmartWallpaperItem>>(emptyList()) }
     var rotateInterval by remember { mutableStateOf(SmartWallpaperEngine.getRotateInterval(context)) }
     var wallpaperSourceMode by remember { mutableStateOf(SmartWallpaperEngine.getSourceMode(context)) }
     var currentHour by remember { mutableIntStateOf(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) }
@@ -1064,10 +1069,11 @@ fun HomeScreen() {
     }
 
     // Apps & Sports & Live TV state
-    var tvChannels by remember { mutableStateOf(loadCachedLauncherChannels(context)) }
+    var tvChannels by remember { mutableStateOf(DEFAULT_TV_CHANNELS) }
     var apps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
     var matches by remember { mutableStateOf<List<LauncherMatchItem>>(emptyList()) }
     var isSyncingMatches by remember { mutableStateOf(false) }
+    var sportsRefreshJob by remember { mutableStateOf<Job?>(null) }
 
     var focusedChannel by remember { mutableStateOf<TvChannelItem?>(tvChannels.firstOrNull()) }
     var focusedMatch by remember { mutableStateOf<LauncherMatchItem?>(null) }
@@ -1162,7 +1168,11 @@ fun HomeScreen() {
     }
 
     fun reloadSportsAsync(showToast: Boolean = false) {
-        scope.launch {
+        if (sportsRefreshJob?.isActive == true) {
+            if (!showToast) return
+            sportsRefreshJob?.cancel()
+        }
+        sportsRefreshJob = scope.launch {
             if (matches.isEmpty()) {
                 val cached = withContext(Dispatchers.IO) { SportsRepository.getCachedMatches(context) }
                 if (cached.isNotEmpty()) {
@@ -1171,8 +1181,11 @@ fun HomeScreen() {
                 }
             }
             isSyncingMatches = true
-            val fresh = SportsRepository.fetchLatestMatches(context)
-            isSyncingMatches = false
+            val fresh = try {
+                SportsRepository.fetchLatestMatches(context)
+            } finally {
+                isSyncingMatches = false
+            }
             if (fresh.isNotEmpty()) {
                 matches = fresh
                 if (focusedMatch == null) focusedMatch = fresh.firstOrNull()
@@ -1185,8 +1198,18 @@ fun HomeScreen() {
         }
     }
 
-    // Tự động đồng bộ danh sách kênh TV sạch + Bộ sưu tập 40 hình nền theo mùa & Bing Daily từ GitHub + kiểm tra OTA
+    // Đọc cache cục bộ & đồng bộ danh sách kênh TV sạch + Bộ sưu tập hình nền & Bing Daily trên IO (không chặn luồng chính)
     LaunchedEffect(Unit) {
+        val cachedChannels = withContext(Dispatchers.IO) { loadCachedLauncherChannels(context) }
+        if (cachedChannels.isNotEmpty()) {
+            tvChannels = cachedChannels
+            if (focusedChannel == null) focusedChannel = cachedChannels.firstOrNull()
+        }
+        val cachedCatalog = withContext(Dispatchers.IO) { SmartWallpaperEngine.loadCachedCatalog(context) }
+        if (cachedCatalog.isNotEmpty()) wallpaperCatalog = cachedCatalog
+        val cachedBing = withContext(Dispatchers.IO) { SmartWallpaperEngine.loadCachedBingDaily(context) }
+        if (cachedBing.isNotEmpty()) dailyBingWallpapers = cachedBing
+
         val synced = withContext(Dispatchers.IO) { fetchAndCacheLauncherChannels(context) }
         if (!synced.isNullOrEmpty()) {
             tvChannels = synced
@@ -1226,20 +1249,22 @@ fun HomeScreen() {
                 }
                 continue
             }
-            val nextIdx = (currentWallpaperIndex + 1) % activeWallpaperPlaylist.size
-            val nextItem = activeWallpaperPlaylist[nextIdx]
-            try {
-                context.imageLoader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(nextItem.url)
-                        .size(wallpaperDecodeSize)
-                        .bitmapConfig(Bitmap.Config.ARGB_8888)
-                        .allowHardware(false)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .build()
-                )
-            } catch (_: Exception) {}
+            if (!isLowRamDevice) {
+                val nextIdx = (currentWallpaperIndex + 1) % activeWallpaperPlaylist.size
+                val nextItem = activeWallpaperPlaylist[nextIdx]
+                try {
+                    context.imageLoader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(nextItem.url)
+                            .size(wallpaperDecodeSize)
+                            .bitmapConfig(wallpaperBitmapConfig)
+                            .allowHardware(false)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    )
+                } catch (_: Exception) {}
+            }
             delay(rotateInterval.intervalMs)
             val cal = java.util.Calendar.getInstance()
             currentHour = cal.get(java.util.Calendar.HOUR_OF_DAY)
@@ -1307,6 +1332,7 @@ fun HomeScreen() {
                 reloadSportsAsync(showToast = false)
             } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 isLauncherResumed = false
+                sportsRefreshJob?.cancel()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1448,20 +1474,16 @@ fun HomeScreen() {
                 false
             }
     ) {
-        // === FULLSCREEN SMART SEASONAL & DAILY 4K WALLPAPER (CROSSFADE 700ms + ADAPTIVE FHD/HD + RGB_565 + OFFLINE SAFE) ===
-        Crossfade(
-            targetState = activeWallpaperItem,
-            animationSpec = tween(durationMillis = 700),
-            label = "smartSeasonalWallpaper"
-        ) { wpItem ->
-            val req = remember(wpItem?.url, offlineFallbackRes, context, wallpaperDecodeSize) {
+        // === FULLSCREEN SMART SEASONAL & DAILY WALLPAPER (ADAPTIVE 720p RGB_565 NO-CROSSFADE ON LOW-RAM TV) ===
+        if (isLowRamDevice) {
+            val req = remember(activeWallpaperItem?.url, offlineFallbackRes, context, wallpaperDecodeSize, wallpaperBitmapConfig) {
                 ImageRequest.Builder(context)
-                    .data(wpItem?.url ?: offlineFallbackRes)
+                    .data(activeWallpaperItem?.url ?: offlineFallbackRes)
                     .placeholder(offlineFallbackRes)
                     .error(offlineFallbackRes)
                     .fallback(offlineFallbackRes)
                     .size(wallpaperDecodeSize)
-                    .bitmapConfig(Bitmap.Config.ARGB_8888)
+                    .bitmapConfig(wallpaperBitmapConfig)
                     .allowHardware(false)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .memoryCachePolicy(CachePolicy.ENABLED)
@@ -1470,48 +1492,51 @@ fun HomeScreen() {
             }
             AsyncImage(
                 model = req,
-                contentDescription = wpItem?.title ?: "Wallpaper",
+                contentDescription = activeWallpaperItem?.title ?: "Wallpaper",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        }
-
-        val spotlightSpec: AmbientSpotlightSpec = remember(focusedRowType, focusedChannel, focusedMatch, focusedApp, tvChannels, matches, apps) {
-            when (focusedRowType) {
-                FocusedRowType.CHANNEL -> {
-                    val ch = focusedChannel ?: tvChannels.firstOrNull()
-                    if (ch != null) {
-                        val idx = tvChannels.indexOfFirst { it.id == ch.id }.coerceAtLeast(0)
-                        LauncherDesignEngine.resolveChannelSpotlight(ch, idx)
-                    } else {
-                        AmbientSpotlightSpec("DUYTV 4K CINEMA", "Sẵn sàng giải trí", "Chọn kênh truyền hình hoặc bấm nút giọng nói trên remote", "▶ KHÁM PHÁ", 0x5538BDF8L, 0xFF38BDF8L)
-                    }
+        } else {
+            Crossfade(
+                targetState = activeWallpaperItem,
+                animationSpec = tween(durationMillis = 700),
+                label = "smartSeasonalWallpaper"
+            ) { wpItem ->
+                val req = remember(wpItem?.url, offlineFallbackRes, context, wallpaperDecodeSize, wallpaperBitmapConfig) {
+                    ImageRequest.Builder(context)
+                        .data(wpItem?.url ?: offlineFallbackRes)
+                        .placeholder(offlineFallbackRes)
+                        .error(offlineFallbackRes)
+                        .fallback(offlineFallbackRes)
+                        .size(wallpaperDecodeSize)
+                        .bitmapConfig(wallpaperBitmapConfig)
+                        .allowHardware(false)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
+                        .build()
                 }
-                FocusedRowType.FOOTBALL -> {
-                    val m = focusedMatch ?: matches.firstOrNull()
-                    if (m != null) LauncherDesignEngine.resolveMatchSpotlight(m)
-                    else AmbientSpotlightSpec("BÓNG ĐÁ TRỰC TIẾP", "Lịch thi đấu hôm nay", "Tự động đồng bộ từ 6 nguồn thể thao HD", "⚽ TẢI LỊCH", 0x661D4ED8L, 0xFFFBBF24L)
-                }
-                FocusedRowType.APP -> {
-                    val a = focusedApp ?: apps.firstOrNull()
-                    if (a != null) LauncherDesignEngine.resolveAppSpotlight(a)
-                    else AmbientSpotlightSpec("ỨNG DỤNG PHÒNG KHÁCH", "DuyTV Universal", "Giải trí 4K, truyền hình và trợ lý giọng nói AI", "▶ MỞ NGAY", 0x66E50914L, 0xFF38BDF8L)
-                }
+                AsyncImage(
+                    model = req,
+                    contentDescription = wpItem?.title ?: "Wallpaper",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
 
-        // Crystal Daylight Cinema Scrim (giữ 85-90% ảnh nền 4K sáng trong trẻo, không phủ đỏ/đen u ám)
+        // Crystal Daylight Cinema Scrim (tăng nhẹ độ tương phản trên ảnh nền sáng cho rõ chữ ở khoảng cách 3m)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.00f to Color(0x4D040914),
-                            0.20f to Color.Transparent,
-                            0.52f to Color.Transparent,
-                            0.76f to Color(0x38060C1A),
-                            1.00f to Color(0x7A060C1A)
+                            0.00f to Color(0x66040914),
+                            0.22f to Color(0x18040914),
+                            0.56f to Color(0x18060C1A),
+                            0.78f to Color(0x4D060C1A),
+                            1.00f to Color(0x8F060C1A)
                         )
                     )
                 )
@@ -1695,12 +1720,18 @@ fun HomeScreen() {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 16.dp, top = 58.dp)
+                    .padding(end = 16.dp, top = 56.dp)
                     .graphicsLayer {
-                        val s = if (holidayRowFocused) 1.03f else 1f
+                        val s = if (holidayRowFocused) 1.05f else 1f
                         scaleX = s
                         scaleY = s
                     }
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(
+                        width = if (holidayRowFocused) 2.dp else 0.dp,
+                        color = if (holidayRowFocused) ROYAL_GOLD else Color.Transparent,
+                        shape = RoundedCornerShape(14.dp)
+                    )
                     .onPreviewKeyEvent { ev ->
                         if (isTvOkKey(ev.nativeKeyEvent.keyCode)) {
                             if (ev.type == KeyEventType.KeyUp) {
@@ -2252,6 +2283,7 @@ private fun LauncherUpdateDialog(
     var statusText by remember { mutableStateOf<String?>(null) }
     val installFocusRequester = remember { FocusRequester() }
     val closeFocusRequester = remember { FocusRequester() }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     val currentInfo = info
     val hasNew = currentInfo != null && currentInfo.versionCode > currentCode
 
@@ -2268,9 +2300,18 @@ private fun LauncherUpdateDialog(
     }
 
     Dialog(
-        onDismissRequest = { if (!isDownloading) onDismiss() },
+        onDismissRequest = {
+            if (isDownloading) {
+                downloadJob?.cancel()
+                downloadJob = null
+                isDownloading = false
+                statusText = "Đã hủy tải cập nhật."
+            } else {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
-            dismissOnBackPress = !isDownloading,
+            dismissOnBackPress = true,
             dismissOnClickOutside = !isDownloading,
             usePlatformDefaultWidth = false
         )
@@ -2280,11 +2321,18 @@ private fun LauncherUpdateDialog(
                 .fillMaxSize()
                 .background(Color(0xCC000000))
                 .onPreviewKeyEvent { keyEvent ->
-                    if (!isDownloading && keyEvent.type == KeyEventType.KeyDown &&
+                    if (keyEvent.type == KeyEventType.KeyDown &&
                         (keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK ||
                             keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_ESCAPE)
                     ) {
-                        onDismiss()
+                        if (isDownloading) {
+                            downloadJob?.cancel()
+                            downloadJob = null
+                            isDownloading = false
+                            statusText = "Đã hủy tải cập nhật."
+                        } else {
+                            onDismiss()
+                        }
                         true
                     } else {
                         false
@@ -2347,17 +2395,21 @@ private fun LauncherUpdateDialog(
                                 } else {
                                     isDownloading = true
                                     statusText = null
-                                    scope.launch {
-                                        LauncherUpdateManager.downloadAndInstall(
-                                            context = context,
-                                            info = target,
-                                            onProgress = { progress = it },
-                                            onError = { err ->
-                                                isDownloading = false
-                                                statusText = err
-                                            }
-                                        )
-                                        isDownloading = false
+                                    downloadJob = scope.launch {
+                                        try {
+                                            LauncherUpdateManager.downloadAndInstall(
+                                                context = context,
+                                                info = target,
+                                                onProgress = { progress = it },
+                                                onError = { err ->
+                                                    isDownloading = false
+                                                    statusText = err
+                                                }
+                                            )
+                                        } finally {
+                                            isDownloading = false
+                                            downloadJob = null
+                                        }
                                     }
                                 }
                             },
@@ -2381,11 +2433,20 @@ private fun LauncherUpdateDialog(
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (closeFoc) Color(0xFFE50914) else Color(0xFF334155))
                             .border(if (closeFoc) 2.dp else 1.dp, Color.White, RoundedCornerShape(10.dp))
-                            .focusable(enabled = !isDownloading, interactionSource = closeInter)
-                            .clickable(interactionSource = closeInter, indication = null, enabled = !isDownloading) { onDismiss() },
+                            .focusable(interactionSource = closeInter)
+                            .clickable(interactionSource = closeInter, indication = null) {
+                                if (isDownloading) {
+                                    downloadJob?.cancel()
+                                    downloadJob = null
+                                    isDownloading = false
+                                    statusText = "Đã hủy tải cập nhật."
+                                } else {
+                                    onDismiss()
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("ĐÓNG", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isDownloading) "HỦY TẢI" else "ĐÓNG", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2912,6 +2973,11 @@ fun TopBarIconButton(
             }
             .clip(CircleShape)
             .background(if (isFocused) Color.White.copy(alpha = 0.35f) else Color.Transparent)
+            .border(
+                width = if (isFocused) 1.5.dp else 0.dp,
+                color = if (isFocused) ROYAL_GOLD else Color.Transparent,
+                shape = CircleShape
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (isTvOkKey(event.nativeKeyEvent.keyCode)) {

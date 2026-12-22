@@ -1,7 +1,7 @@
 {
-  "versionCode": 15,
-  "versionName": "2.3.3",
+  "versionCode": 16,
+  "versionName": "2.3.4",
   "sha256": "084B8E81C1781E6D749610B44033E498405E6A0B01F6619A318D034C67D7328D",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.47-build-189/DuyLauncher-Latest.apk",
-  "releaseNotes": "DuyLauncher v2.3.3: Tờ lịch xé cổ điển đếm ngược Noel/Tết Dương/Tết Âm Lịch cỡ lớn, đồng hồ & lịch âm/dương bố cục thoáng to rõ, xóa sạch chữ spotlight rườm rà."
+  "releaseNotes": "DuyLauncher v2.3.4: Sửa trọn bộ 5 lỗi từ kiểm toán ChatGPT — dời đọc/dọn cache sang luồng nền IO, tối ưu RAM 2GB (720p RGB_565 không crossfade), sửa bug lịch âm tháng nhuận, sửa bug cuộn giờ bóng đá HH:mm, gom refresh lifecycle + ghi cache nguyên tử, bắt buộc SHA-256 & cho hủy tải OTA, phóng to chữ & làm rõ viền focus tờ lịch xé cổ điển."
 }

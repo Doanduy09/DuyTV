@@ -65,6 +65,19 @@ object LunarCalendar {
         return nm
     }
 
+    private fun getLeapMonthOffset(a11: Int, timeZone: Double): Int {
+        val k = floor((a11 - 2415021.0769986) / 29.530588853 + 0.5).toInt()
+        var last: Int
+        var i = 1
+        var arc = getSunLongitude(getNewMoonDay(k + i, timeZone), timeZone)
+        do {
+            last = arc
+            i++
+            arc = getSunLongitude(getNewMoonDay(k + i, timeZone), timeZone)
+        } while (arc != last && i < 14)
+        return i - 1
+    }
+
     fun convertSolar2Lunar(dd: Int, mm: Int, yy: Int, timeZone: Double = 7.0): Pair<Int, Int> {
         val dayNumber = jdFromDate(dd, mm, yy)
         val k = floor((dayNumber - 2415021.0769986) / 29.530588853).toInt()
@@ -73,12 +86,21 @@ object LunarCalendar {
             monthStart = getNewMoonDay(k, timeZone)
         }
         var a11 = getLunarMonth11(yy, timeZone)
+        var b11 = a11
         if (a11 >= monthStart) {
             a11 = getLunarMonth11(yy - 1, timeZone)
+        } else {
+            b11 = getLunarMonth11(yy + 1, timeZone)
         }
         val lunarDay = dayNumber - monthStart + 1
         val diff = floor((monthStart - a11) / 29.0).toInt()
         var lunarMonth = diff + 11
+        if (b11 - a11 > 365) {
+            val leapMonthDiff = getLeapMonthOffset(a11, timeZone)
+            if (diff >= leapMonthDiff) {
+                lunarMonth = diff + 10
+            }
+        }
         if (lunarMonth > 12) {
             lunarMonth -= 12
         }
