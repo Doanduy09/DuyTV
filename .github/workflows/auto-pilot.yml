@@ -46,6 +46,11 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_STEP_SUMMARY: ${{ env.GITHUB_STEP_SUMMARY }}
 
+      - name: Kiểm tra số kênh chính trước khi cập nhật playlist
+        env:
+          PLAYLIST_GUARD: ${{ vars.PLAYLIST_GUARD || 'warn' }}
+        run: node scripts/check_playlist.js
+
       - name: Tự động commit nguồn mới lên GitHub (mọi TV/Box tự nhận ngay không cần cài lại APK)
         run: |
           git config user.name "github-actions[bot]"
