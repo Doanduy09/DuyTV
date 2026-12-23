@@ -6,6 +6,7 @@ on:
     paths:
       - 'app/**'
       - 'launcher/**'
+      - 'scripts/**'
       - 'gradle/**'
       - '*.gradle.kts'
       - 'gradle.properties'
@@ -28,7 +29,9 @@ jobs:
           node --check scripts/auto_pilot_sources.js
           node --check scripts/epg_sync.js
           node --check scripts/health_check.js
+          node --check scripts/check_playlist.js
           node scripts/test_auto_pilot_logic.js
+          node scripts/test_check_playlist.js
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
