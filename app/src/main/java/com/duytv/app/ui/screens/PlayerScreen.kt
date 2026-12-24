@@ -5243,7 +5243,13 @@ private fun buildStreamMediaSource(
     val mediaItemB = MediaItem.Builder().setUri(url)
     val isRawTs = url.contains("/rtp/") || url.contains("video/mp2t") || url.contains("a3iptv.goitoi.co") || url.contains("r2h-token=") || url.substringBefore("?").endsWith(".ts")
     val isDashUrl = !isRawTs && (url.substringBefore("?").endsWith(".mpd", ignoreCase = true) || url.contains("/dash/", ignoreCase = true))
-    val isHlsUrl = !isRawTs && !isDashUrl && (url.contains(".m3u8", ignoreCase = true) || url.contains("/hls/", ignoreCase = true))
+    val isHlsUrl = !isRawTs && !isDashUrl && (
+        url.contains(".m3u8", ignoreCase = true) ||
+            url.contains("/hls/", ignoreCase = true) ||
+            url.contains(".php?", ignoreCase = true) ||
+            url.contains("vieon.php", ignoreCase = true) ||
+            url.contains("vietanhtv.top", ignoreCase = true)
+    )
     if (isRawTs) {
         mediaItemB.setMimeType(MimeTypes.VIDEO_MP2T)
     } else if (url.substringBefore("?").endsWith(".flv")) {

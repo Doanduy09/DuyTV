@@ -825,7 +825,11 @@ object HlsAdBlockEngine {
         if (sample.isEmpty()) return false
         val headText = String(sample, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\t', '\r', '\n')
         val lower = headText.lowercase()
-        val isHls = candidateUrl.contains(".m3u8", ignoreCase = true)
+        val isHls = candidateUrl.contains(".m3u8", ignoreCase = true) ||
+            candidateUrl.contains("/hls/", ignoreCase = true) ||
+            candidateUrl.contains(".php?", ignoreCase = true) ||
+            candidateUrl.contains("vieon.php", ignoreCase = true) ||
+            candidateUrl.contains("vietanhtv.top", ignoreCase = true)
         if (isHls) {
             return headText.contains("#EXTM3U")
         }
