@@ -43,7 +43,7 @@ object AiSuperResolutionEngine {
 
     fun isEnabled(context: Context): Boolean =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ENABLED, true)
+            .getBoolean(KEY_ENABLED, false)
 
     fun setEnabled(context: Context, enabled: Boolean) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -119,6 +119,22 @@ object AiSuperResolutionEngine {
     fun isHardwareSafeForGpuSuperRes(context: Context): Boolean {
         return try {
             val appCtx = context.applicationContext
+            // Tuyệt đối không chèn GL VideoEffects lên Android TV / NVIDIA SHIELD (gây đen hình + WOULD_BLOCK(-11) trên OMX.Nvidia / MtkOmxVdec;
+            // TV đời mới như SHIELD/Sharp đã có sẵn AI Upscaling phần cứng riêng).
+            val uiModeMgr = appCtx.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+            if (uiModeMgr?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION) {
+                return false
+            }
+            val manufacturer = Build.MANUFACTURER.orEmpty()
+            val model = Build.MODEL.orEmpty()
+            val device = Build.DEVICE.orEmpty()
+            if (manufacturer.contains("NVIDIA", ignoreCase = true) ||
+                model.contains("SHIELD", ignoreCase = true) ||
+                device.equals("darcy", ignoreCase = true) ||
+                device.equals("foster", ignoreCase = true)
+            ) {
+                return false
+            }
             val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             if (am?.isLowRamDevice == true) return false
             val mi = ActivityManager.MemoryInfo()
@@ -198,7 +214,7 @@ object AiSuperResolutionEngine {
         private val panelWidth: Int,
         private val panelHeight: Int,
         private val baseSharpness: Float
-    ) : BaseGlShaderProgram(useHdr, /* queueCapacity = */ 1) {
+    ) : BaseGlShaderProgram(useHdr, /* queueCapacity = */ 3) {
 
         private val glProgram: GlProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER).apply {
             setBufferAttribute(
