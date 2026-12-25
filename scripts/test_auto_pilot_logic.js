@@ -171,6 +171,68 @@ assert.equal(bingParsed[1].title, 'Bing Hôm Nay · Ha Long Bay');
         cdnServer.close();
         redirServer.close();
     }
+
+    // 8. DoH helper SSRF/sinkhole filter + Node 24 lookup signatures + bare-origin 301 redirect restore for sports JSON API
+    const {
+        isBogusOrPrivateIp,
+        dohAwareLookup,
+        fetchWithBareRedirectRestore
+    } = require('./net_discovery_helper');
+
+    for (const badIp of ['127.0.0.1', '0.0.0.0', '10.0.0.1', '192.168.1.1', '172.20.0.1', '::1', '::ffff:127.0.0.1']) {
+        assert.equal(isBogusOrPrivateIp(badIp), true, `Expected bogus/private IP: ${badIp}`);
+    }
+    for (const goodIp of ['104.21.54.220', '1.1.1.1', '8.8.8.8']) {
+        assert.equal(isBogusOrPrivateIp(goodIp), false, `Expected public IP: ${goodIp}`);
+    }
+
+    await new Promise((resolve, reject) => {
+        dohAwareLookup('127.0.0.1', { all: true }, (err, list) => {
+            try {
+                assert.ifError(err);
+                assert.ok(Array.isArray(list) && list.length >= 1 && list[0].address === '127.0.0.1');
+                resolve();
+            } catch (e) { reject(e); }
+        });
+    });
+    await new Promise((resolve, reject) => {
+        dohAwareLookup('127.0.0.1', { all: false }, (err, addr, fam) => {
+            try {
+                assert.ifError(err);
+                assert.equal(addr, '127.0.0.1');
+                assert.equal(fam, 4);
+                resolve();
+            } catch (e) { reject(e); }
+        });
+    });
+
+    const apiServer = http.createServer((req, res) => {
+        if (req.url === '/api/matches/?has_commentator=true') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ results: [{ id: 1, home_team_name: 'A', away_team_name: 'B' }] }));
+            return;
+        }
+        res.writeHead(404);
+        res.end('nope');
+    });
+    const bareRedir = http.createServer((req, res) => {
+        const addr = apiServer.address();
+        res.writeHead(301, { Location: `http://127.0.0.1:${addr.port}` });
+        res.end();
+    });
+    await new Promise(r => apiServer.listen(0, '127.0.0.1', r));
+    await new Promise(r => bareRedir.listen(0, '127.0.0.1', r));
+    try {
+        const bAddr = bareRedir.address();
+        const apiRes = await fetchWithBareRedirectRestore(`http://127.0.0.1:${bAddr.port}/api/matches/?has_commentator=true`, {}, 3000, 3);
+        assert.equal(apiRes.ok, true, `Expected bare-origin redirect restore ok=true, got ${JSON.stringify(apiRes)}`);
+        const parsed = JSON.parse(apiRes.body);
+        assert.equal(Array.isArray(parsed.results) && parsed.results.length, 1);
+        console.log('✅ ALL NET DISCOVERY HELPER TESTS PASSED (SSRF filter, Node 24 lookup, bare-origin 301 restore)');
+    } finally {
+        apiServer.close();
+        bareRedir.close();
+    }
 })().catch(err => {
     console.error('❌ Redirect deep probe test failed:', err);
     process.exit(1);

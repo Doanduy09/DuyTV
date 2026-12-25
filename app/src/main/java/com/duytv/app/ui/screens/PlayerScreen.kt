@@ -334,9 +334,9 @@ private fun PlayerScreenContent(
     }
 
     // Danh sách kênh & index hiện tại khi xem truyền hình (-1 nếu là luồng trận bóng đá trực tiếp)
-    val availableChannels = remember {
+    var availableChannels by remember {
         val cached = AppCacheManager.activeChannels
-        if (cached.isNotEmpty()) cached else MovieRepository.getVerifiedOfficialChannels()
+        mutableStateOf(if (cached.isNotEmpty()) cached else MovieRepository.getVerifiedOfficialChannels())
     }
     val initialChIndex = remember(availableChannels, streamUrl, movieTitle) {
         availableChannels.indexOfFirst {
@@ -346,6 +346,8 @@ private fun PlayerScreenContent(
         }
     }
     var currentChannelIndex by remember { mutableIntStateOf(initialChIndex) }
+    var lastLiveCloudHealMs by remember { mutableLongStateOf(0L) }
+    var liveCloudHealCount by remember(currentChannelIndex) { mutableIntStateOf(0) }
     var currentBackupIndex by remember { mutableIntStateOf(0) }
     var activeVodBackupUrls by remember(backupUrls) { mutableStateOf(backupUrls) }
     var errorRetryJob by remember { mutableStateOf<Job?>(null) }
@@ -1475,6 +1477,36 @@ private fun PlayerScreenContent(
                     }
                     errorRetryJob?.cancel()
                     errorRetryJob = scope.launch {
+                        // Tự đồng bộ luồng TV mới từ GitHub khi tất cả link trong RAM đều chết (throttle 120s, tối đa 2 lần/kênh chống vòng lặp vô hạn)
+                        if (isLive && repository != null && liveCloudHealCount < 2 &&
+                            (System.currentTimeMillis() - lastLiveCloudHealMs >= 120_000L)
+                        ) {
+                            lastLiveCloudHealMs = System.currentTimeMillis()
+                            liveCloudHealCount++
+                            errorMessage = "Đang tự đồng bộ luồng phát mới từ đám mây..."
+                            val freshTvData = try { repository.getTvAndSportsData(forceRefresh = true) } catch (_: Exception) { null }
+                            if (freshTvData != null && freshTvData.channels.isNotEmpty()) {
+                                val activeKey = MovieRepository.normalizeChannelKey(
+                                    availableChannels.getOrNull(currentChannelIndex)?.name ?: currentTitle
+                                )
+                                AppCacheManager.saveTvSports(freshTvData, context)
+                                availableChannels = freshTvData.channels
+                                val newIdx = freshTvData.channels.indexOfFirst {
+                                    MovieRepository.normalizeChannelKey(it.name) == activeKey
+                                }
+                                if (newIdx >= 0) currentChannelIndex = newIdx
+                                val refreshedUrls = getActiveLiveUrls()
+                                val brandNewUrl = refreshedUrls.firstOrNull { it != currentStreamUrl && canTry(it) }
+                                if (brandNewUrl != null) {
+                                    currentBackupIndex = refreshedUrls.indexOf(brandNewUrl).coerceAtLeast(0)
+                                    errorMessage = null
+                                    channelOsdVisible = false
+                                    loadLiveStreamUrl(brandNewUrl)
+                                    return@launch
+                                }
+                            }
+                        }
+
                         // #3 Smart VOD Server Failover: Tìm link tập hiện tại từ Server dự phòng nếu có
                         if (!isLive && repository != null) {
                             val normTargetEp = MovieRepository.normalizeEpisodeKey(currentEpisodeName)

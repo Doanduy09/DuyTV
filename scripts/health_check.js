@@ -2,6 +2,11 @@ const https = require('https');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const {
+    dohAwareLookup,
+    discoverViaGitHub,
+    writeFileAtomicSync
+} = require('./net_discovery_helper');
 
 const configPath = path.join(__dirname, '..', 'config', 'sources.json');
 const dotConfigPath = path.join(__dirname, '..', '.config');
@@ -44,6 +49,7 @@ function checkUrl(url, timeoutMs = 7000, readBody = true, maxRedirects = 4) {
         let resolved = false;
 
         const req = client.get(url, {
+            lookup: dohAwareLookup,
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 DuyTV/2.6.8',
                 'Accept': 'application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -152,8 +158,13 @@ async function run() {
         let valid = res.ok && isValidMovieApi(res.body, 'kkphim');
 
         if (!valid) {
-            console.log(`⚠️ Lỗi: ${res.error || 'Sai dữ liệu'} ➔ Đang tìm kiếm mirror KKPhim...`);
-            const candidates = ['https://phimapi.com', 'https://phimapi.com/v1/api', 'https://phimapi.org'];
+            console.log(`⚠️ Lỗi: ${res.error || 'Sai dữ liệu'} ➔ Đang tìm kiếm mirror KKPhim & quét GitHub...`);
+            const discoveredKk = await discoverViaGitHub({
+                codeQueries: ['"danh-sach/phim-moi-cap-nhat" phimapi'],
+                repoQuery: 'phimapi kkphim',
+                urlRegex: /https?:\/\/[a-zA-Z0-9.-]*phimapi[a-zA-Z0-9.-]*/gi
+            });
+            const candidates = [...new Set(['https://phimapi.com', 'https://phimapi.com/v1/api', 'https://phimapi.org', ...discoveredKk])];
             let found = null;
             for (const cand of candidates) {
                 if (cand === kk.api_base) continue;
@@ -318,9 +329,14 @@ async function run() {
         let valid = res.ok && isValidMovieApi(res.body, 'ophim');
 
         if (!valid) {
-            console.log(`⚠️ Lỗi / Parked domain ➔ Đang tìm kiếm mirror OPhim thay thế...`);
+            console.log(`⚠️ Lỗi / Parked domain ➔ Đang tìm kiếm mirror OPhim thay thế & quét GitHub...`);
+            const discoveredOp = await discoverViaGitHub({
+                codeQueries: ['"danh-sach/phim-moi-cap-nhat" ophim'],
+                repoQuery: 'ophim api phim-moi-cap-nhat',
+                urlRegex: /https?:\/\/[a-zA-Z0-9.-]*ophim[a-zA-Z0-9.-]*/gi
+            });
             const pool = Array.isArray(ophim.mirrors) ? ophim.mirrors : [];
-            const candidates = [...pool, 'https://ophim.cc', 'https://ophim1.com', 'https://ophim17.cc', 'https://ophim8.cc', 'https://ophim.live', 'https://ophim9.cc'];
+            const candidates = [...pool, 'https://ophim.cc', 'https://ophim1.com', 'https://ophim17.cc', 'https://ophim8.cc', 'https://ophim.live', 'https://ophim9.cc', ...discoveredOp];
             let found = null;
             for (const mirror of [...new Set(candidates)]) {
                 if (mirror === ophim.api_base) continue;
@@ -410,7 +426,7 @@ async function run() {
         actionsLog.forEach(a => console.log(`   ⚡ ${a}`));
 
         config.last_updated = new Date().toISOString().split('T')[0];
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+        writeFileAtomicSync(configPath, JSON.stringify(config, null, 2));
 
         // Đồng bộ file .config (chỉ ghi các nguồn đang enabled=true)
         if (fs.existsSync(dotConfigPath)) {
@@ -428,7 +444,7 @@ async function run() {
                 '# ========================================================',
                 ...enabledUrls
             ].join('\n') + '\n';
-            fs.writeFileSync(dotConfigPath, dotContent, 'utf8');
+            writeFileAtomicSync(dotConfigPath, dotContent);
         }
 
         // Tạo file cờ để GitHub Actions kích hoạt auto-commit

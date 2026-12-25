@@ -55,14 +55,19 @@
   "tv_channels_clean_url": "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u",
   "sports_sources": [
     {
-      "name": "Kho Gà & Xôi Chè Live API #1",
+      "name": "Live Football API (khoga1.live)",
       "type": "json",
       "url": "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     },
     {
-      "name": "Kho Gà Live Mirror API #2",
+      "name": "Live Matches API (khoga1.live)",
       "type": "json",
-      "url": "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+      "url": "https://khoga1.live/api/matches/?status=live&page_size=40"
+    },
+    {
+      "name": "Live Football API (xoiche3.live)",
+      "type": "json",
+      "url": "https://xoiche3.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     },
     {
       "name": "CooCaa Bóng Đá Việt & ON Sports",
@@ -73,11 +78,6 @@
       "name": "IPTV-Org Global Sports Backup",
       "type": "m3u",
       "url": "https://iptv-org.github.io/iptv/categories/sports.m3u"
-    },
-    {
-      "name": "Kho Gà Live All Matches API",
-      "type": "json",
-      "url": "https://khoga1.live/api/matches/?status=live&page_size=40"
     },
     {
       "name": "GiangNam IPTV & Thể Thao Việt",
