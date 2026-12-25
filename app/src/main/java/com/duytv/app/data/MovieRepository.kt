@@ -64,6 +64,9 @@ class MovieRepository {
         if (!forceRefresh && cachedSnapshot != null && (now - lastTvSportsFetchTime < 5 * 60 * 1000L)) {
             return@withContext cachedSnapshot
         }
+        if (forceRefresh) {
+            try { RemoteConfigManager.refreshIfStale(90_000L) } catch (_: Exception) {}
+        }
 
         val sportsUrl = RemoteConfigManager.DEFAULT_SPORTS_M3U
         val tvUrl = RemoteConfigManager.DEFAULT_TV_M3U
@@ -112,8 +115,8 @@ class MovieRepository {
         val khogaApiDef = async { fetchLimit.withPermit { fetchKhoGaLiveApiMatches(now) } }
         val giangnamDef = async { fetchPlaylistText(giangnamUrl, "TiviMate/4.7.0") }
         val duytvCleanTvDef = async {
-            fetchPlaylistText(duytvCleanTvUrl, "TiviMate/4.7.0")
-                ?: fetchPlaylistText(RemoteConfigManager.DUYTV_CLEAN_TV_M3U_CDN_FALLBACK, "TiviMate/4.7.0")
+            fetchPlaylistText(duytvCleanTvUrl, "TiviMate/4.7.0", noCache = forceRefresh)
+                ?: fetchPlaylistText(RemoteConfigManager.DUYTV_CLEAN_TV_M3U_CDN_FALLBACK, "TiviMate/4.7.0", noCache = forceRefresh)
         }
         val a3IptvDef = async { fetchPlaylistText(a3IptvUrl, "TiviMate/4.7.0") }
         val dynamicSportsM3uUrls = RemoteConfigManager.getSportsM3uEndpoints()
@@ -357,6 +360,12 @@ class MovieRepository {
                 compact.contains("haiphong") || compact == "thp" || compact == "thp1" -> "haiphong1"
                 compact.contains("khanhhoa") || compact == "ktv" || compact == "ktv1" -> "khanhhoa1"
                 compact.contains("hue") || compact == "trt" || compact == "trt1" -> "hue"
+                compact.contains("tayninh") || compact == "ttv11" -> "tayninh"
+                compact.contains("camau") || compact == "ctvcamau" -> "camau"
+                compact.contains("nghean") || compact == "ntvnghean" -> "nghean"
+                compact.contains("thainguyen") || compact == "tntv" -> "thainguyen"
+                compact.contains("langson") || compact == "lstv" -> "langson"
+                compact.contains("bacninh") || compact == "btvbacninh" -> "bacninh"
                 else -> {
                     cleaned.replace(REGEX_NON_ALNUM, "").ifBlank { compact }
                 }
@@ -909,7 +918,8 @@ class MovieRepository {
                 id = "tayninh_tv_cdn",
                 name = "Tây Ninh TV (TTV11)",
                 logoUrl = "file:///android_asset/logos/tayninh.png",
-                streamUrl = "https://live-hq.evgcdn.net/live/2851dd3d9016ac74d84b0c4a7a659f76891/chunklist.m3u8",
+                streamUrl = "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-tayninhtv/master.m3u8",
+                backupUrls = listOf("https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-tayninhtv/playlist_720p.m3u8"),
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
@@ -917,6 +927,7 @@ class MovieRepository {
                 name = "Lạng Sơn TV",
                 logoUrl = "file:///android_asset/logos/langson.png",
                 streamUrl = "https://stream.langsontv.vn/live/285c78da0c246524c90917842f8de03bd21/playlist.m3u8",
+                backupUrls = listOf("https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-langsontv/master.m3u8"),
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(

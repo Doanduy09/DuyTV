@@ -1,6 +1,7 @@
 package com.duytv.launcher.data
 
 import android.content.Context
+import com.duytv.launcher.utils.LauncherHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -103,30 +104,24 @@ object SportsRepository {
     private fun fetchRemoteSportsConfig(): Pair<List<String>, List<String>> {
         for (url in listOf(REMOTE_SOURCES_URL, REMOTE_SOURCES_CDN_FALLBACK)) {
             try {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 4500
-                    setRequestProperty("User-Agent", "DuyTV-Launcher/1.1.4")
+                val body = LauncherHttpClient.getText(
+                    url = url,
+                    headers = mapOf("User-Agent" to "DuyTV-Launcher/2.3.6"),
+                    noCache = true
+                ) ?: continue
+                val root = JSONObject(body)
+                val arr = root.optJSONArray("sports_sources") ?: continue
+                val jsonUrls = mutableListOf<String>()
+                val m3uUrls = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val u = obj.optString("url", "").trim()
+                    val t = obj.optString("type", "").lowercase()
+                    if (!u.startsWith("http")) continue
+                    if (t == "json") jsonUrls.add(u) else m3uUrls.add(u)
                 }
-                if (conn.responseCode in 200..299) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    conn.disconnect()
-                    val root = JSONObject(body)
-                    val arr = root.optJSONArray("sports_sources") ?: continue
-                    val jsonUrls = mutableListOf<String>()
-                    val m3uUrls = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val u = obj.optString("url", "").trim()
-                        val t = obj.optString("type", "").lowercase()
-                        if (!u.startsWith("http")) continue
-                        if (t == "json") jsonUrls.add(u) else m3uUrls.add(u)
-                    }
-                    if (jsonUrls.isNotEmpty() || m3uUrls.isNotEmpty()) {
-                        return Pair(jsonUrls.distinct(), m3uUrls.distinct())
-                    }
-                } else {
-                    conn.disconnect()
+                if (jsonUrls.isNotEmpty() || m3uUrls.isNotEmpty()) {
+                    return Pair(jsonUrls.distinct(), m3uUrls.distinct())
                 }
             } catch (_: Exception) {}
         }
@@ -240,17 +235,13 @@ object SportsRepository {
         }
         for (sourceUrl in sourcesToFetch) {
             try {
-                val conn = (URL(sourceUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5000
-                    readTimeout = 8000
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 8.0; AQUOS-4KTVX17)")
+                val text = LauncherHttpClient.getText(
+                    url = sourceUrl,
+                    headers = mapOf("User-Agent" to "Mozilla/5.0 (Linux; Android 8.0; AQUOS-4KTVX17)")
+                )
+                if (!text.isNullOrBlank()) {
+                    rawMatches.addAll(parseMatchesFromM3u(text))
                 }
-                if (conn.responseCode == 200) {
-                    val text = conn.inputStream.bufferedReader().use { it.readText() }
-                    val parsed = parseMatchesFromM3u(text)
-                    rawMatches.addAll(parsed)
-                }
-                conn.disconnect()
             } catch (_: Exception) {
             }
         }
@@ -296,94 +287,95 @@ object SportsRepository {
 
         for (apiUrl in apiUrls) {
             try {
-                val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 5000
-                    readTimeout = 7000
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-                    setRequestProperty("Referer", "https://khoga1.live/")
-                    setRequestProperty("Accept", "application/json")
-                }
-                if (conn.responseCode == 200) {
-                    val jsonText = conn.inputStream.bufferedReader().use { it.readText() }
-                    val root = JSONObject(jsonText)
-                    val results = root.optJSONArray("results") ?: continue
-                    for (i in 0 until results.length()) {
-                        val obj = results.optJSONObject(i) ?: continue
-                        val statusStr = obj.optString("status", "").lowercase()
-                        if (statusStr == "finished" || statusStr == "canceled" || statusStr == "postponed") continue
+                val origin = try {
+                    val u = URL(apiUrl)
+                    "${u.protocol}://${u.host}/"
+                } catch (_: Exception) { "https://khoga1.live/" }
+                val jsonText = LauncherHttpClient.getText(
+                    url = apiUrl,
+                    headers = mapOf(
+                        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                        "Referer" to origin,
+                        "Accept" to "application/json"
+                    )
+                ) ?: continue
+                val root = JSONObject(jsonText)
+                val results = root.optJSONArray("results") ?: continue
+                for (i in 0 until results.length()) {
+                    val obj = results.optJSONObject(i) ?: continue
+                    val statusStr = obj.optString("status", "").lowercase()
+                    if (statusStr == "finished" || statusStr == "canceled" || statusStr == "postponed") continue
 
-                        val homeTeam = obj.optString("home_team_name", "").trim()
-                        val awayTeam = obj.optString("away_team_name", "").trim()
-                        if (homeTeam.isEmpty() || awayTeam.isEmpty()) continue
-                        val tournament = obj.optString("tournament_name", "Trực Tiếp Bóng Đá").trim()
-                        val logoUrl = obj.optString("home_team_logo", "").trim().takeIf { it.isNotEmpty() }
-                        val startTimeRaw = obj.optString("start_time", "").trim()
+                    val homeTeam = obj.optString("home_team_name", "").trim()
+                    val awayTeam = obj.optString("away_team_name", "").trim()
+                    if (homeTeam.isEmpty() || awayTeam.isEmpty()) continue
+                    val tournament = obj.optString("tournament_name", "Trực Tiếp Bóng Đá").trim()
+                    val logoUrl = obj.optString("home_team_logo", "").trim().takeIf { it.isNotEmpty() }
+                    val startTimeRaw = obj.optString("start_time", "").trim()
 
-                        var startEpoch = 0L
-                        for (fmt in isoFormats) {
-                            try {
-                                val d = fmt.parse(startTimeRaw)
-                                if (d != null) {
-                                    startEpoch = d.time
-                                    break
-                                }
-                            } catch (_: Exception) {}
-                        }
-                        if (startEpoch > 0L) {
-                            val diffMs = startEpoch - nowMillis
-                            if (statusStr != "live" && (diffMs < -115 * 60 * 1000L || diffMs > 18 * 3600 * 1000L)) continue
-                            if (statusStr == "live" && diffMs < -180 * 60 * 1000L) continue
-                        }
-                        val safeEpochOrNull: Long? = if (startEpoch > 0L) {
-                            if (statusStr == "live" && (nowMillis - startEpoch) > 100 * 60 * 1000L) {
-                                nowMillis - 85 * 60 * 1000L
-                            } else startEpoch
-                        } else null
-                        val kickoffHHmm = if (safeEpochOrNull != null) {
-                            hhmmFormat.format(java.util.Date(safeEpochOrNull))
-                        } else {
-                            Regex("T(\\d{2}:\\d{2})").find(startTimeRaw)?.groupValues?.getOrNull(1) ?: "20:00"
-                        }
-
-                        val allUrls = mutableListOf<String>()
-                        var blvName = "Kho Gà TV"
-                        val commArr = obj.optJSONArray("commentator_streams")
-                        if (commArr != null) {
-                            for (j in 0 until commArr.length()) {
-                                val cObj = commArr.optJSONObject(j) ?: continue
-                                val cName = cObj.optString("commentator_name", "").trim()
-                                if (cName.isNotEmpty() && blvName == "Kho Gà TV") blvName = "BLV $cName"
-                                val hls = cObj.optString("stream_url", "").trim()
-                                val flv = cObj.optString("flv_stream_url", "").trim()
-                                if (hls.startsWith("http") && !hls.contains("example.com")) allUrls.add(hls)
-                                if (flv.startsWith("http") && !flv.contains("example.com")) allUrls.add(flv)
+                    var startEpoch = 0L
+                    for (fmt in isoFormats) {
+                        try {
+                            val d = fmt.parse(startTimeRaw)
+                            if (d != null) {
+                                startEpoch = d.time
+                                break
                             }
-                        }
-                        val pri = obj.optString("primary_stream_url", "").trim()
-                        val bak = obj.optString("backup_stream_url", "").trim()
-                        if (pri.startsWith("http") && !pri.contains("example.com")) allUrls.add(pri)
-                        if (bak.startsWith("http") && !bak.contains("example.com")) allUrls.add(bak)
+                        } catch (_: Exception) {}
+                    }
+                    if (startEpoch > 0L) {
+                        val diffMs = startEpoch - nowMillis
+                        if (statusStr != "live" && (diffMs < -115 * 60 * 1000L || diffMs > 18 * 3600 * 1000L)) continue
+                        if (statusStr == "live" && diffMs < -180 * 60 * 1000L) continue
+                    }
+                    val safeEpochOrNull: Long? = if (startEpoch > 0L) {
+                        if (statusStr == "live" && (nowMillis - startEpoch) > 100 * 60 * 1000L) {
+                            nowMillis - 85 * 60 * 1000L
+                        } else startEpoch
+                    } else null
+                    val kickoffHHmm = if (safeEpochOrNull != null) {
+                        hhmmFormat.format(java.util.Date(safeEpochOrNull))
+                    } else {
+                        Regex("T(\\d{2}:\\d{2})").find(startTimeRaw)?.groupValues?.getOrNull(1) ?: "20:00"
+                    }
 
-                        val distinctUrls = allUrls.distinct()
-                        if (distinctUrls.isNotEmpty()) {
-                            list.add(
-                                LauncherMatchItem(
-                                    id = "khoga_${homeTeam}_${awayTeam}_$kickoffHHmm".lowercase().replace(Regex("[^a-z0-9_]"), "_"),
-                                    homeTeam = homeTeam,
-                                    awayTeam = awayTeam,
-                                    kickoffTime = kickoffHHmm,
-                                    tournament = tournament,
-                                    logoUrl = logoUrl,
-                                    streamUrl = distinctUrls.first(),
-                                    backupUrls = distinctUrls.drop(1),
-                                    commentator = blvName,
-                                    kickoffEpochMs = safeEpochOrNull
-                                )
-                            )
+                    val allUrls = mutableListOf<String>()
+                    var blvName = "Kho Gà TV"
+                    val commArr = obj.optJSONArray("commentator_streams")
+                    if (commArr != null) {
+                        for (j in 0 until commArr.length()) {
+                            val cObj = commArr.optJSONObject(j) ?: continue
+                            val cName = cObj.optString("commentator_name", "").trim()
+                            if (cName.isNotEmpty() && blvName == "Kho Gà TV") blvName = "BLV $cName"
+                            val hls = cObj.optString("stream_url", "").trim()
+                            val flv = cObj.optString("flv_stream_url", "").trim()
+                            if (hls.startsWith("http") && !hls.contains("example.com")) allUrls.add(hls)
+                            if (flv.startsWith("http") && !flv.contains("example.com")) allUrls.add(flv)
                         }
                     }
+                    val pri = obj.optString("primary_stream_url", "").trim()
+                    val bak = obj.optString("backup_stream_url", "").trim()
+                    if (pri.startsWith("http") && !pri.contains("example.com")) allUrls.add(pri)
+                    if (bak.startsWith("http") && !bak.contains("example.com")) allUrls.add(bak)
+
+                    val distinctUrls = allUrls.distinct()
+                    if (distinctUrls.isNotEmpty()) {
+                        list.add(
+                            LauncherMatchItem(
+                                id = "khoga_${homeTeam}_${awayTeam}_$kickoffHHmm".lowercase().replace(Regex("[^a-z0-9_]"), "_"),
+                                homeTeam = homeTeam,
+                                awayTeam = awayTeam,
+                                kickoffTime = kickoffHHmm,
+                                tournament = tournament,
+                                logoUrl = logoUrl,
+                                streamUrl = distinctUrls.first(),
+                                backupUrls = distinctUrls.drop(1),
+                                commentator = blvName,
+                                kickoffEpochMs = safeEpochOrNull
+                            )
+                        )
+                    }
                 }
-                conn.disconnect()
             } catch (_: Exception) {}
         }
         return list

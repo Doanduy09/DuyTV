@@ -20,6 +20,12 @@ console.log('+ Tự Kiểm Định Kênh Truyền Hình + Tự Chuẩn Bị Tái
 console.log('================================================================\n');
 
 const { syncVietnamEpg } = require('./epg_sync');
+const {
+    dohAwareLookup,
+    discoverViaGitHub,
+    probeAndDiscoverSportsJson,
+    writeFileAtomicSync
+} = require('./net_discovery_helper');
 
 // 1. HTTP stream probe với cơ chế Follow Redirect (301, 302, 307, 308) + bảo toàn finalUrl & redirected
 function probeStream(url, maxRedirects = 4, timeoutMs = 5000, wasRedirected = false) {
@@ -60,6 +66,7 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000, wasRedirected = fa
         };
 
         const req = client.get(url, {
+            lookup: dohAwareLookup,
             headers: {
                 'User-Agent': 'TiviMate/4.7.0 (Linux; Android 11)',
                 'Accept': '*/*',
@@ -224,6 +231,7 @@ function probeSegmentReachable(segmentUrl, timeoutMs = 2600, maxRedirects = 2) {
             resolve(result);
         };
         const req = client.get(segmentUrl, {
+            lookup: dohAwareLookup,
             headers: {
                 'User-Agent': 'TiviMate/4.7.0 (Linux; Android 11)',
                 'Accept': '*/*',
@@ -337,8 +345,9 @@ async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
     return first;
 }
 
-// 2. HTTP probe cho API Phim (với Anti-Poisoning Filter)
+// 2. HTTP probe cho API Phim (với Anti-Poisoning & Anti-Parking Filter)
 const GAMBLING_KEYWORDS = [
+    'lander_system', 'domain for sale', 'buy this domain', 'parked domain',
     'nhà cái', 'tai xiu', 'tài xỉu', 'kubet', 'thabet', 'cá cược', 'casino',
     'đá gà', 'keonhacai', 'nổ hũ', 'bắn cá', 'baccarat', 'xo so', 'lô đề'
 ];
@@ -366,6 +375,7 @@ function probeJsonApi(url, type, timeoutMs = 6000, maxRedirects = 4) {
         let resolved = false;
 
         const req = client.get(url, {
+            lookup: dohAwareLookup,
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 DuyTV-AutoPilot/2.6.8',
                 'Accept': 'application/json,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -475,6 +485,7 @@ function fetchText(url, extraHeaders = {}, maxRedirects = 3, timeoutMs = 8000, m
         let body = '';
         let resolved = false;
         const req = client.get(url, {
+            lookup: dohAwareLookup,
             headers: {
                 'User-Agent': 'DuyTV-AutoPilot/2.7.0 (GitHub-Actions-SelfHealing)',
                 'Accept': '*/*',
@@ -518,29 +529,16 @@ function fetchText(url, extraHeaders = {}, maxRedirects = 3, timeoutMs = 8000, m
     });
 }
 
-// 2c. Tự động săn tìm domain API phim mới từ cộng đồng GitHub khi nguồn hiện tại bị sập
-async function discoverMovieDomainsFromGitHub(query, domainRegex) {
-    const headers = { 'Accept': 'application/vnd.github+json' };
-    if (process.env.GITHUB_TOKEN) {
-        headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
-    }
-    const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&sort=updated&per_page=8`;
-    const res = await fetchText(url, headers, 2, 7000, 300000);
-    if (!res.ok || !res.body) return [];
-    const found = new Set();
-    try {
-        const data = JSON.parse(res.body);
-        const items = Array.isArray(data.items) ? data.items : [];
-        for (const repo of items) {
-            const blob = `${repo.homepage || ''} ${repo.description || ''}`;
-            const matches = blob.match(domainRegex) || [];
-            matches.forEach(m => found.add(m.replace(/\/+$/, '')));
-        }
-    } catch {}
-    return [...found];
+// 2c. Tự động săn tìm domain API phim mới từ cộng đồng GitHub (Code Search + Repo Search) khi nguồn hiện tại bị sập
+async function discoverMovieDomainsFromGitHub(query, domainRegex, codeQueries = []) {
+    return discoverViaGitHub({
+        codeQueries,
+        repoQuery: query,
+        urlRegex: domainRegex
+    });
 }
 
-// 2d. Tự động cào danh sách luồng IPTV sống từ 8 kho M3U cộng đồng đã kiểm chứng 200 OK
+// 2d. Tự động cào danh sách luồng IPTV sống từ 10 kho M3U cộng đồng đã kiểm chứng 200 OK
 const COMMUNITY_IPTV_PLAYLISTS = [
     'https://iptv-org.github.io/iptv/countries/vn.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/vn.m3u',
@@ -550,8 +548,70 @@ const COMMUNITY_IPTV_PLAYLISTS = [
     'https://dangdvd.github.io/IPTV.m3u',
     'https://dangdvd.github.io/VietNgaTV.m3u',
     'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u',
-    'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8'
+    'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
+    'https://raw.githubusercontent.com/bugsfreeweb/LiveTVCollector/main/BugsfreeStreams/Output/StreamLinks-VN.m3u'
 ];
+
+// Tầng 3 Cứu Hộ Khẩn Cấp: chỉ kích hoạt khi một kênh có 0 luồng ALIVE sau Tầng 1 & Tầng 2
+const OFFICIAL_STATION_PAGES = {
+    tayninh: ['https://baotayninh.vn/truyen-hinh-truc-tuyen'],
+    cantho: ['https://canthotv.vn/truyen-hinh-truc-tuyen/'],
+    camau: ['https://ctvcamau.vn/truyen-hinh-truc-tuyen'],
+    nghean: ['https://truyenhinhnghean.vn/truc-tuyen'],
+    thainguyen: ['https://thainguyentv.vn/truc-tuyen'],
+    langson: ['https://langsontv.vn/truc-tuyen'],
+    bacninh: ['https://bacninhtv.vn/truc-tuyen'],
+    hue: ['https://trt.com.vn/truyen-hinh-truc-tuyen/']
+};
+
+async function rescueDeadChannelStreams(ch, chKey, pool, deadlineMs) {
+    if (Date.now() > deadlineMs) return [];
+    const slug = chKey.replace(/\d+$/, '');
+    const candidates = new Set([
+        `https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-${chKey}tv/master.m3u8`,
+        `https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-${slug}tv/master.m3u8`,
+        `https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-${chKey}/master.m3u8`,
+        `https://liveh34.vtvprime.vn/hls/${slug.toUpperCase()}TV/index.m3u8`,
+        `https://dethich.pw/${chKey}/index.m3u8`
+    ]);
+
+    // 1. Quét trang web chính thức của đài (nếu có)
+    const stationPages = OFFICIAL_STATION_PAGES[chKey] || [];
+    for (const pageUrl of stationPages) {
+        if (Date.now() > deadlineMs) break;
+        const page = await fetchText(pageUrl, {}, 2, 5000, 400000);
+        if (page.ok && page.body) {
+            const m3u8s = page.body.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/gi) || [];
+            for (const u of m3u8s) candidates.add(u);
+        }
+    }
+
+    // 2. GitHub Code Search tìm luồng .m3u8 cộng đồng mới nhất cho kênh đang sập
+    if (Date.now() < deadlineMs) {
+        const ghUrls = await discoverViaGitHub({
+            codeQueries: [`${chKey} m3u8`],
+            repoQuery: `${chKey} iptv m3u8`,
+            urlRegex: /https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/gi
+        });
+        for (const u of ghUrls) {
+            const lower = u.toLowerCase();
+            if (!lower.includes('freem3u.xyz') && !lower.includes('vnns.net') && !lower.includes('.coin')) {
+                candidates.add(u);
+            }
+        }
+    }
+
+    const diverse = interleaveCandidatesByHost([...candidates], 12);
+    const rescued = [];
+    for (const u of diverse) {
+        if (rescued.length >= 2 || Date.now() > deadlineMs) break;
+        const res = await pool.schedule(u, () => probeStreamDeep(u, 3, 3800));
+        if (classifyProbeResult(res) === 'ALIVE') {
+            rescued.push({ url: u, latency: res.latency || 9999, isCommunity: true, rank: 999 });
+        }
+    }
+    return rescued;
+}
 
 function normalizeChannelKey(rawName) {
     if (!rawName) return '';
@@ -1042,13 +1102,19 @@ const MASTER_CHANNELS = [
         name: "Tây Ninh TV",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/tayninh.png",
         group: "Đài Tỉnh Thành",
-        streams: ["https://live-hq.evgcdn.net/live/2851dd3d9016ac74d84b0c4a7a659f76891/chunklist.m3u8"]
+        streams: [
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-tayninhtv/master.m3u8",
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-tayninhtv/playlist_720p.m3u8"
+        ]
     },
     {
         name: "Lạng Sơn TV",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/langson.png",
         group: "Đài Tỉnh Thành",
-        streams: ["https://stream.langsontv.vn/live/285c78da0c246524c90917842f8de03bd21/playlist.m3u8"]
+        streams: [
+            "https://stream.langsontv.vn/live/285c78da0c246524c90917842f8de03bd21/playlist.m3u8",
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-langsontv/master.m3u8"
+        ]
     },
     {
         name: "Bắc Ninh TV",
@@ -1076,41 +1142,47 @@ async function runAutoPilot() {
     const actionLogs = [];
 
     console.log('--- BƯỚC 0: TỰ ĐỘNG KIỂM ĐỊNH, THÊM MỚI & XÓA LINK CHẾT BÓNG ĐÁ / THỂ THAO ---');
-    const defaultFootballEndpoints = [
-        { name: 'Kho Gà & Xôi Chè Live API #1', type: 'json', url: 'https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart' },
-        { name: 'Kho Gà Live All Matches API', type: 'json', url: 'https://khoga1.live/api/matches/?status=live&page_size=40' },
-        { name: 'Kho Gà Live Mirror API #2', type: 'json', url: 'https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart' },
+    const defaultFootballM3u = [
         { name: 'CooCaa Bóng Đá Việt & ON Sports', type: 'm3u', url: 'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u' },
         { name: 'GiangNam IPTV & Thể Thao Việt', type: 'm3u', url: 'https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u' },
         { name: 'IPTV-Org Global Sports Backup', type: 'm3u', url: 'https://iptv-org.github.io/iptv/categories/sports.m3u' }
     ];
     const prevSports = Array.isArray(sourcesConfig.sports_sources) ? sourcesConfig.sports_sources : [];
+    const prevSportsJson = prevSports.filter(x => x && x.url && (x.type === 'json' || !String(x.url).toLowerCase().includes('.m3u')));
+    const prevSportsM3u = prevSports.filter(x => x && x.url && (x.type === 'm3u' || String(x.url).toLowerCase().includes('.m3u')));
     const prevSportUrlSet = new Set(prevSports.map(x => x && x.url).filter(Boolean));
-    const seenSportUrls = new Set();
-    const sportCandidates = [];
-    for (const item of [...prevSports, ...defaultFootballEndpoints]) {
+
+    const aliveSports = [];
+    // 0a. Tự động dò & bảo vệ mirror JSON bóng đá (DoH + bare-origin 301 restore + GitHub Code Search + giữ LKG khi Cloudflare 521)
+    const jsonDiscovery = await probeAndDiscoverSportsJson(prevSportsJson, isPoisonedOrGambling);
+    for (const jItem of jsonDiscovery.endpoints) {
+        console.log(`⚽ [${jItem.name}]: ${jsonDiscovery.usedFallback ? '🛡️ GIỮ NGUYÊN LKG (tạm lỗi CDN/CF)' : '✅ SỐNG (JSON hợp lệ)'} -> ${jItem.url}`);
+        aliveSports.push(jItem);
+    }
+    if (jsonDiscovery.endpoints.length === 0) {
+        console.log('⚽ [Sports JSON API]: ❌ Không có mirror JSON hợp lệ ở lượt này.');
+    }
+
+    // 0b. Kiểm định các playlist M3U thể thao
+    const seenSportUrls = new Set(aliveSports.map(x => x.url));
+    const m3uCandidates = [];
+    for (const item of [...prevSportsM3u, ...defaultFootballM3u]) {
         if (item && item.url && !seenSportUrls.has(item.url)) {
             seenSportUrls.add(item.url);
-            sportCandidates.push(item);
+            m3uCandidates.push({ ...item, type: 'm3u' });
         }
     }
-    const aliveSports = [];
-    for (const fb of sportCandidates) {
+    for (const fb of m3uCandidates) {
         const res = await fetchText(fb.url, { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DuyTV/2.8.6' }, 3, 7000);
         const body = (res.body || '').trim();
-        const valid = res.ok && !isPoisonedOrGambling(body) && (
-            fb.type === 'm3u'
-                ? (body.includes('#EXTM3U') || body.includes('#EXTINF'))
-                : (body.startsWith('{') || body.startsWith('['))
-        );
-        // Bảo vệ chống IP runner Mỹ bị Cloudflare 403/429 xóa nhầm nguồn VN vốn đang sống trước đó; xóa hẳn nếu 404/410/5xx/DNS lỗi/cá độ
+        const valid = res.ok && !isPoisonedOrGambling(body) && (body.includes('#EXTM3U') || body.includes('#EXTINF'));
         const softGeoBlocked = !valid && prevSportUrlSet.has(fb.url) && (res.status === 403 || res.status === 429);
         if (valid) {
             console.log(`⚽ [${fb.name}]: ✅ SỐNG (HTTP ${res.status})`);
-            aliveSports.push({ name: fb.name, type: fb.type || (fb.url.endsWith('.m3u') ? 'm3u' : 'json'), url: fb.url });
+            aliveSports.push({ name: fb.name, type: 'm3u', url: fb.url });
         } else if (softGeoBlocked) {
             console.log(`⚽ [${fb.name}]: 🛡️ GIỮ NGUYÊN (HTTP ${res.status} từ IP Mỹ — vẫn dùng tốt tại VN)`);
-            aliveSports.push({ name: fb.name, type: fb.type || (fb.url.endsWith('.m3u') ? 'm3u' : 'json'), url: fb.url });
+            aliveSports.push({ name: fb.name, type: 'm3u', url: fb.url });
         } else {
             console.log(`⚽ [${fb.name}]: ❌ CHẾT (HTTP ${res.status || 0}) ➔ Đã loại bỏ khỏi danh sách`);
         }
@@ -1140,7 +1212,11 @@ async function runAutoPilot() {
             }
         } else {
             console.log(`⚠️ LỖI ➔ Đang tìm kiếm mirror dự phòng & quét GitHub...`);
-            const discovered = await discoverMovieDomainsFromGitHub('phimapi kkphim', /https?:\/\/[a-zA-Z0-9.-]*phimapi[a-zA-Z0-9.-]*/gi);
+            const discovered = await discoverMovieDomainsFromGitHub(
+                'phimapi kkphim',
+                /https?:\/\/[a-zA-Z0-9.-]*phimapi[a-zA-Z0-9.-]*/gi,
+                ['"danh-sach/phim-moi-cap-nhat" phimapi']
+            );
             const pool = [...new Set(['https://phimapi.com', 'https://phimapi.com/v1/api', 'https://phimapi.org', 'https://phimapi.net', ...discovered])];
             let found = null;
             for (const cand of pool) {
@@ -1203,8 +1279,17 @@ async function runAutoPilot() {
                 actionLogs.push(`Tái kích hoạt [${nguonc.name}]`);
             }
         } else {
-            console.log(`⚠️ LỖI ➔ Đang tìm kiếm endpoint dự phòng...`);
-            const pool = ['https://phim.nguonc.com/api/film', 'https://api.nguonc.com/api/film'];
+            console.log(`⚠️ LỖI ➔ Đang tìm kiếm endpoint dự phòng & quét GitHub...`);
+            const discoveredNc = await discoverMovieDomainsFromGitHub(
+                'nguonc phim-moi-cap-nhat',
+                /https?:\/\/[a-zA-Z0-9.-]*nguonc[a-zA-Z0-9.-]*/gi,
+                ['"api/films/phim-moi-cap-nhat"']
+            );
+            const pool = [...new Set([
+                'https://phim.nguonc.com/api/film',
+                'https://api.nguonc.com/api/film',
+                ...discoveredNc.map(u => u.endsWith('/api/film') ? u : `${u.replace(/\/+$/, '')}/api/film`)
+            ])];
             let found = null;
             for (const cand of pool) {
                 if (cand === nguonc.api_base) continue;
@@ -1294,7 +1379,11 @@ async function runAutoPilot() {
             }
         } else {
             console.log(`⚠️ LỖI ➔ Đang quét pool mirror & tự động săn domain OPhim mới trên GitHub...`);
-            const discovered = await discoverMovieDomainsFromGitHub('ophim api phim-moi-cap-nhat', /https?:\/\/[a-zA-Z0-9.-]*ophim[a-zA-Z0-9.-]*/gi);
+            const discovered = await discoverMovieDomainsFromGitHub(
+                'ophim api phim-moi-cap-nhat',
+                /https?:\/\/[a-zA-Z0-9.-]*ophim[a-zA-Z0-9.-]*/gi,
+                ['"danh-sach/phim-moi-cap-nhat" ophim']
+            );
             const pool = [...new Set([
                 'https://ophim1.com', 'https://ophim17.cc', 'https://ophim18.cc',
                 'https://ophim16.cc', 'https://ophim.live', 'https://ophim8.cc',
@@ -1461,6 +1550,16 @@ async function runAutoPilot() {
             }
         }
 
+        // 3. Tầng 3 Cứu Hộ Khẩn Cấp: CHỈ chạy khi cả Tầng 1 & Tầng 2 đều không có luồng ALIVE
+        if (aliveCandidates.length === 0 && Date.now() < tvPhaseDeadlineMs) {
+            const chKey = normalizeChannelKey(ch.name);
+            const rescued = await rescueDeadChannelStreams(ch, chKey, pool, tvPhaseDeadlineMs);
+            for (const item of rescued) {
+                aliveCandidates.push(item);
+                if (!prevAllUrls.has(item.url)) newBackupsDiscoveredCount++;
+            }
+        }
+
         // Sắp xếp ổn định: giữ luồng chính còn sống ở vị trí đầu, kế tiếp là luồng cộng đồng HTTPS + độ trễ thấp nhất
         aliveCandidates.sort((a, b) =>
             (Number(a.isCommunity) - Number(b.isCommunity)) ||
@@ -1536,9 +1635,9 @@ async function runAutoPilot() {
     if (validatedChannels.length >= 12) {
         const currentM3u = fs.existsSync(cleanM3uPath) ? fs.readFileSync(cleanM3uPath, 'utf8') : '';
         if (currentM3u.trim() !== m3uContent.trim()) {
-            fs.writeFileSync(cleanM3uPath, m3uContent, 'utf8');
+            writeFileAtomicSync(cleanM3uPath, m3uContent);
             if (fs.existsSync(path.dirname(assetsM3uPath))) {
-                fs.writeFileSync(assetsM3uPath, m3uContent, 'utf8');
+                writeFileAtomicSync(assetsM3uPath, m3uContent);
             }
             hasTvChanges = true;
             actionLogs.push(`Cập nhật playlist truyền hình sạch (config & assets tv_channels_clean.m3u: ${validatedChannels.length} kênh sống)`);
@@ -1574,7 +1673,7 @@ async function runAutoPilot() {
         // 1. Cập nhật config/sources.json
         sourcesConfig.last_updated = new Date().toISOString().split('T')[0];
         sourcesConfig.tv_channels_clean_url = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u";
-        fs.writeFileSync(configSourcesPath, JSON.stringify(sourcesConfig, null, 2), 'utf8');
+        writeFileAtomicSync(configSourcesPath, JSON.stringify(sourcesConfig, null, 2));
 
         // 2. Cập nhật .config
         const activeMovieUrls = [
@@ -1590,7 +1689,7 @@ async function runAutoPilot() {
             '# ========================================================',
             ...activeMovieUrls
         ];
-        fs.writeFileSync(dotConfigPath, dotConfigLines.join('\n') + '\n', 'utf8');
+        writeFileAtomicSync(dotConfigPath, dotConfigLines.join('\n') + '\n');
 
         // 3. Tự động tăng versionCode (+1 trong app/build.gradle.kts) khi chạy trong GitHub Actions Auto-Pilot;
         //    config/version.json giữ nguyên cho đến khi build-apk.yml build xong & cập nhật nguyên tử SHA-256 + URL mới!
@@ -1698,6 +1797,7 @@ module.exports = {
     extractFirstMediaSegmentUrl,
     probeStream,
     probeStreamDeep,
+    rescueDeadChannelStreams,
     DomainCappedPool,
     MASTER_CHANNELS
 };

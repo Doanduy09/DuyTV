@@ -209,6 +209,7 @@ fun HomeScreen(
                 isSilentSyncing = true
             }
             try {
+                try { RemoteConfigManager.refreshIfStale() } catch (_: Exception) {}
                 if (selectedCategory.id == "all") {
                     val latestDef = async { try { repository.getNewUpdatedMovies(1) } catch (_: Exception) { emptyList() } }
                     val cinemaDef = async { try { repository.getMoviesByCategory("phim-chieu-rap", 1) } catch (_: Exception) { emptyList() } }

@@ -49,6 +49,7 @@ jobs:
 
       - name: Kiểm tra cú pháp & logic bộ Script Tự Hành (JS Gate)
         run: |
+          node --check scripts/net_discovery_helper.js
           node --check scripts/auto_pilot_sources.js
           node --check scripts/epg_sync.js
           node --check scripts/wallpapers_sync.js

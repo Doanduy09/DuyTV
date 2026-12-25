@@ -27,6 +27,17 @@ object RemoteConfigManager {
     @Volatile
     private var currentConfig = RemoteConfig()
 
+    @Volatile
+    private var lastRemoteFetchMs: Long = 0L
+
+    suspend fun refreshIfStale(maxAgeMs: Long = 5 * 60_000L): RemoteConfig {
+        val now = System.currentTimeMillis()
+        if (lastRemoteFetchMs > 0L && (now - lastRemoteFetchMs) < maxAgeMs) {
+            return currentConfig
+        }
+        return fetchRemoteConfig()
+    }
+
     const val DEFAULT_SPORTS_M3U = ""
     const val KHOGA_LIVE_API_PRIMARY = "https://khoga1.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
     const val KHOGA_LIVE_API_MIRROR = "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
@@ -113,6 +124,7 @@ object RemoteConfigManager {
                 val request = Request.Builder()
                     .url(cfgUrl)
                     .header("User-Agent", "DuyTV-AndroidTV/2.11.0")
+                    .header("Cache-Control", "no-cache")
                     .build()
 
                 val loaded = httpClient.newCall(request).execute().use { response ->
@@ -122,6 +134,7 @@ object RemoteConfigManager {
                         if (parsed != null) {
                             synchronized(this@RemoteConfigManager) {
                                 currentConfig = applyLocalOverrides(parsed)
+                                lastRemoteFetchMs = System.currentTimeMillis()
                             }
                             true
                         } else false
@@ -139,6 +152,7 @@ object RemoteConfigManager {
                 val req = Request.Builder()
                     .url(dotUrl)
                     .header("User-Agent", "DuyTV-AndroidTV/2.11.0")
+                    .header("Cache-Control", "no-cache")
                     .build()
                 val ok = httpClient.newCall(req).execute().use { res ->
                     if (res.isSuccessful) {
