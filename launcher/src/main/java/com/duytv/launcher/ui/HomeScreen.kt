@@ -863,11 +863,13 @@ private fun ClassicTearOffCalendarCard(
 @Composable
 private fun ClockAndCalendarHeader(
     seasonalTheme: LunarCalendar.SeasonalThemeSpec,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDateTick: (dayOfYear: Int, year: Int, hour: Int) -> Unit = { _, _, _ -> }
 ) {
     var currentTimeString by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())) }
     var solarDateString by remember { mutableStateOf(LunarCalendar.getTodaySolarString()) }
     var lunarDateString by remember { mutableStateOf(LunarCalendar.getTodayLunarString()) }
+    val currentOnDateTick by rememberUpdatedState(onDateTick)
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -875,6 +877,12 @@ private fun ClockAndCalendarHeader(
             currentTimeString = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
             solarDateString = LunarCalendar.getTodaySolarString()
             lunarDateString = LunarCalendar.getTodayLunarString()
+            val cal = java.util.Calendar.getInstance()
+            currentOnDateTick(
+                cal.get(java.util.Calendar.DAY_OF_YEAR),
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.HOUR_OF_DAY)
+            )
             val delayMs = (60_000L - (System.currentTimeMillis() % 60_000L)).coerceAtLeast(1_000L)
             delay(delayMs)
         }
@@ -1551,7 +1559,12 @@ fun HomeScreen() {
             seasonalTheme = seasonalTheme,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 16.dp, top = 14.dp)
+                .padding(start = 16.dp, top = 14.dp),
+            onDateTick = { d, y, h ->
+                currentDayOfYear = d
+                currentYear = y
+                currentHour = h
+            }
         )
 
         // === TOP-RIGHT: LIQUID GLASS ACTION CAPSULE (CÓ NÚT ĐỔI 3 KIỂU GIAO DIỆN) ===

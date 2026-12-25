@@ -122,7 +122,7 @@ function buildCompactEpgFromXml(xmlText, allowedChannelKeys, normalizeChannelKey
     }
 
     const windowStart = nowSec - 2 * 3600;
-    const windowEnd = nowSec + 30 * 3600;
+    const windowEnd = nowSec + 48 * 3600;
     const byKey = new Map(); // key -> Array<[startSec, stopSec, title]>
 
     const progRe = /<programme\s+([^>]+)>([\s\S]*?)<\/programme>/gi;
@@ -163,7 +163,7 @@ function buildCompactEpgFromXml(xmlText, allowedChannelKeys, normalizeChannelKey
             deduped.push(item);
         }
         if (deduped.length > 0) {
-            channelsObj[key] = deduped.slice(0, 48);
+            channelsObj[key] = deduped.slice(0, 80);
             totalProgrammes += channelsObj[key].length;
         }
     }
@@ -176,30 +176,108 @@ function buildCompactEpgFromXml(xmlText, allowedChannelKeys, normalizeChannelKey
     };
 }
 
+function mergeEpgPayloads(payloads, existingChannelsObj = null, nowSec = Math.floor(Date.now() / 1000)) {
+    const windowStart = nowSec - 2 * 3600;
+    const windowEnd = nowSec + 48 * 3600;
+    const candidatesByKey = new Map();
+
+    const addCandidate = (key, list) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        const norm = list
+            .filter(t => Array.isArray(t) && t.length >= 3 && Number.isFinite(t[0]) && Number.isFinite(t[1]) && t[1] > t[0] && t[1] >= windowStart && t[0] <= windowEnd && typeof t[2] === 'string' && t[2].trim())
+            .sort((a, b) => a[0] - b[0]);
+        const deduped = [];
+        for (const item of norm) {
+            const last = deduped[deduped.length - 1];
+            if (last && last[0] === item[0]) continue;
+            deduped.push(item);
+        }
+        const capped = deduped.slice(0, 80);
+        if (capped.length === 0) return;
+        if (!candidatesByKey.has(key)) candidatesByKey.set(key, []);
+        candidatesByKey.get(key).push(capped);
+    };
+
+    for (const p of (payloads || [])) {
+        if (!p || !p.channels || typeof p.channels !== 'object') continue;
+        for (const [key, list] of Object.entries(p.channels)) {
+            addCandidate(key, list);
+        }
+    }
+
+    if (existingChannelsObj && typeof existingChannelsObj === 'object') {
+        for (const [key, list] of Object.entries(existingChannelsObj)) {
+            addCandidate(key, list);
+        }
+    }
+
+    const channels = {};
+    let totalProgrammes = 0;
+    for (const key of [...candidatesByKey.keys()].sort()) {
+        const cands = candidatesByKey.get(key);
+        let best = cands[0];
+        for (let i = 1; i < cands.length; i++) {
+            const cur = cands[i];
+            const bestEnd = best[best.length - 1][1];
+            const curEnd = cur[cur.length - 1][1];
+            if (curEnd > bestEnd || (curEnd === bestEnd && cur.length > best.length)) {
+                best = cur;
+            }
+        }
+        channels[key] = best.slice(0, 80);
+        totalProgrammes += channels[key].length;
+    }
+
+    return {
+        updated_at: nowSec,
+        channel_count: Object.keys(channels).length,
+        programme_count: totalProgrammes,
+        channels
+    };
+}
+
 async function syncVietnamEpg({ rootDir, masterChannels, normalizeChannelKey }) {
     const allowedKeys = new Set(masterChannels.map(c => normalizeChannelKey(c.name)).filter(Boolean));
     // Bổ sung các mã kênh thể thao / phổ biến bổ trợ
     ['htvthethao', 'vtvcantho', 'vtc1', 'vtc14'].forEach(k => allowedKeys.add(k));
 
-    let bestPayload = null;
-    let sourceUsed = '';
-    for (const feedUrl of EPG_FEEDS) {
-        const xml = await fetchXmlGz(feedUrl, 3, 12000);
-        if (!xml || !xml.includes('<programme')) continue;
-        const compact = buildCompactEpgFromXml(xml, allowedKeys, normalizeChannelKey);
-        if (!bestPayload || compact.channel_count > bestPayload.channel_count) {
-            bestPayload = compact;
-            sourceUsed = feedUrl;
+    const outPath = path.join(rootDir, 'config', 'epg_vn.json');
+    let existingChannels = null;
+    try {
+        if (fs.existsSync(outPath)) {
+            const parsed = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+            if (parsed && parsed.channels && typeof parsed.channels === 'object') {
+                existingChannels = parsed.channels;
+            }
         }
-        if (compact.channel_count >= 25 && compact.programme_count >= 250) break;
+    } catch {}
+
+    const fetchResults = await Promise.all(
+        EPG_FEEDS.map(async (feedUrl) => {
+            try {
+                const xml = await fetchXmlGz(feedUrl, 3, 12000);
+                if (!xml || !xml.includes('<programme')) return null;
+                const compact = buildCompactEpgFromXml(xml, allowedKeys, normalizeChannelKey);
+                return { feedUrl, compact };
+            } catch {
+                return null;
+            }
+        })
+    );
+    const validFeeds = fetchResults.filter(Boolean);
+    if (validFeeds.length === 0) {
+        console.log('⚠️ EPG Sync: Không tải đủ lịch phát sóng thực tế -> giữ nguyên config/epg_vn.json cũ.');
+        return { updated: false, channelCount: 0, programmeCount: 0 };
     }
+
+    const bestPayload = mergeEpgPayloads(validFeeds.map(f => f.compact), existingChannels);
+    const sourceUsed = validFeeds.map(f => f.feedUrl).join(' + ');
 
     if (!bestPayload || bestPayload.channel_count < 10 || bestPayload.programme_count < 100) {
         console.log('⚠️ EPG Sync: Không tải đủ lịch phát sóng thực tế -> giữ nguyên config/epg_vn.json cũ.');
         return { updated: false, channelCount: 0, programmeCount: 0 };
     }
 
-    const outPath = path.join(rootDir, 'config', 'epg_vn.json');
     const serialized = JSON.stringify({
         updated_at: bestPayload.updated_at,
         source: sourceUsed,
@@ -220,6 +298,7 @@ module.exports = {
     decodeXmlEntities,
     parseXmltvTimeToEpochSec,
     buildCompactEpgFromXml,
+    mergeEpgPayloads,
     syncVietnamEpg
 };
 

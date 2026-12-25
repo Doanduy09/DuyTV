@@ -64,7 +64,8 @@ assert.equal(
 const {
     decodeXmlEntities,
     parseXmltvTimeToEpochSec,
-    buildCompactEpgFromXml
+    buildCompactEpgFromXml,
+    mergeEpgPayloads
 } = require('./epg_sync');
 
 // 5. All MASTER_CHANNELS have valid unique names & logo paths
@@ -94,6 +95,23 @@ assert.equal(epgBuilt.channel_count, 2);
 assert.equal(epgBuilt.programme_count, 2);
 assert.equal(epgBuilt.channels.vtv1[0][2], 'Thời sự 19h & Tiêu điểm');
 assert.equal(epgBuilt.channels.thvl1[0][2], 'Phim truyện Miền Tây');
+
+const mergedEpg = mergeEpgPayloads(
+    [
+        { channels: { vtv1: [[secPlus7, secPlus7 + 1800, 'Short feed']] } },
+        { channels: { vtv1: [[secPlus7, secPlus7 + 3600, 'Longer feed']] } }
+    ],
+    {
+        thvl1: [
+            [secPlus7 - 10800, secPlus7 - 9000, 'Expired show'],
+            [secPlus7 + 600, secPlus7 + 2400, 'Future cached show']
+        ]
+    },
+    secPlus7
+);
+assert.equal(mergedEpg.channels.vtv1[0][2], 'Longer feed', 'mergeEpgPayloads must pick feed with greatest stopSec');
+assert.equal(mergedEpg.channels.thvl1.length, 1, 'mergeEpgPayloads must drop expired cached programmes and keep future ones');
+assert.equal(mergedEpg.channels.thvl1[0][2], 'Future cached show');
 
 const { parseBingPayload } = require('./wallpapers_sync');
 

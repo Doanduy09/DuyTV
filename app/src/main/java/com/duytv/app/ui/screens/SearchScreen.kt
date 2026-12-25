@@ -201,15 +201,28 @@ fun SearchScreen(
             Spacer(modifier = Modifier.width(12.dp))
 
             var isSearchFieldFocused by remember { mutableStateOf(false) }
+            var okPressedWhileFocused by remember { mutableStateOf(false) }
             val searchFocusRequester = remember { FocusRequester() }
+            val firstKeyFocusRequester = remember { FocusRequester() }
             val keyboardController = LocalSoftwareKeyboardController.current
             val hostView = LocalView.current
 
+            LaunchedEffect(showTvKeyboard) {
+                if (showTvKeyboard && screenConfig.isTv) {
+                    delay(40)
+                    runCatching { firstKeyFocusRequester.requestFocus() }
+                }
+            }
+
             fun openSoftKeyboard() {
                 runCatching { searchFocusRequester.requestFocus() }
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if (screenConfig.isTv && imm?.enabledInputMethodList.isNullOrEmpty()) {
+                    showTvKeyboard = true
+                    return
+                }
                 keyboardController?.show()
                 runCatching {
-                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.showSoftInput(hostView, InputMethodManager.SHOW_IMPLICIT)
                 }
             }
@@ -250,12 +263,20 @@ fun SearchScreen(
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(searchFocusRequester)
-                        .onFocusChanged { isSearchFieldFocused = it.isFocused }
+                        .onFocusChanged {
+                            isSearchFieldFocused = it.isFocused
+                            if (!it.isFocused) okPressedWhileFocused = false
+                        }
                         .onPreviewKeyEvent { ev ->
                             if (ev.type == KeyEventType.KeyUp &&
                                 (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
                             ) {
-                                openSoftKeyboard()
+                                if (screenConfig.isTv && isSearchFieldFocused && okPressedWhileFocused && !showTvKeyboard) {
+                                    showTvKeyboard = true
+                                } else {
+                                    okPressedWhileFocused = true
+                                    openSoftKeyboard()
+                                }
                                 true
                             } else {
                                 false
@@ -292,22 +313,24 @@ fun SearchScreen(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                 }
-                val kbInter = remember { MutableInteractionSource() }
-                val kbFoc by kbInter.collectIsFocusedAsState()
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (kbFoc || showTvKeyboard) AccentRed else Color(0x33FFFFFF))
-                        .border(1.dp, if (kbFoc || showTvKeyboard) Color.White else Color(0x55FFFFFF), CircleShape)
-                        .clickable(interactionSource = kbInter, indication = null) {
-                            showTvKeyboard = !showTvKeyboard
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("⌨", color = Color.White, fontSize = 13.sp)
+                if (screenConfig.isTv || showTvKeyboard) {
+                    val kbInter = remember { MutableInteractionSource() }
+                    val kbFoc by kbInter.collectIsFocusedAsState()
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (kbFoc || showTvKeyboard) AccentRed else Color(0x33FFFFFF))
+                            .border(1.dp, if (kbFoc || showTvKeyboard) Color.White else Color(0x55FFFFFF), CircleShape)
+                            .clickable(interactionSource = kbInter, indication = null) {
+                                showTvKeyboard = !showTvKeyboard
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("⌨", color = Color.White, fontSize = 13.sp)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
                 }
-                Spacer(modifier = Modifier.width(6.dp))
                 val micInter = remember { MutableInteractionSource() }
                 val micFoc by micInter.collectIsFocusedAsState()
                 Box(
@@ -363,6 +386,7 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .weight(if (isAction) 1.3f else 1f)
                                     .height(38.dp)
+                                    .then(if (label == "A") Modifier.focusRequester(firstKeyFocusRequester) else Modifier)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (kFoc) AccentRed else if (isAction) Color(0xFF283248) else CardBg)
                                     .border(

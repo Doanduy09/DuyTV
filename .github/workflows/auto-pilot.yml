@@ -2,8 +2,8 @@ name: "DuyTV Auto-Pilot: Tự Động Tìm Nguồn Phim & Kênh TV 24/7 (Self-He
 
 on:
   schedule:
-    # Tự chạy hàng ngày lúc 10:50 & 17:50 giờ Việt Nam (03:50Z & 10:50Z) — né hoàn toàn khung giờ build đêm Duydoan-IPQ-MDT và cách health-check 20 phút
-    - cron: '50 3,10 * * *'
+    # Tự chạy 4 lần/ngày lúc 08:50, 12:50, 18:50 & 00:50 giờ Việt Nam (01:50Z, 05:50Z, 11:50Z, 17:50Z)
+    - cron: '50 1,5,11,17 * * *'
   workflow_dispatch: # Cho phép Anh Duy bấm nút chạy tự động bất kỳ lúc nào
     inputs:
       rebuild_apk:
