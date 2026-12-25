@@ -138,7 +138,7 @@ object DirectMicVoiceFallback {
 
                 onProcessing()
                 val wavBytes = wrapPcmAsWav(pcmBytes, SAMPLE_RATE, 1, 16)
-                val transcript = transcribeWavViaGemini(wavBytes)
+                val transcript = transcribeWavAudio(wavBytes)
                 if (!transcript.isNullOrBlank()) {
                     onTranscript(transcript)
                 } else {
@@ -178,48 +178,101 @@ object DirectMicVoiceFallback {
         return out
     }
 
-    private fun transcribeWavViaGemini(wavBytes: ByteArray): String? {
+    internal fun transcribeWavAudio(wavBytes: ByteArray): String? {
         val apiKey = GeminiVoiceClient.geminiDirectApiKey.trim()
-        if (apiKey.isBlank()) return null
         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-        val payload = JsonObject().apply {
-            add("contents", JsonArray().apply {
-                add(JsonObject().apply {
-                    add("parts", JsonArray().apply {
-                        add(JsonObject().apply {
-                            addProperty(
-                                "text",
-                                "Phiên âm chính xác câu lệnh điều khiển TV tiếng Việt trong đoạn âm thanh sau. " +
-                                    "Chỉ trả về đúng câu chữ người dùng nói (ví dụ: mở vtv1, tăng âm lượng, tìm phim hành động), không giải thích."
-                            )
+        val prompt = "Phiên âm chính xác câu lệnh điều khiển TV tiếng Việt trong đoạn âm thanh sau. " +
+            "Chỉ trả về đúng câu chữ người dùng nói (ví dụ: Lâm ơi mở vtv1, tăng âm lượng, tìm phim hành động), không giải thích."
+
+        if (apiKey.isNotBlank()) {
+            for (model in listOf("gemini-2.5-flash", "gemini-2.0-flash")) {
+                try {
+                    val payload = JsonObject().apply {
+                        add("contents", JsonArray().apply {
+                            add(JsonObject().apply {
+                                add("parts", JsonArray().apply {
+                                    add(JsonObject().apply { addProperty("text", prompt) })
+                                    add(JsonObject().apply {
+                                        add("inline_data", JsonObject().apply {
+                                            addProperty("mime_type", "audio/wav")
+                                            addProperty("data", b64)
+                                        })
+                                    })
+                                })
+                            })
                         })
+                    }
+                    val req = Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                        .header("x-goog-api-key", apiKey)
+                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                    sttClient.newCall(req).execute().use { res ->
+                        if (res.isSuccessful) {
+                            val body = res.body?.string().orEmpty()
+                            val root = JsonParser.parseString(body).asJsonObject
+                            val txt = root.getAsJsonArray("candidates")
+                                ?.firstOrNull()?.asJsonObject
+                                ?.getAsJsonObject("content")
+                                ?.getAsJsonArray("parts")
+                                ?.firstOrNull()?.asJsonObject
+                                ?.get("text")?.asString
+                                ?.trim()
+                                ?.trim('"')
+                            if (!txt.isNullOrBlank()) return txt
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.d(TAG, "Gemini audio STT ($model) error: ${e.message}")
+                }
+            }
+        }
+
+        // Fallback: OpenAI-compatible LAN multimodal endpoint (hermesHostUrl)
+        val lanUrl = GeminiVoiceClient.hermesHostUrl.trim()
+        if (lanUrl.isNotBlank()) {
+            try {
+                val payload = JsonObject().apply {
+                    addProperty("model", "gemini-2.5-flash")
+                    add("messages", JsonArray().apply {
                         add(JsonObject().apply {
-                            add("inline_data", JsonObject().apply {
-                                addProperty("mime_type", "audio/wav")
-                                addProperty("data", b64)
+                            addProperty("role", "user")
+                            add("content", JsonArray().apply {
+                                add(JsonObject().apply {
+                                    addProperty("type", "text")
+                                    addProperty("text", prompt)
+                                })
+                                add(JsonObject().apply {
+                                    addProperty("type", "input_audio")
+                                    add("input_audio", JsonObject().apply {
+                                        addProperty("data", b64)
+                                        addProperty("format", "wav")
+                                    })
+                                })
                             })
                         })
                     })
-                })
-            })
+                }
+                val req = Request.Builder()
+                    .url(lanUrl)
+                    .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                sttClient.newCall(req).execute().use { res ->
+                    if (res.isSuccessful) {
+                        val root = JsonParser.parseString(res.body?.string().orEmpty()).asJsonObject
+                        val txt = root.getAsJsonArray("choices")
+                            ?.firstOrNull()?.asJsonObject
+                            ?.getAsJsonObject("message")
+                            ?.get("content")?.asString
+                            ?.trim()
+                            ?.trim('"')
+                        if (!txt.isNullOrBlank()) return txt
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "LAN multimodal STT error: ${e.message}")
+            }
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey"
-        val req = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        return sttClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return@use null
-            val body = res.body?.string().orEmpty()
-            val root = JsonParser.parseString(body).asJsonObject
-            root.getAsJsonArray("candidates")
-                ?.firstOrNull()?.asJsonObject
-                ?.getAsJsonObject("content")
-                ?.getAsJsonArray("parts")
-                ?.firstOrNull()?.asJsonObject
-                ?.get("text")?.asString
-                ?.trim()
-                ?.trim('"')
-        }
+        return null
     }
 }
