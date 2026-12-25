@@ -29,7 +29,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import android.content.Context
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
@@ -189,8 +200,21 @@ fun SearchScreen(
             Spacer(modifier = Modifier.width(12.dp))
 
             var isSearchFieldFocused by remember { mutableStateOf(false) }
+            var showTvKeyboard by remember { mutableStateOf(false) }
+            val searchFocusRequester = remember { FocusRequester() }
+            val keyboardController = LocalSoftwareKeyboardController.current
+            val hostView = LocalView.current
 
-            // Search input field + 🎙️ Voice Mic button
+            fun openSoftKeyboard() {
+                runCatching { searchFocusRequester.requestFocus() }
+                keyboardController?.show()
+                runCatching {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.showSoftInput(hostView, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+
+            // Search input field + TV Keyboard + 🎙️ Voice Mic button
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -225,7 +249,19 @@ fun SearchScreen(
                     keyboardActions = KeyboardActions(onSearch = { performSearch(query) }),
                     modifier = Modifier
                         .weight(1f)
-                        .onFocusChanged { isSearchFieldFocused = it.isFocused },
+                        .focusRequester(searchFocusRequester)
+                        .onFocusChanged { isSearchFieldFocused = it.isFocused }
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyUp &&
+                                (ev.key == Key.DirectionCenter || ev.key == Key.Enter || ev.key == Key.NumPadEnter)
+                            ) {
+                                openSoftKeyboard()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .clickable { openSoftKeyboard() },
                     decorationBox = { innerTextField ->
                         if (query.isEmpty()) {
                             Text(
@@ -256,6 +292,22 @@ fun SearchScreen(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                 }
+                val kbInter = remember { MutableInteractionSource() }
+                val kbFoc by kbInter.collectIsFocusedAsState()
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (kbFoc || showTvKeyboard) AccentRed else Color(0x33FFFFFF))
+                        .border(1.dp, if (kbFoc || showTvKeyboard) Color.White else Color(0x55FFFFFF), CircleShape)
+                        .clickable(interactionSource = kbInter, indication = null) {
+                            showTvKeyboard = !showTvKeyboard
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⌨", color = Color.White, fontSize = 13.sp)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
                 val micInter = remember { MutableInteractionSource() }
                 val micFoc by micInter.collectIsFocusedAsState()
                 Box(
@@ -275,6 +327,69 @@ fun SearchScreen(
                         tint = if (micFoc) Color.White else Color(0xFF00E5FF),
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+        }
+
+        // Bàn phím D-Pad tích hợp dự phòng khi bàn phím hệ thống TV không bật
+        if (showTvKeyboard) {
+            Spacer(modifier = Modifier.height(10.dp))
+            val rows = listOf(
+                listOf("A", "B", "C", "D", "E", "F", "G", "H", "I", "J"),
+                listOf("K", "L", "M", "N", "O", "P", "Q", "R", "S", "T"),
+                listOf("U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3"),
+                listOf("4", "5", "6", "7", "8", "9", "CÁCH", "XÓA", "TÌM", "ĐÓNG")
+            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF141925))
+                    .border(1.dp, Color(0xFF30363D), RoundedCornerShape(10.dp))
+                    .padding(10.dp)
+            ) {
+                rows.forEach { rowKeys ->
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        rowKeys.forEach { label ->
+                            val kInter = remember(label) { MutableInteractionSource() }
+                            val kFoc by kInter.collectIsFocusedAsState()
+                            val isAction = label.length > 1
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(if (isAction) 1.3f else 1f)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (kFoc) AccentRed else if (isAction) Color(0xFF283248) else CardBg)
+                                    .border(
+                                        width = if (kFoc) 1.5.dp else 1.dp,
+                                        color = if (kFoc) Color.White else Color(0xFF30363D),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable(interactionSource = kInter, indication = null) {
+                                        when (label) {
+                                            "CÁCH" -> { query += " "; performSearch(query) }
+                                            "XÓA" -> if (query.isNotEmpty()) { query = query.dropLast(1); performSearch(query) }
+                                            "TÌM" -> { performSearch(query); showTvKeyboard = false }
+                                            "ĐÓNG" -> showTvKeyboard = false
+                                            else -> { query += label.lowercase(); performSearch(query) }
+                                        }
+                                    }
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = Color.White,
+                                    fontSize = if (isAction) 11.sp else 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
