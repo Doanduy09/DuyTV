@@ -65,6 +65,16 @@
       "url": "https://khoga1.live/api/matches/?status=live&page_size=40"
     },
     {
+      "name": "Live Football API (khoga.live)",
+      "type": "json",
+      "url": "https://khoga.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+    },
+    {
+      "name": "Live Football API (xoiche.live)",
+      "type": "json",
+      "url": "https://xoiche.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
+    },
+    {
       "name": "Live Football API (xoiche3.live)",
       "type": "json",
       "url": "https://xoiche3.live/api/matches/?has_commentator=true&page_size=50&ordering=smart"
