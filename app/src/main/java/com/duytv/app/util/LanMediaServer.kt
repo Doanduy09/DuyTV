@@ -87,6 +87,17 @@ object LanMediaServer {
         }
     }
 
+    internal fun isValidLanHostHeader(hostHeader: String?): Boolean {
+        if (hostHeader.isNullOrBlank()) return true
+        val trimmed = hostHeader.trim()
+        val hostOnly = if (trimmed.startsWith("[")) {
+            trimmed.substringAfter("[").substringBefore("]")
+        } else {
+            trimmed.substringBefore(":")
+        }.lowercase()
+        return hostOnly == "localhost" || isPrivateOrLoopbackIp(hostOnly)
+    }
+
     internal fun parseBoundedJsonBodyLength(contentLength: Long): Int? {
         if (contentLength < 0L || contentLength > MAX_JSON_BODY_BYTES.toLong()) return null
         return contentLength.toInt()
@@ -260,6 +271,7 @@ object LanMediaServer {
                         .put("available_servers", srvArr)
                         .put("position_ms", MainActivity.activePlaybackPositionMs)
                         .put("duration_ms", MainActivity.activePlaybackDurationMs)
+                        .put("esp32_radar", Esp32HardwareBridge.latestRadarJson() ?: JSONObject.NULL)
                         .toString()
                     sendHttpResponse(output, 200, "application/json; charset=utf-8", resp.toByteArray(Charsets.UTF_8))
                 }
@@ -554,6 +566,56 @@ object LanMediaServer {
                 // Chặn HTTP GET cho các lệnh thay đổi trạng thái TV (bảo vệ chống CSRF qua thẻ <img>)
                 method == "GET" && (rawPath.startsWith("/api/command") || rawPath.startsWith("/api/notify")) -> {
                     sendJsonResponse(output, 405, JSONObject().put("error", "Method Not Allowed: use POST"))
+                }
+
+                // Nhận âm thanh trực tiếp từ mạch ESP32-C3 Voice Puck (Zero-PC, chống CSRF + DNS-rebinding + OOM)
+                method == "POST" && rawPath.startsWith("/api/esp32_voice") -> {
+                    if (!isAllowedLanOrigin(originHeader) || !isValidLanHostHeader(headers["host"]) ||
+                        headers["x-duytv-device"] != "esp32"
+                    ) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden ESP32 endpoint"))
+                    } else if (!contentType.startsWith("application/octet-stream", ignoreCase = true)) {
+                        sendJsonResponse(output, 415, JSONObject().put("error", "application/octet-stream required"))
+                    } else if (contentLength !in 3200L..96000L) {
+                        sendJsonResponse(output, 413, JSONObject().put("error", "Audio payload out of range (3.2KB..96KB)"))
+                    } else {
+                        val bytes = readExactBytes(bis, contentLength.toInt())
+                        if (bytes == null) {
+                            sendJsonResponse(output, 400, JSONObject().put("error", "Incomplete audio payload"))
+                        } else {
+                            val qs = rawPath.substringAfter("?", "")
+                            val params = qs.split("&").mapNotNull { kv ->
+                                val idx = kv.indexOf("=")
+                                if (idx > 0) kv.substring(0, idx) to kv.substring(idx + 1) else null
+                            }.toMap()
+                            val fmt = params["fmt"] ?: "ulaw16k"
+                            val mac = params["mac"] ?: headers["x-puck-mac"].orEmpty()
+                            val accepted = Esp32HardwareBridge.handleEsp32VoiceAsync(context, fmt, mac, bytes)
+                            sendJsonResponse(
+                                output,
+                                200,
+                                JSONObject().put("ok", accepted).put("bytes", bytes.size)
+                            )
+                        }
+                    }
+                }
+
+                // Cập nhật cấu hình thông minh Radar/TTS ngay trên App DuyTV
+                method == "POST" && rawPath.startsWith("/api/esp32_config") -> {
+                    if (!isAllowedLanOrigin(originHeader) || !isValidLanHostHeader(headers["host"])) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    } else if (!contentType.contains("application/json", ignoreCase = true)) {
+                        sendJsonResponse(output, 415, JSONObject().put("error", "application/json required"))
+                    } else {
+                        val bytes = boundedJsonLen?.let { readExactBytes(bis, it) }
+                        if (bytes == null) {
+                            sendPayloadTooLarge(output)
+                        } else {
+                            val json = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
+                            Esp32HardwareBridge.saveConfig(context, json)
+                            sendJsonResponse(output, 200, JSONObject().put("ok", true))
+                        }
+                    }
                 }
 
                 else -> {

@@ -16,6 +16,21 @@ import java.util.Locale
 class VoiceTtsFeedback(private val context: Context) {
     companion object {
         private const val TAG = "VoiceTtsFeedback"
+
+        internal fun isQuietNightHour(hour: Int): Boolean = hour >= 22 || hour < 6
+
+        fun shouldSuppressLoudTts(
+            context: Context,
+            text: String,
+            hour: Int = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        ): Boolean {
+            if (text.contains("🚨") || text.contains("cảnh báo", ignoreCase = true)) return false
+            if (!isQuietNightHour(hour)) return false
+            val quiet = context.applicationContext
+                .getSharedPreferences("duytv_esp32_prefs", Context.MODE_PRIVATE)
+                .getBoolean(Esp32HardwareBridge.KEY_NIGHT_QUIET_TTS, true)
+            return quiet
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -101,6 +116,13 @@ class VoiceTtsFeedback(private val context: Context) {
     ) {
         if (isDestroyed || text.isBlank()) {
             onDone?.invoke()
+            return
+        }
+        if (shouldSuppressLoudTts(context, text)) {
+            mainHandler.post {
+                onStart?.invoke()
+                onDone?.invoke()
+            }
             return
         }
         if (!isReady || tts == null) {

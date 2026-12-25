@@ -175,6 +175,10 @@ object LanCommandReceiver {
                                 ) {
                                     val replyBytes = buildDeviceInfoJson(appCtx).toString().toByteArray(Charsets.UTF_8)
                                     ds.send(DatagramPacket(replyBytes, replyBytes.size, packet.address, packet.port))
+                                } else if (msg.startsWith("__RADAR__:")) {
+                                    val ack = Esp32HardwareBridge.handleRadarPacket(appCtx, msg, senderIp.orEmpty())
+                                    val ackBytes = ack.toByteArray(Charsets.UTF_8)
+                                    ds.send(DatagramPacket(ackBytes, ackBytes.size, packet.address, packet.port))
                                 }
                             } catch (_: java.net.SocketTimeoutException) {
                                 // Tiếp tục vòng lặp kiểm tra isActive
