@@ -1,7 +1,7 @@
 {
-  "versionCode": 17,
-  "versionName": "2.3.5",
-  "sha256": "038363C00E7A619A660271D030FD047D96F5C88044554BEA792B1BF551C42E99",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.52-build-194/DuyLauncher-Latest.apk",
+  "versionCode": 18,
+  "versionName": "2.3.6",
+  "sha256": "416B8E9FD1CA83C7576AF7DD0416885E68FE1DA56F090DE95908D2E6090ED2D3",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.53-build-195/DuyLauncher-Latest.apk",
   "releaseNotes": "DuyLauncher v2.3.4: Sửa trọn bộ 5 lỗi từ kiểm toán ChatGPT — dời đọc/dọn cache sang luồng nền IO, tối ưu RAM 2GB (720p RGB_565 không crossfade), sửa bug lịch âm tháng nhuận, sửa bug cuộn giờ bóng đá HH:mm, gom refresh lifecycle + ghi cache nguyên tử, bắt buộc SHA-256 & cho hủy tải OTA, phóng to chữ & làm rõ viền focus tờ lịch xé cổ điển."
 }
