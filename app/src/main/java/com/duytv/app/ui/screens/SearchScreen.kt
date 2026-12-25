@@ -160,6 +160,13 @@ fun SearchScreen(
     val screenConfig = remember(context, config.screenWidthDp, config.screenHeightDp) {
         com.duytv.app.util.HardwareOptimizer.detectScreenConfig(context, config.screenWidthDp, config.screenHeightDp)
     }
+    val firstKeyFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(showTvKeyboard) {
+        if (showTvKeyboard && screenConfig.isTv) {
+            delay(40)
+            runCatching { firstKeyFocusRequester.requestFocus() }
+        }
+    }
     val horizontalPad = screenConfig.horizontalPaddingDp.dp
     val verticalPad = screenConfig.verticalPaddingDp.dp
 
@@ -203,16 +210,8 @@ fun SearchScreen(
             var isSearchFieldFocused by remember { mutableStateOf(false) }
             var okPressedWhileFocused by remember { mutableStateOf(false) }
             val searchFocusRequester = remember { FocusRequester() }
-            val firstKeyFocusRequester = remember { FocusRequester() }
             val keyboardController = LocalSoftwareKeyboardController.current
             val hostView = LocalView.current
-
-            LaunchedEffect(showTvKeyboard) {
-                if (showTvKeyboard && screenConfig.isTv) {
-                    delay(40)
-                    runCatching { firstKeyFocusRequester.requestFocus() }
-                }
-            }
 
             fun openSoftKeyboard() {
                 runCatching { searchFocusRequester.requestFocus() }
