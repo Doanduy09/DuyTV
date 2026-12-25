@@ -75,6 +75,7 @@ fun SearchScreen(
     var selectedSourceFilter by remember { mutableStateOf("ALL") }
     var isSearching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
+    var showTvKeyboard by remember { mutableStateOf(false) }
 
     val defaultKeywords = listOf(
         "Đắc Kỷ Trụ Vương",
@@ -200,7 +201,6 @@ fun SearchScreen(
             Spacer(modifier = Modifier.width(12.dp))
 
             var isSearchFieldFocused by remember { mutableStateOf(false) }
-            var showTvKeyboard by remember { mutableStateOf(false) }
             val searchFocusRequester = remember { FocusRequester() }
             val keyboardController = LocalSoftwareKeyboardController.current
             val hostView = LocalView.current
