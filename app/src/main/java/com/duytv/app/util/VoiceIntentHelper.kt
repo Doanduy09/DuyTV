@@ -335,6 +335,9 @@ object VoiceIntentHelper {
 
             var intent: Intent? = null
             if (directPkg != null) {
+                if (directPkg == "com.google.android.youtube.tv" || directPkg == "com.google.android.youtube") {
+                    if (com.duytv.app.MainActivity.openTvHomeOrTargetApp("youtube", context)) return
+                }
                 intent = pm.getLeanbackLaunchIntentForPackage(directPkg) ?: pm.getLaunchIntentForPackage(directPkg)
                 if (intent == null && directPkg == "com.viettel.tv360") {
                     intent = pm.getLeanbackLaunchIntentForPackage("com.viettel.tv360.tv")

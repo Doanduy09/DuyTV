@@ -21,6 +21,16 @@ data class AppItem(
 ) {
     fun launch(context: Context) {
         try {
+            if (packageName == "com.google.android.youtube.tv" || packageName == "com.google.android.youtube") {
+                val viewHome = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com")).apply {
+                    setPackage(packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                if (viewHome.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(viewHome)
+                    return
+                }
+            }
             val intent = context.packageManager.getLeanbackLaunchIntentForPackage(packageName)
                 ?: context.packageManager.getLaunchIntentForPackage(packageName)
 
