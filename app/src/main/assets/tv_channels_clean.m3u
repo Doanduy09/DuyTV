@@ -13,13 +13,16 @@ https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv1_
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv2_hd_bk" tvg-name="VTV2 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv2.png" group-title="VTV Quốc Gia",VTV2 HD (Dự Phòng)
+https://dethich.pw/vtv2/index.m3u8
+
+#EXTINF:-1 tvg-id="vtv2_hd_bk" tvg-name="VTV2 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv2.png" group-title="VTV Quốc Gia",VTV2 HD (Dự Phòng)
 https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv2_hd_1080p_da07c74a.m3u8
 
 #EXTINF:-1 tvg-id="vtv3_hd" tvg-name="VTV3 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv3.png" group-title="VTV Quốc Gia",VTV3 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv3_hd_bk" tvg-name="VTV3 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv3.png" group-title="VTV Quốc Gia",VTV3 HD (Dự Phòng)
-https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv3_hd_720p_87920869.m3u8
+https://dethich.pw/vtv3/index.m3u8
 
 #EXTINF:-1 tvg-id="vtv3_hd_bk" tvg-name="VTV3 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv3.png" group-title="VTV Quốc Gia",VTV3 HD (Dự Phòng)
 https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv3_576p_c93408da.m3u8
@@ -27,20 +30,29 @@ https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv3_
 #EXTINF:-1 tvg-id="vtv4_hd" tvg-name="VTV4 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv4.png" group-title="VTV Quốc Gia",VTV4 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8
 
+#EXTINF:-1 tvg-id="vtv4_hd_bk" tvg-name="VTV4 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv4.png" group-title="VTV Quốc Gia",VTV4 HD (Dự Phòng)
+https://dethich.pw/vtv4/index.m3u8
+
+#EXTINF:-1 tvg-id="vtv4_hd_bk" tvg-name="VTV4 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv4.png" group-title="VTV Quốc Gia",VTV4 HD (Dự Phòng)
+https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv4_hd_720p_bb0fbf6d.m3u8
+
 #EXTINF:-1 tvg-id="vtv5_hd" tvg-name="VTV5 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv5.png" group-title="VTV Quốc Gia",VTV5 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv5_hd_bk" tvg-name="VTV5 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv5.png" group-title="VTV Quốc Gia",VTV5 HD (Dự Phòng)
-https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5tnb/master.m3u8
+https://dethich.pw/vtv5/index.m3u8
 
 #EXTINF:-1 tvg-id="vtv5_hd_bk" tvg-name="VTV5 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv5.png" group-title="VTV Quốc Gia",VTV5 HD (Dự Phòng)
-https://dethich.pw/vtv5tnb/index.m3u8
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5tnb/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv7_hd" tvg-name="VTV7 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv7.png" group-title="VTV Quốc Gia",VTV7 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8
 
 #EXTINF:-1 tvg-id="vtv7_hd_bk" tvg-name="VTV7 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv7.png" group-title="VTV Quốc Gia",VTV7 HD (Dự Phòng)
 https://dethich.pw/vtv7/index.m3u8
+
+#EXTINF:-1 tvg-id="vtv7_hd_bk" tvg-name="VTV7 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv7.png" group-title="VTV Quốc Gia",VTV7 HD (Dự Phòng)
+https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/vtv7_hd_720p_873039a8.m3u8
 
 #EXTINF:-1 tvg-id="vtv8_hd" tvg-name="VTV8 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv8.png" group-title="VTV Quốc Gia",VTV8 HD
 https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8
@@ -67,7 +79,7 @@ https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/master.m3u8
 https://dethich.pw/thvl1/index.m3u8
 
 #EXTINF:-1 tvg-id="thvl1_hd_bk" tvg-name="THVL1 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl1.png" group-title="THVL Vĩnh Long",THVL1 HD (Dự Phòng)
-https://tv.vietanhtv.top/vieon/vieon.php?id=thvl1-hd
+https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/dp-vinhlong1tv/playlist_720p.m3u8
 
 #EXTINF:-1 tvg-id="thvl2_hd" tvg-name="THVL2 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thvl2.png" group-title="THVL Vĩnh Long",THVL2 HD
 https://dethich.pw/thvl2/index.m3u8
@@ -100,10 +112,10 @@ https://dethich.pw/htv2/index.m3u8
 https://tv.vietanhtv.top/vieon/vieon.php?id=vie-channel-htv2-hd
 
 #EXTINF:-1 tvg-id="htv3_hd" tvg-name="HTV3 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv3.png" group-title="HTV TP.HCM",HTV3 HD
-https://dethich.pw/htv3/index.m3u8
+https://tv.vietanhtv.top/vieon/vieon.php?id=htv3
 
 #EXTINF:-1 tvg-id="htv3_hd_bk" tvg-name="HTV3 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv3.png" group-title="HTV TP.HCM",HTV3 HD (Dự Phòng)
-https://tv.vietanhtv.top/vieon/vieon.php?id=htv3
+https://dethich.pw/htv3/index.m3u8
 
 #EXTINF:-1 tvg-id="htv7_hd" tvg-name="HTV7 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv7.png" group-title="HTV TP.HCM",HTV7 HD
 https://dethich.pw/htv7/index.m3u8
@@ -220,6 +232,9 @@ https://stream.carubantv.id/hls/1/stream.m3u8?cachebust=9cd08107|User-Agent=Mozi
 https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8
 
 #EXTINF:-1 tvg-id="qpvn_hd" tvg-name="QPVN HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/qpvn.png" group-title="VTV Quốc Gia",QPVN HD
+https://qpvn.vn/live/qpvn/master.m3u8
+
+#EXTINF:-1 tvg-id="qpvn_hd_bk" tvg-name="QPVN HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/qpvn.png" group-title="VTV Quốc Gia",QPVN HD (Dự Phòng)
 https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8
 
 #EXTINF:-1 tvg-id="đồng_tháp_1_hd" tvg-name="Đồng Tháp 1 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/dongthap.png" group-title="Đài Tỉnh Thành",Đồng Tháp 1 HD
@@ -305,6 +320,9 @@ https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3
 
 #EXTINF:-1 tvg-id="bắc_ninh_tv_bk" tvg-name="Bắc Ninh TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/bacninh.png" group-title="Đài Tỉnh Thành",Bắc Ninh TV (Dự Phòng)
 https://dethich.pw/bacninh/index.m3u8
+
+#EXTINF:-1 tvg-id="bắc_ninh_tv_bk" tvg-name="Bắc Ninh TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/bacninh.png" group-title="Đài Tỉnh Thành",Bắc Ninh TV (Dự Phòng)
+https://live.mediatech.vn/live/285acd5e43b501e4c21b0af4e55810625c8/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="huế_trt" tvg-name="Huế TRT" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hue.png" group-title="Đài Tỉnh Thành",Huế TRT
 https://dethich.pw/hue/index.m3u8
