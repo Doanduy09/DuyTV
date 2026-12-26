@@ -88,6 +88,11 @@
       "name": "GiangNam IPTV & Thể Thao Việt",
       "type": "m3u",
       "url": "https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u"
+    },
+    {
+      "name": "CooCaa Bóng Đá Việt & ON Sports",
+      "type": "m3u",
+      "url": "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u"
     }
   ]
 }
