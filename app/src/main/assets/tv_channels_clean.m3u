@@ -112,10 +112,10 @@ https://dethich.pw/htv2/index.m3u8
 https://tv.vietanhtv.top/vieon/vieon.php?id=vie-channel-htv2-hd
 
 #EXTINF:-1 tvg-id="htv3_hd" tvg-name="HTV3 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv3.png" group-title="HTV TP.HCM",HTV3 HD
-https://dethich.pw/htv3/index.m3u8
+https://tv.vietanhtv.top/vieon/vieon.php?id=htv3
 
 #EXTINF:-1 tvg-id="htv3_hd_bk" tvg-name="HTV3 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv3.png" group-title="HTV TP.HCM",HTV3 HD (Dự Phòng)
-https://tv.vietanhtv.top/vieon/vieon.php?id=htv3
+https://dethich.pw/htv3/index.m3u8
 
 #EXTINF:-1 tvg-id="htv7_hd" tvg-name="HTV7 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/htv7.png" group-title="HTV TP.HCM",HTV7 HD
 https://dethich.pw/htv7/index.m3u8
@@ -280,10 +280,10 @@ https://bugsfreeweb.github.io/LiveTVCollector/BugsfreeStreams/StreamsTV-VN/ca_ma
 https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8
 
 #EXTINF:-1 tvg-id="nghệ_an_tv_bk" tvg-name="Nghệ An TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/nghean.png" group-title="Đài Tỉnh Thành",Nghệ An TV (Dự Phòng)
-https://live.mediatech.vn/live/2859591eef2e92249b682db021f4247c364/playlist.m3u8
+https://live.mediatech.vn/live/2859591eef2e92249b682db021f4247c364/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="nghệ_an_tv_bk" tvg-name="Nghệ An TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/nghean.png" group-title="Đài Tỉnh Thành",Nghệ An TV (Dự Phòng)
-https://live.mediatech.vn/live/2859591eef2e92249b682db021f4247c364/chunklist.m3u8
+https://live.mediatech.vn/live/2859591eef2e92249b682db021f4247c364/playlist.m3u8
 
 #EXTINF:-1 tvg-id="thái_nguyên_tv" tvg-name="Thái Nguyên TV" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/thainguyen.png" group-title="Đài Tỉnh Thành",Thái Nguyên TV
 https://streaming.thainguyentv.vn/hls/livestream.m3u8
