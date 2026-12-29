@@ -52,9 +52,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.lt",
+        "https://yts.gg",
         "https://yts.bz",
-        "https://yts.gg"
+        "https://yts.lt"
       ],
       "enabled": true
     },
@@ -108,8 +108,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 3,
-  "updated_at_epoch": 1798551413,
-  "playlist_sha256": "632da8c581a127cbabf3918d1bc578c217e241a4d8a216961cbeb2ca5e95e365",
+  "generation": 4,
+  "updated_at_epoch": 1798578923,
+  "playlist_sha256": "8458cc637117a28d5691e75fb3e7decaa843e77d43cbafbf0794988ef636617a",
   "dead_streams": []
 }
