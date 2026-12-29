@@ -1,4 +1,5 @@
 // [VERIFIED-GOLDEN: auto-pilot-unit-tests | 2026-12-17 | DO NOT MODIFY UNLESS TARGETED]
+process.env.DUYTV_ALLOW_LOCALHOST_PROBE = '1';
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const {
@@ -630,7 +631,136 @@ assert.deepEqual(
     } finally {
         srv.close();
     }
+
+    // 8. Part A Real-Time Self-Healing & Multi-Backup Tests (A01-A18)
+    const {
+        selectChannelStreamsExpanded,
+        isPublicStreamUrl,
+        isSensitiveStreamUrl,
+        buildNextDeadStreams,
+        computeSemanticSnapshot,
+        sha256Text
+    } = require('./auto_pilot_sources');
+
+    // A01 + A02: 7 alive URLs across multiple CDNs -> max 5 (1 primary + 4 backups), independent CDNs prioritized ahead of same-origin renditions
+    const sel7 = selectChannelStreamsExpanded({
+        uniqueAlive: [
+            { url: 'https://cdn-a.example/master.m3u8', latency: 80, isCommunity: false },
+            { url: 'https://cdn-a.example/720p.m3u8', latency: 75, isCommunity: false },
+            { url: 'https://cdn-a.example/480p.m3u8', latency: 70, isCommunity: false },
+            { url: 'https://cdn-b.example/live.m3u8', latency: 120, isCommunity: true },
+            { url: 'https://cdn-c.example/live.m3u8', latency: 130, isCommunity: true },
+            { url: 'https://cdn-d.example/live.m3u8', latency: 140, isCommunity: true },
+            { url: 'https://cdn-e.example/live.m3u8', latency: 150, isCommunity: true }
+        ],
+        maxBackups: 4
+    });
+    assert.equal(sel7.backupUrls.length, 4, 'Must cap backups at 4 (5 total)');
+    assert.equal(sel7.streamUrl, 'https://cdn-a.example/master.m3u8');
+    assert.deepEqual(sel7.backupUrls, [
+        'https://cdn-b.example/live.m3u8',
+        'https://cdn-c.example/live.m3u8',
+        'https://cdn-d.example/live.m3u8',
+        'https://cdn-e.example/live.m3u8'
+    ], 'Independent CDNs must rank ahead of same-origin sub-renditions');
+
+    // A12: Zero-churn stability — keeps prevRec.primary & backup order even when latency fluctuates
+    const selStable = selectChannelStreamsExpanded({
+        uniqueAlive: [
+            { url: 'https://cdn-b.example/live.m3u8', latency: 40, isCommunity: false },
+            { url: 'https://cdn-a.example/live.m3u8', latency: 190, isCommunity: false },
+            { url: 'https://cdn-c.example/live.m3u8', latency: 60, isCommunity: true }
+        ],
+        prevRec: { primary: 'https://cdn-a.example/live.m3u8', backups: ['https://cdn-c.example/live.m3u8', 'https://cdn-b.example/live.m3u8'] },
+        maxBackups: 4
+    });
+    assert.equal(selStable.streamUrl, 'https://cdn-a.example/live.m3u8');
+    assert.deepEqual(selStable.backupUrls, ['https://cdn-c.example/live.m3u8', 'https://cdn-b.example/live.m3u8']);
+
+    // A03 + A04 + A05 + A06 + A16: Geo-aware tombstones, no TTL renewal on unchanged dead stream, recovery clears tombstone
+    const tNow = 1798500000;
+    const prevTombs = [{
+        channel_id: 'vtv1_hd',
+        url: 'https://dead-old.example/live.m3u8',
+        confirmed_at: tNow - 1000,
+        expires_at: tNow + 6200,
+        reason: 'confirmed_404'
+    }];
+    const nextTombs = buildNextDeadStreams({
+        prevDeadStreams: prevTombs,
+        channelProbeMeta: [
+            // 403/429/522 -> MUST NOT tombstone
+            { channelId: 'vtv1_hd', url: 'https://geo.example/403.m3u8', tier: 'SOFT_GEO_TIMEOUT', status: 403, error: 'HTTP 403', confirmedTwoPass: true },
+            { channelId: 'vtv1_hd', url: 'https://cf.example/522.m3u8', tier: 'HARD_DEAD', status: 522, error: 'HTTP 522', confirmedTwoPass: true },
+            // VN geo host 404 on GHA -> MUST NOT tombstone
+            { channelId: 'vtv1_hd', url: 'https://liveh12.vtvprime.vn/hls/VTV1/index.m3u8', tier: 'HARD_DEAD', status: 404, error: 'HTTP 404', confirmedTwoPass: true },
+            // Single-pass 404 -> MUST NOT tombstone
+            { channelId: 'vtv1_hd', url: 'https://one-pass.example/live.m3u8', tier: 'HARD_DEAD', status: 404, error: 'HTTP 404', confirmedTwoPass: false },
+            // Token-bearing URL -> MUST NOT persist in Git tombstones
+            { channelId: 'vtv1_hd', url: 'https://secret.example/live.m3u8?token=abc123', tier: 'HARD_DEAD', status: 410, error: 'HTTP 410', confirmedTwoPass: true },
+            // Two-pass confirmed non-geo 404 -> MUST tombstone
+            { channelId: 'vtv1_hd', url: 'https://confirmed-dead.example/live.m3u8', tier: 'HARD_DEAD', status: 404, error: 'HTTP 404', confirmedTwoPass: true },
+            // Existing tombstone still dead -> MUST keep original expires_at (no infinite renewal!)
+            { channelId: 'vtv1_hd', url: 'https://dead-old.example/live.m3u8', tier: 'HARD_DEAD', status: 404, error: 'HTTP 404', confirmedTwoPass: true }
+        ],
+        aliveUrlSet: new Set(['https://recovered.example/live.m3u8']),
+        isGithubActions: true,
+        nowEpochSec: tNow,
+        ttlSec: 7200
+    });
+    const tombUrls = nextTombs.map(x => x.url);
+    assert.deepEqual(tombUrls, ['https://confirmed-dead.example/live.m3u8', 'https://dead-old.example/live.m3u8']);
+    const oldKept = nextTombs.find(x => x.url === 'https://dead-old.example/live.m3u8');
+    assert.equal(oldKept.expires_at, tNow + 6200, 'Existing tombstone expires_at must NOT be renewed');
+
+    // A16: Recovered URL clears tombstone immediately + contradicts HARD_DEAD metadata (ALIVE always wins!)
+    const afterRecover = buildNextDeadStreams({
+        prevDeadStreams: nextTombs,
+        channelProbeMeta: [
+            { channelId: 'vtv1_hd', url: 'https://dead-old.example/live.m3u8', tier: 'HARD_DEAD', status: 410, error: 'HTTP 410', confirmedTwoPass: true }
+        ],
+        aliveUrlSet: new Set(['https://dead-old.example/live.m3u8']),
+        isGithubActions: true,
+        nowEpochSec: tNow + 10
+    });
+    assert.equal(afterRecover.some(x => x.url === 'https://dead-old.example/live.m3u8'), false);
+
+    // P1-01 + P1-02: VN geo CDN 410/HTML NEVER tombstoned on GHA; expired tombstone does NOT bypass 2-pass confirmation
+    const geoAndExpired = buildNextDeadStreams({
+        prevDeadStreams: [{ channel_id: 'vtv1_hd', url: 'https://expired.example/live.m3u8', confirmed_at: tNow - 9000, expires_at: tNow - 10, reason: 'confirmed_404' }],
+        channelProbeMeta: [
+            { channelId: 'vtv1_hd', url: 'https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8', tier: 'HARD_DEAD', status: 410, error: 'HTTP 410', confirmedTwoPass: true },
+            { channelId: 'htv7_hd', url: 'https://drm-livecdn.hplus.com.vn/htv7/index.m3u8', tier: 'HARD_DEAD', status: 200, error: 'HTML_NOT_STREAM', confirmedTwoPass: true },
+            { channelId: 'vtv1_hd', url: 'https://expired.example/live.m3u8', tier: 'HARD_DEAD', status: 404, error: 'HTTP 404', confirmedTwoPass: false }
+        ],
+        aliveUrlSet: new Set(),
+        isGithubActions: true,
+        nowEpochSec: tNow
+    });
+    assert.deepEqual(geoAndExpired, [], 'VN geo 410/HTML and expired unconfirmed 404 must produce zero tombstones');
+
+    // Public URL (incl. IPv6 private/loopback) & sensitive URL guards
+    assert.equal(isPublicStreamUrl('https://cdn.example/live.m3u8'), true);
+    assert.equal(isPublicStreamUrl('http://user:pass@cdn.example/live.m3u8'), false);
+    assert.equal(isPublicStreamUrl('http://192.168.1.10/live.m3u8'), false);
+    assert.equal(isPublicStreamUrl('http://127.0.0.1/live.m3u8'), false);
+    assert.equal(isPublicStreamUrl('http://[::1]/live.m3u8'), false);
+    assert.equal(isPublicStreamUrl('http://[fe80::1]/live.m3u8'), false);
+    assert.equal(isPublicStreamUrl('http://[::ffff:127.0.0.1]/live.m3u8'), false);
+    assert.equal(isSensitiveStreamUrl('https://cdn.example/live.m3u8?token=xyz'), true);
+    assert.equal(isSensitiveStreamUrl('https://cdn.example/live.m3u8?access_token=abc'), true);
+    assert.equal(isSensitiveStreamUrl('https://cdn.example/live.m3u8?X-Amz-Signature=deadbeef'), true);
+    assert.equal(isSensitiveStreamUrl('https://cdn.example/live.m3u8?hdnts=exp=123'), true);
+    assert.equal(isSensitiveStreamUrl('https://cdn.example/live.m3u8'), false);
+
+    // A11: Semantic diff snapshot invariant (identical data -> identical hash, zero commit churn)
+    const snap1 = computeSemanticSnapshot({ sources: { a: 1 }, sportsSources: [], m3uContent: '#EXTM3U\n', deadStreams: nextTombs });
+    const snap2 = computeSemanticSnapshot({ sources: { a: 1 }, sportsSources: [], m3uContent: '#EXTM3U\n  ', deadStreams: nextTombs });
+    assert.equal(snap1, snap2);
+    assert.equal(sha256Text('abc').length, 64);
+
+    console.log('✅ ALL PART A TESTS PASSED (A01-A16 selector diversity, zero-churn, geo-aware tombstones, recovery, public/token guards, semantic diff)');
 })().catch(err => {
-    console.error('❌ v2.16.58 test failed:', err);
+    console.error('❌ v2.16.58 / Part A test failed:', err);
     process.exit(1);
 });

@@ -2,8 +2,8 @@ name: "DuyTV Auto-Pilot: Tự Động Tìm Nguồn Phim & Kênh TV 24/7 (Self-He
 
 on:
   schedule:
-    # Tự chạy 4 lần/ngày lúc 08:50, 12:50, 18:50 & 00:50 giờ Việt Nam (01:50Z, 05:50Z, 11:50Z, 17:50Z)
-    - cron: '50 1,5,11,17 * * *'
+    # Quét sức khỏe nguồn hàng giờ (EPG 4 lần/ngày, discovery/wallpapers/cleanup 1 lần/ngày)
+    - cron: '15 * * * *'
   workflow_dispatch: # Cho phép Anh Duy bấm nút chạy tự động bất kỳ lúc nào
     inputs:
       rebuild_apk:
@@ -11,6 +11,11 @@ on:
         required: false
         type: boolean
         default: false
+      full_sync:
+        description: 'Chạy đủ EPG + discovery + wallpapers + cleanup trong lượt thủ công này'
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
   group: duytv-main-writer
@@ -35,23 +40,47 @@ jobs:
         with:
           node-version: 24
 
+      - name: Tính lịch tác vụ tách tải (Hourly Health / 4x EPG / Daily Discovery)
+        id: mode
+        run: |
+          HOUR=$(date -u +%H)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_sync }}" != "false" ]; then
+            echo "run_epg=true" >> "$GITHUB_OUTPUT"
+            echo "run_daily=true" >> "$GITHUB_OUTPUT"
+          else
+            case "$HOUR" in
+              01|07|13|19) echo "run_epg=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "run_epg=false" >> "$GITHUB_OUTPUT" ;;
+            esac
+            if [ "$HOUR" = "01" ]; then
+              echo "run_daily=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_daily=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Chạy Auto-Pilot Engine kiểm định nguồn Phim, Bóng Đá & Truyền Hình
         run: |
           node scripts/auto_pilot_sources.js
-          node scripts/wallpapers_sync.js
+          if [ "${{ steps.mode.outputs.run_daily }}" = "true" ]; then
+            node scripts/wallpapers_sync.js
+          fi
         env:
+          AUTO_PILOT_SKIP_EPG: ${{ steps.mode.outputs.run_epg == 'true' && 'false' || 'true' }}
+          AUTO_PILOT_DAILY_DISCOVERY: ${{ steps.mode.outputs.run_daily }}
           AUTO_PILOT_BUMP_VERSION: ${{ inputs.rebuild_apk == true && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GITHUB_STEP_SUMMARY: ${{ env.GITHUB_STEP_SUMMARY }}
 
-      - name: Kiểm tra số kênh chính trước khi cập nhật playlist
+      - name: Kiểm tra nghiêm ngặt playlist & đồng bộ rollback trước khi phát hành
         env:
-          PLAYLIST_GUARD: ${{ vars.PLAYLIST_GUARD || 'warn' }}
+          PLAYLIST_GUARD: ${{ vars.PLAYLIST_GUARD || 'block' }}
         run: node scripts/check_playlist.js
 
-      - name: Tự động commit nguồn mới lên GitHub (mọi TV/Box tự nhận ngay không cần cài lại APK)
+      - name: Tự động commit nguồn mới lên GitHub & purge jsDelivr CDN (mọi TV tự nhận không cần cài lại APK)
+        id: publish
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -60,24 +89,43 @@ jobs:
             git add app/build.gradle.kts
           fi
           if ! git diff --cached --quiet; then
+            git fetch origin main --quiet
+            for f in config/sources.json config/tv_channels_clean.m3u .config; do
+              BASE_OID=$(git rev-parse "HEAD:$f" 2>/dev/null || echo "")
+              REMOTE_OID=$(git rev-parse "origin/main:$f" 2>/dev/null || echo "")
+              if [ "$BASE_OID" != "$REMOTE_OID" ]; then
+                echo "::warning::origin/main đã cập nhật $f trong lúc scan — bỏ lượt push cũ để tránh ghi đè."
+                git reset --quiet
+                exit 0
+              fi
+            done
             CHANGED_LIST=$(git diff --cached --name-only | tr '\n' ' ')
             git commit -m "chore(auto-pilot): tự lọc link chết, cập nhật nguồn phim/TV/EPG & hình nền ngày mới [skip ci]"
-            git pull --rebase --autostash origin main
-            git push origin main
+            if ! git push origin main; then
+              echo "::warning::origin/main thay đổi ngay trước lúc push — hủy lượt cũ để lần sau quét trên snapshot mới."
+              exit 0
+            fi
             echo "✅ Đã đồng bộ cấu hình mới ($CHANGED_LIST) — tất cả TV & TV Box sẽ tự cập nhật!"
+            for f in $CHANGED_LIST; do
+              case "$f" in
+                config/sources.json|config/tv_channels_clean.m3u|config/epg_vn.json|.config)
+                  curl -fsS --retry 2 --max-time 8 "https://purge.jsdelivr.net/gh/${{ github.repository }}@main/$f" >/dev/null || echo "::warning::jsDelivr purge warning for $f"
+                  ;;
+              esac
+            done
             if [ -f "auto_pilot_triggered.flag" ] && [ "${{ inputs.rebuild_apk }}" = "true" ]; then
               echo "🚀 Kích hoạt Build DuyTV APK theo yêu cầu..."
               gh workflow run build-apk.yml --ref main
             fi
           else
-            echo "✅ Toàn bộ hệ thống nguồn phim, bóng đá, EPG và hình nền đang hoàn hảo 100%."
+            echo "✅ Toàn bộ hệ thống nguồn phim, bóng đá, EPG và hình nền không có thay đổi ngữ nghĩa."
           fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tự động dọn gọn Releases, Tags, Artifacts & lịch sử Actions cũ (giữ 3 bản mới nhất)
-        if: always()
+      - name: Tự động dọn gọn Releases, Tags, Artifacts & lịch sử Actions cũ (1 lần/ngày, giữ 3 bản mới nhất)
+        if: always() && steps.mode.outputs.run_daily == 'true'
         run: node scripts/clean_old_releases.js 3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

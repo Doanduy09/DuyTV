@@ -4,6 +4,7 @@ const zlib = require('zlib');
 const fs = require('fs');
 const path = require('path');
 
+const crypto = require('crypto');
 const rootDir = path.join(__dirname, '..');
 const configSourcesPath = path.join(rootDir, 'config', 'sources.json');
 const dotConfigPath = path.join(rootDir, '.config');
@@ -21,6 +22,7 @@ console.log('================================================================\n'
 
 const { syncVietnamEpg } = require('./epg_sync');
 const {
+    isBogusOrPrivateIp,
     dohAwareLookup,
     discoverViaGitHub,
     probeAndDiscoverSportsJson,
@@ -74,10 +76,53 @@ function isRejectedForChannel(chKey, streamUrl, rawTitle = '') {
     return false;
 }
 
+const net = require('node:net');
+
+const SENSITIVE_QUERY_RE = /(?:[?&](?:token|access_token|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential|hdnts|policy|key|apikey|api_key|auth|pass|password|jwt|expires)=|\/tok_)/i;
+
+function isPublicStreamUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    let parsed;
+    try {
+        parsed = new URL(rawUrl.trim());
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h || h === 'localhost' || h.endsWith('.local')) return false;
+    if (h.startsWith('::ffff:')) {
+        const hexMatch = h.slice(7).match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (hexMatch) {
+            const hi = parseInt(hexMatch[1], 16);
+            const lo = parseInt(hexMatch[2], 16);
+            const v4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+            if (isBogusOrPrivateIp(v4)) return false;
+        }
+    }
+    if (net.isIP(h) !== 0 && isBogusOrPrivateIp(h)) return false;
+    return true;
+}
+
+function isAllowedProbeUrl(rawUrl) {
+    if (isPublicStreamUrl(rawUrl)) return true;
+    if (process.env.DUYTV_ALLOW_LOCALHOST_PROBE === '1' && typeof rawUrl === 'string') {
+        try {
+            const p = new URL(rawUrl.trim());
+            const h = p.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+            if ((p.protocol === 'http:' || p.protocol === 'https:') && !p.username && !p.password && (h === '127.0.0.1' || h === '::1' || h === 'localhost')) {
+                return true;
+            }
+        } catch {}
+    }
+    return false;
+}
+
 // 1. HTTP stream probe với cơ chế Follow Redirect (301, 302, 307, 308) + bảo toàn finalUrl, redirected & deadlineMs
 function probeStream(url, maxRedirects = 4, timeoutMs = 5000, wasRedirected = false, deadlineMs = null) {
     return new Promise((resolve) => {
-        if (!url || typeof url !== 'string' || !url.startsWith('http')) {
+        if (!url || typeof url !== 'string' || !isAllowedProbeUrl(url)) {
             return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'INVALID_URL' });
         }
         if (isRejectedForChannel('', url)) {
@@ -133,6 +178,9 @@ function probeStream(url, maxRedirects = 4, timeoutMs = 5000, wasRedirected = fa
                 try {
                     if (!targetLoc.startsWith('http')) {
                         targetLoc = new URL(targetLoc, url).href;
+                    }
+                    if (!isAllowedProbeUrl(targetLoc)) {
+                        return resolve({ ok: false, finalUrl: url, redirected: wasRedirected, error: 'PRIVATE_REDIRECT_BLOCKED' });
                     }
                     const nextRem = effectiveDeadline - Date.now();
                     if (nextRem <= 0) {
@@ -385,7 +433,7 @@ function selectChannelStreams({ uniqueAlive = [], softGeoUrls = [], hardDeadUrls
 // Kiểm tra 1KB đầu tiên của phân đoạn media (.ts/.m4s) để chặn false-positive M3U8 200 OK nhưng segment lỗi (giữ nguyên deadlineMs qua redirect)
 function probeSegmentReachable(segmentUrl, timeoutMs = 2600, maxRedirects = 2, deadlineMs = null) {
     return new Promise((resolve) => {
-        if (!segmentUrl || !segmentUrl.startsWith('http') || maxRedirects < 0) {
+        if (!segmentUrl || !isAllowedProbeUrl(segmentUrl) || maxRedirects < 0) {
             return resolve({ ok: false, status: 0, error: 'INVALID_SEGMENT_URL' });
         }
         const effectiveDeadline = deadlineMs !== null ? deadlineMs : (Date.now() + timeoutMs);
@@ -424,6 +472,9 @@ function probeSegmentReachable(segmentUrl, timeoutMs = 2600, maxRedirects = 2, d
                 try { req.destroy(); } catch {}
                 try {
                     const nextUrl = new URL(res.headers.location, segmentUrl).href;
+                    if (!isAllowedProbeUrl(nextUrl)) {
+                        return resolve({ ok: false, status: res.statusCode, error: 'PRIVATE_REDIRECT_BLOCKED' });
+                    }
                     const nextRem = effectiveDeadline - Date.now();
                     if (nextRem <= 0) {
                         return resolve({ ok: false, status: 0, error: 'TIMEOUT' });
@@ -751,15 +802,17 @@ async function probeJsonApiWithRetry(url, type, timeoutMs = 8000, retries = 2) {
     return last;
 }
 
-// 2b. Helper tải văn bản/HTML/M3U an toàn (giới hạn 1.5MB chống OOM, tự follow redirect)
+// 2b. Helper tải văn bản/HTML/M3U an toàn (giới hạn 1.5MB, chống rò Authorization cross-origin & chặn downgrade HTTPS->HTTP)
 function fetchText(url, extraHeaders = {}, maxRedirects = 3, timeoutMs = 8000, maxBytes = 1500000) {
     return new Promise((resolve) => {
-        if (!url || !url.startsWith('http') || maxRedirects < 0) {
+        if (!url || !isAllowedProbeUrl(url) || maxRedirects < 0) {
             return resolve({ ok: false, status: 0, body: '' });
         }
+        let parsedCur;
         let client;
         try {
-            client = url.startsWith('https') ? https : http;
+            parsedCur = new URL(url);
+            client = parsedCur.protocol === 'https:' ? https : http;
         } catch {
             return resolve({ ok: false, status: 0, body: '' });
         }
@@ -782,7 +835,22 @@ function fetchText(url, extraHeaders = {}, maxRedirects = 3, timeoutMs = 8000, m
                     const nextUrl = res.headers.location.startsWith('http')
                         ? res.headers.location
                         : new URL(res.headers.location, url).href;
-                    return fetchText(nextUrl, extraHeaders, maxRedirects - 1, timeoutMs, maxBytes).then(resolve);
+                    if (!isAllowedProbeUrl(nextUrl)) {
+                        return resolve({ ok: false, status: 0, body: '' });
+                    }
+                    const parsedNext = new URL(nextUrl);
+                    // Chặn downgrade HTTPS -> HTTP
+                    if (parsedCur.protocol === 'https:' && parsedNext.protocol !== 'https:') {
+                        return resolve({ ok: false, status: 0, body: '' });
+                    }
+                    // Gỡ bỏ Authorization khi redirect sang origin khác
+                    const nextHeaders = { ...extraHeaders };
+                    if (parsedNext.origin !== parsedCur.origin) {
+                        for (const k of Object.keys(nextHeaders)) {
+                            if (k.toLowerCase() === 'authorization') delete nextHeaders[k];
+                        }
+                    }
+                    return fetchText(nextUrl, nextHeaders, maxRedirects - 1, timeoutMs, maxBytes).then(resolve);
                 } catch {
                     return resolve({ ok: false, status: 0, body: '' });
                 }
@@ -820,7 +888,7 @@ async function discoverMovieDomainsFromGitHub(query, domainRegex, codeQueries = 
     });
 }
 
-// 2d. Tự động cào danh sách luồng IPTV sống từ 8 kho M3U cộng đồng Việt Nam đã kiểm chứng (loại bỏ kho toàn cầu Free-TV & wrapper bugsfreeweb)
+// 2d. Tự động cào danh sách luồng IPTV sống từ các kho M3U cộng đồng Việt Nam đã kiểm chứng (loại bỏ kho toàn cầu Free-TV & wrapper bugsfreeweb)
 const COMMUNITY_IPTV_PLAYLISTS = [
     'https://iptv-org.github.io/iptv/countries/vn.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/vn.m3u',
@@ -829,7 +897,11 @@ const COMMUNITY_IPTV_PLAYLISTS = [
     'https://raw.githubusercontent.com/giangnam0201/All-In-One-IPTV/main/channels.m3u',
     'https://dangdvd.github.io/IPTV.m3u',
     'https://dangdvd.github.io/VietNgaTV.m3u',
-    'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u'
+    'https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u',
+    'https://raw.githubusercontent.com/erostho/my-iptv-vietnam/main/playlist-checked.m3u',
+    'https://raw.githubusercontent.com/FancyCoolerGuy2283/Vietnam/main/Vietnam.m3u',
+    'https://raw.githubusercontent.com/IMAN-Py/open-tv-atlas/main/playlists/vie/all.m3u',
+    'https://raw.githubusercontent.com/AdeelWajid/iptv_validated_list/main/playlists/countries/vn.m3u'
 ];
 
 // Tầng 3 Cứu Hộ Khẩn Cấp: chỉ kích hoạt khi một kênh có 0 luồng ALIVE sau Tầng 1 & Tầng 2
@@ -879,7 +951,10 @@ async function rescueDeadChannelStreams(ch, chKey, pool, deadlineMs) {
         }
     }
 
-    const diverse = interleaveCandidatesByHost([...candidates].filter(u => !isRejectedForChannel(chKey, u, ch.name)), 12);
+    const diverse = interleaveCandidatesByHost(
+        [...candidates].filter(u => !isRejectedForChannel(chKey, u, ch.name) && isPublicStreamUrl(u) && !isSensitiveStreamUrl(u)),
+        12
+    );
     const rescued = [];
     for (const u of diverse) {
         if (rescued.length >= 2 || Date.now() > deadlineMs) break;
@@ -1010,18 +1085,22 @@ class DomainCappedPool {
     }
 }
 
-async function harvestCommunityIptvStreams(extraPlaylistUrl) {
-    const urls = [...COMMUNITY_IPTV_PLAYLISTS];
-    if (extraPlaylistUrl && extraPlaylistUrl.startsWith('http')) {
-        urls.push(extraPlaylistUrl);
-    }
+async function harvestCommunityIptvStreams(extraPlaylistUrl, discoveredUrls = []) {
+    const trustedUrls = [...new Set([
+        ...COMMUNITY_IPTV_PLAYLISTS,
+        ...(extraPlaylistUrl && extraPlaylistUrl.startsWith('http') ? [extraPlaylistUrl] : [])
+    ])];
+    const discoveredSet = new Set(Array.isArray(discoveredUrls) ? discoveredUrls.filter(u => !trustedUrls.includes(u)) : []);
+    const urls = [...trustedUrls, ...discoveredSet];
 
     const channelMap = new Map(); // normalizedKey -> Set<streamUrl>
-    const results = await Promise.all(urls.map(u => fetchText(u, { 'User-Agent': 'TiviMate/4.7.0 (Linux; Android 11)' }, 3, 9000)));
+    const discoveryOnlyUrls = new Set();
+    const results = await Promise.all(urls.map(u => fetchText(u, { 'User-Agent': 'TiviMate/4.7.0 (Linux; Android 11)' }, 3, 7000, 1500000)));
 
     let totalEntries = 0;
     results.forEach((res, idx) => {
         if (!res.ok || !res.body || !res.body.includes('#EXTINF')) return;
+        const isFromDailyDiscovery = discoveredSet.has(urls[idx]);
         const lines = res.body.split(/\r?\n/);
         let currentName = '';
         for (const rawLine of lines) {
@@ -1029,15 +1108,18 @@ async function harvestCommunityIptvStreams(extraPlaylistUrl) {
             if (!line) continue;
             if (line.startsWith('#EXTINF')) {
                 const commaIdx = line.lastIndexOf(',');
-                currentName = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : '';
+                const afterComma = commaIdx >= 0 ? line.slice(commaIdx + 1).trim() : '';
+                const mTvg = line.match(/tvg-name="([^"]+)"/i);
+                currentName = afterComma || (mTvg ? mTvg[1].trim() : '');
             } else if (line.startsWith('http://') || line.startsWith('https://')) {
                 const lowerLine = line.toLowerCase();
                 const isRadioOnly = lowerLine.includes('/radio/') || lowerLine.includes('//radio.') || lowerLine.includes('radio.m3u8') || /\bradio\b/i.test(currentName);
-                if (currentName && !isRadioOnly) {
+                if (currentName && !isRadioOnly && isPublicStreamUrl(line) && !isSensitiveStreamUrl(line)) {
                     const key = normalizeChannelKey(currentName);
                     if (key.length >= 3 && !isRejectedForChannel(key, line, currentName)) {
                         if (!channelMap.has(key)) channelMap.set(key, new Set());
                         channelMap.get(key).add(line);
+                        if (isFromDailyDiscovery) discoveryOnlyUrls.add(line);
                         totalEntries++;
                     }
                 }
@@ -1048,6 +1130,7 @@ async function harvestCommunityIptvStreams(extraPlaylistUrl) {
     });
 
     console.log(`   ✨ Tổng hợp được ${totalEntries} luồng dự phòng cho ${channelMap.size} mã kênh từ cộng đồng.\n`);
+    channelMap._discoveryOnlyUrls = discoveryOnlyUrls;
     return channelMap;
 }
 
@@ -1059,7 +1142,8 @@ const MASTER_CHANNELS = [
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv1/master.m3u8",
-            "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8"
+            "https://luuchieu.truyenhinhso.vn/media/live/C90B082632CD4A75F4B3EDB3/index.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv1__vtv720p-h264/index.m3u8"
         ]
     },
     {
@@ -1067,7 +1151,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv2.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv2/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv2__vtv720p-h264/index.m3u8"
         ]
     },
     {
@@ -1075,7 +1160,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv3.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv3/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv3__vtv720p-h264/index.m3u8"
         ]
     },
     {
@@ -1083,7 +1169,9 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv4.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv4__vtv720p-h264/index.m3u8",
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv4/playlist_720p.m3u8"
         ]
     },
     {
@@ -1092,6 +1180,7 @@ const MASTER_CHANNELS = [
         group: "VTV Quốc Gia",
         streams: [
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv5__vtv720p-h264/index.m3u8",
             "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv5tn/master.m3u8"
         ]
     },
@@ -1100,7 +1189,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv7.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv7/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv7__vtv720p-h264/index.m3u8"
         ]
     },
     {
@@ -1108,7 +1198,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv8.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv8/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv8__vtv720p-h264/index.m3u8"
         ]
     },
     {
@@ -1116,7 +1207,8 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/vtv9.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8"
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/vtv9/master.m3u8",
+            "https://vtvgolivepre-vtv02.vtvdigital.vn/hls/vtv/live/vtv9__vtv720p-h264/index.m3u8"
         ]
     },
     {
@@ -1199,7 +1291,10 @@ const MASTER_CHANNELS = [
         name: "SCTV2 HD",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/sctv2.png",
         group: "Truyền Hình SCTV",
-        streams: ["https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8"]
+        streams: [
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/master.m3u8",
+            "https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctv2/playlist_720p.m3u8"
+        ]
     },
     {
         name: "SCTV3 HD",
@@ -1334,7 +1429,10 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/danang1.png",
         group: "Đài Tỉnh Thành",
         streams: [
-            "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8"
+            "https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8",
+            "https://cdn.drt.vn/live/285a27750861b964c27af22091662a74f2f/chunklist.m3u8",
+            "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/danangtv/playlist.m3u8",
+            "http://live-hq.evgcdn.net/live/285b59a111d76974225a8e3004bfc31a509/playlist.m3u8"
         ]
     },
     {
@@ -1343,14 +1441,18 @@ const MASTER_CHANNELS = [
         group: "Đài Tỉnh Thành",
         streams: [
             "https://live.canthotv.vn/live/tv/chunklist.m3u8",
-            "https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8"
+            "https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8",
+            "https://live.canthotv.vn/cs3/tv/chunklist.m3u8"
         ]
     },
     {
         name: "Cà Mau TV",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/camau.png",
         group: "Đài Tỉnh Thành",
-        streams: ["https://tv.ctvcamau.vn/live/tv/tv.m3u8"]
+        streams: [
+            "https://tv.ctvcamau.vn/live/tv/tv.m3u8",
+            "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/camautv/playlist.m3u8"
+        ]
     },
     {
         name: "Nghệ An TV",
@@ -1389,7 +1491,10 @@ const MASTER_CHANNELS = [
         name: "Bắc Ninh TV",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/bacninh.png",
         group: "Đài Tỉnh Thành",
-        streams: ["https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3u8"]
+        streams: [
+            "https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3u8",
+            "https://live.mediatech.vn/live/285acd5e43b501e4c21b0af4e55810625c8/chunklist.m3u8"
+        ]
     },
     {
         name: "Huế TRT",
@@ -1405,14 +1510,265 @@ const MASTER_CHANNELS = [
         name: "An Giang TV",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/angiang.png",
         group: "Đài Tỉnh Thành",
-        streams: ["https://liveh34.vtvprime.vn/hls/ANGIANGTV/index.m3u8"]
+        streams: [
+            "https://liveh34.vtvprime.vn/hls/ANGIANGTV/index.m3u8",
+            "https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8"
+        ]
     }
 ];
+
+// =========================================================================
+// PART A EXTENSIONS (BÊN NGOÀI KHỐI [VERIFIED-GOLDEN: auto-pilot-3tier-v212])
+// =========================================================================
+
+function getHostnameSafe(rawUrl) {
+    try { return new URL(rawUrl).hostname.toLowerCase(); } catch { return ''; }
+}
+
+function isSensitiveStreamUrl(rawUrl) {
+    return !rawUrl || SENSITIVE_QUERY_RE.test(String(rawUrl));
+}
+
+function selectChannelStreamsExpanded({
+    uniqueAlive = [],
+    softGeoUrls = [],
+    hardDeadUrls = new Set(),
+    masterStreams = [],
+    prevRec = null,
+    maxBackups = 4
+}) {
+    const canonOf = (u) => String(u || '').replace(/^https?:\/\//i, '');
+    const hardDeadSet = hardDeadUrls instanceof Set ? hardDeadUrls : new Set(hardDeadUrls || []);
+    const hardDeadCanons = new Set([...hardDeadSet].map(canonOf));
+    const aliveList = Array.isArray(uniqueAlive) ? uniqueAlive.filter(x => x && x.url) : [];
+    const aliveCanons = new Set(aliveList.map(x => canonOf(x.url)));
+    const masterList = Array.isArray(masterStreams) ? masterStreams : [];
+    const prevPrimary = prevRec && prevRec.primary ? prevRec.primary : '';
+    const prevBackups = prevRec && Array.isArray(prevRec.backups) ? prevRec.backups : [];
+    const isTrusted = (u) => masterList.includes(u) || (u && (u === prevPrimary || prevBackups.includes(u)));
+
+    // 1. Giữ ổn định primary cũ nếu vẫn ALIVE (chống commit churn do dao động latency nhỏ!)
+    let primary = null;
+    if (prevPrimary) {
+        primary = aliveList.find(x => x.url === prevPrimary || canonOf(x.url) === canonOf(prevPrimary)) || null;
+    }
+    if (!primary && aliveList.length > 0) {
+        primary = aliveList[0];
+    }
+
+    const usedCanons = new Set();
+    const usedHosts = new Set();
+    const backups = [];
+    const sameHostOverflow = [];
+
+    if (primary) {
+        usedCanons.add(canonOf(primary.url));
+        const ph = getHostnameSafe(primary.url);
+        if (ph) usedHosts.add(ph);
+
+        const pushCandidate = (url) => {
+            if (!url || backups.length >= maxBackups) return;
+            const c = canonOf(url);
+            if (usedCanons.has(c)) return;
+            usedCanons.add(c);
+            const h = getHostnameSafe(url);
+            if (h && usedHosts.has(h)) {
+                sameHostOverflow.push(url);
+            } else {
+                if (h) usedHosts.add(h);
+                backups.push(url);
+            }
+        };
+
+        // 2. Giữ thứ tự backup cũ đang ALIVE (khớp đúng URL scheme thực tế, zero-churn)
+        for (const pb of prevBackups) {
+            if (aliveList.some(x => x.url === pb)) {
+                pushCandidate(pb);
+            }
+        }
+        // 3. Bổ sung backup ALIVE mới (ưu tiên CDN độc lập trước, cùng host để sau)
+        for (const item of aliveList) {
+            pushCandidate(item.url);
+        }
+        // 4. Giữ tối đa các luồng soft-geo tin cậy (không bao giờ giữ HARD_DEAD)
+        const rawSoft = Array.isArray(softGeoUrls) ? softGeoUrls : [];
+        for (const g of rawSoft) {
+            if (!g) continue;
+            const gc = canonOf(g);
+            if (aliveCanons.has(gc) || hardDeadSet.has(g) || hardDeadCanons.has(gc) || !isTrusted(g)) continue;
+            pushCandidate(g);
+        }
+        // 5. Bổ sung rendition phụ cùng host nếu vẫn còn chỗ
+        for (const s of sameHostOverflow) {
+            if (backups.length >= maxBackups) break;
+            backups.push(s);
+        }
+        return {
+            mode: primary.isCommunity ? 'COMMUNITY_HEALED' : 'ALIVE',
+            streamUrl: primary.url,
+            backupUrls: backups,
+            latency: primary.latency || 0
+        };
+    }
+
+    // Toàn bộ là SOFT_GEO_TIMEOUT: giữ prevPrimary nếu có, ưu tiên CDN độc lập trước
+    const rawSoft = Array.isArray(softGeoUrls) ? softGeoUrls : [];
+    const trustedSoft = rawSoft.filter(u => u && !hardDeadSet.has(u) && !hardDeadCanons.has(canonOf(u)) && isTrusted(u));
+    const orderedSoft = (prevPrimary && trustedSoft.includes(prevPrimary))
+        ? [prevPrimary, ...trustedSoft.filter(u => u !== prevPrimary)]
+        : trustedSoft;
+    const seenSoftC = new Set();
+    const seenSoftH = new Set();
+    const primarySoft = orderedSoft[0];
+    if (primarySoft) {
+        seenSoftC.add(canonOf(primarySoft));
+        const sh = getHostnameSafe(primarySoft);
+        if (sh) seenSoftH.add(sh);
+        const diverseSoftBackups = [];
+        const sameHostSoft = [];
+        for (const u of orderedSoft.slice(1)) {
+            const c = canonOf(u);
+            if (seenSoftC.has(c)) continue;
+            seenSoftC.add(c);
+            const h = getHostnameSafe(u);
+            if (h && seenSoftH.has(h)) {
+                sameHostSoft.push(u);
+            } else {
+                if (h) seenSoftH.add(h);
+                diverseSoftBackups.push(u);
+            }
+        }
+        return {
+            mode: 'GEO_PRESERVED',
+            streamUrl: primarySoft,
+            backupUrls: [...diverseSoftBackups, ...sameHostSoft].slice(0, maxBackups),
+            latency: 0
+        };
+    }
+    return null;
+}
+
+function buildNextDeadStreams({
+    prevDeadStreams = [],
+    channelProbeMeta = [],
+    aliveUrlSet = new Set(),
+    isGithubActions = false,
+    nowEpochSec = Math.floor(Date.now() / 1000),
+    ttlSec = 7200,
+    maxEntries = 100
+}) {
+    const aliveCanons = new Set([...aliveUrlSet].map(u => String(u || '').replace(/^https?:\/\//i, '')));
+    const byUrl = new Map();
+    const activePrevByUrl = new Map();
+
+    for (const entry of (Array.isArray(prevDeadStreams) ? prevDeadStreams : [])) {
+        if (!entry || !entry.url) continue;
+        // Giữ tombstone còn hạn (KHÔNG gia hạn expires_at cũ!) nếu URL chưa xác nhận ALIVE
+        if (Number(entry.expires_at || 0) > nowEpochSec && !aliveCanons.has(String(entry.url).replace(/^https?:\/\//i, ''))) {
+            activePrevByUrl.set(entry.url, entry);
+            byUrl.set(entry.url, entry);
+        }
+    }
+
+    for (const m of channelProbeMeta) {
+        if (!m || !m.url || m.tier !== 'HARD_DEAD') continue;
+        if (!isPublicStreamUrl(m.url) || isSensitiveStreamUrl(m.url)) continue;
+        // Bằng chứng ALIVE luôn thắng mọi metadata HARD_DEAD mâu thuẫn!
+        if (aliveCanons.has(String(m.url).replace(/^https?:\/\//i, ''))) continue;
+        // Trên US runner: loại trừ toàn bộ CDN geo VN TRƯỚC khi xét permanent-error!
+        if (isGithubActions && isVnGeoCdnHost(m.url)) continue;
+
+        const err = String(m.error || '').toUpperCase();
+        const status = Number(m.status || 0);
+        const isPermanentNonGeo = (
+            status === 410 ||
+            err.includes('LOCKED_DRM') ||
+            err.includes('BLACK_LISTED') ||
+            err.includes('HTML_NOT_STREAM')
+        );
+        if (!isPermanentNonGeo) {
+            if (status !== 404 && !err.includes('ENOTFOUND') && !err.includes('EAI_NONAME')) continue;
+            if (!m.confirmedTwoPass && !activePrevByUrl.has(m.url)) continue;
+        }
+        if (byUrl.has(m.url)) {
+            // Đã có tombstone còn hiệu lực -> giữ nguyên confirmed_at & expires_at gốc (chống gia hạn vô hạn!)
+            continue;
+        }
+        byUrl.set(m.url, {
+            channel_id: m.channelId || '',
+            url: m.url,
+            confirmed_at: nowEpochSec,
+            expires_at: nowEpochSec + ttlSec,
+            reason: isPermanentNonGeo ? (err || `HTTP_${status}`).slice(0, 48) : `confirmed_${(status === 404 ? '404' : 'enotfound')}`
+        });
+    }
+
+    return [...byUrl.values()]
+        .sort((a, b) => a.url.localeCompare(b.url))
+        .slice(0, maxEntries);
+}
+
+function sha256Text(text) {
+    return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+}
+
+function computeSemanticSnapshot({ sources, sportsSources, m3uContent, deadStreams }) {
+    const deadKeySet = (Array.isArray(deadStreams) ? deadStreams : [])
+        .map(d => `${d.channel_id || ''}|${d.url || ''}|${d.reason || ''}`)
+        .sort();
+    return JSON.stringify({
+        sources: sources || {},
+        sports_sources: sportsSources || [],
+        m3u: String(m3uContent || '').trim(),
+        dead_keys: deadKeySet
+    });
+}
+
+async function discoverDailyCommunityPlaylists(maxRepos = 8) {
+    if (process.env.AUTO_PILOT_DAILY_DISCOVERY !== 'true') return [];
+    const found = [];
+    const headers = { 'User-Agent': 'DuyTV-AutoPilot/2.0', 'Accept': 'application/vnd.github+json' };
+    if (process.env.GITHUB_TOKEN) headers['Authorization'] = `Bearer ${process.env.GITHUB_TOKEN}`;
+    try {
+        const res = await fetchText('https://api.github.com/search/repositories?q=iptv+vietnam+m3u&sort=updated&order=desc&per_page=' + maxRepos, headers, 1, 6000, 200000);
+        if (!res.ok || !res.body) return [];
+        const data = JSON.parse(res.body);
+        const items = Array.isArray(data.items) ? data.items.slice(0, maxRepos) : [];
+        for (const repo of items) {
+            if (!repo || !repo.full_name || !repo.default_branch) continue;
+            const treeRes = await fetchText(`https://api.github.com/repos/${repo.full_name}/git/trees/${repo.default_branch}?recursive=1`, headers, 1, 5000, 200000);
+            if (!treeRes.ok || !treeRes.body) continue;
+            let treeJson;
+            try { treeJson = JSON.parse(treeRes.body); } catch { continue; }
+            const m3uFiles = (Array.isArray(treeJson.tree) ? treeJson.tree : [])
+                .filter(f => f && f.type === 'blob' && /\.m3u8?$/i.test(f.path) && (f.size || 0) <= 1500000)
+                .slice(0, 2);
+            for (const f of m3uFiles) {
+                found.push(`https://raw.githubusercontent.com/${repo.full_name}/${repo.default_branch}/${f.path}`);
+            }
+        }
+        console.log(`   🔎 Daily GitHub discovery: tìm thấy ${found.length} playlist ứng viên từ ${items.length} repo.`);
+    } catch (e) {
+        console.log(`   ⚠️ Daily GitHub discovery bỏ qua an toàn: ${e.message}`);
+    }
+    return [...new Set(found)];
+}
 
 async function runAutoPilot() {
     let hasSourcesChanges = false;
     let hasTvChanges = false;
     const actionLogs = [];
+
+    // Chụp baseline ngữ nghĩa NGAY TRƯỚC khi BƯỚC 0/1 thay đổi bất kỳ field nào của sourcesConfig!
+    const prevM3uRaw = fs.existsSync(cleanM3uPath) ? fs.readFileSync(cleanM3uPath, 'utf8') : '';
+    const prevDeadStreams = Array.isArray(sourcesConfig.dead_streams) ? JSON.parse(JSON.stringify(sourcesConfig.dead_streams)) : [];
+    const prevSemantic = computeSemanticSnapshot({
+        sources: sourcesConfig.sources,
+        sportsSources: sourcesConfig.sports_sources,
+        m3uContent: prevM3uRaw,
+        deadStreams: prevDeadStreams
+    });
+    const runDeadlineMs = Date.now() + 90_000;
 
     console.log('--- BƯỚC 0: TỰ ĐỘNG KIỂM ĐỊNH, THÊM MỚI & XÓA LINK CHẾT BÓNG ĐÁ / THỂ THAO ---');
     const defaultFootballM3u = [
@@ -1648,18 +2004,15 @@ async function runAutoPilot() {
         }
     }
 
-    // 4. OPhim
+    // 4. OPhim — GIỮ NGUYÊN trạng thái disabled chủ động (không tự tái kích hoạt!)
     const ophim = sourcesConfig.sources.ophim;
-    if (ophim) {
+    if (ophim && ophim.enabled === false) {
+        console.log(`🎬 [${ophim.name}]: ⏸️ Đang tắt theo chính sách cấu hình (giữ nguyên enabled=false).`);
+    } else if (ophim) {
         process.stdout.write(`🎬 Kiểm tra [${ophim.name}] (${ophim.api_base})... `);
         let check = await probeJsonApiWithRetry(`${ophim.api_base}/danh-sach/phim-moi-cap-nhat?page=1`, 'ophim');
         if (check.ok && check.validSchema) {
             console.log(`✅ HOẠT ĐỘNG (${check.latency}ms)`);
-            if (ophim.enabled === false) {
-                ophim.enabled = true;
-                hasSourcesChanges = true;
-                actionLogs.push(`Tái kích hoạt [${ophim.name}]`);
-            }
         } else {
             console.log(`⚠️ LỖI ➔ Đang quét pool mirror & tự động săn domain OPhim mới trên GitHub...`);
             const discovered = await discoverMovieDomainsFromGitHub(
@@ -1683,16 +2036,13 @@ async function runAutoPilot() {
             }
             if (found) {
                 ophim.api_base = found;
-                ophim.enabled = true;
                 hasSourcesChanges = true;
                 actionLogs.push(`Tự động vá [${ophim.name}] -> ${found}`);
             } else {
                 console.log(`   ❌ Tất cả mirror [${ophim.name}] đều sập hoặc là trang landing/parking ➔ Tự động Disable`);
-                if (ophim.enabled !== false) {
-                    ophim.enabled = false;
-                    hasSourcesChanges = true;
-                    actionLogs.push(`Tự động Disable [${ophim.name}] (Tất cả mirror đều sập)`);
-                }
+                ophim.enabled = false;
+                hasSourcesChanges = true;
+                actionLogs.push(`Tự động Disable [${ophim.name}] (Tất cả mirror đều sập)`);
             }
         }
     }
@@ -1767,9 +2117,11 @@ async function runAutoPilot() {
             }
         }
     }
-    const communityMap = await harvestCommunityIptvStreams(sourcesConfig.sources.iptv?.url);
-    const pool = new DomainCappedPool(16, 2);
-    const tvPhaseDeadlineMs = Date.now() + 85_000; // Cứng trần 85s bảo đảm GitHub Actions hoàn tất < 2.5 phút
+    const dailyDiscoveredPlaylists = await discoverDailyCommunityPlaylists(8);
+    const communityMap = await harvestCommunityIptvStreams(sourcesConfig.sources.iptv?.url, dailyDiscoveredPlaylists);
+    const discoveryOnlyUrls = communityMap._discoveryOnlyUrls || new Set();
+    const pool = new DomainCappedPool(18, 2);
+    const tvPhaseDeadlineMs = runDeadlineMs; // Dùng chung ngân sách thời gian toàn lượt!
     let healedFromCommunityCount = 0;
     let deadLinksRemovedCount = 0;
     let newBackupsDiscoveredCount = 0;
@@ -1781,27 +2133,54 @@ async function runAutoPilot() {
         for (const b of rec.backups) prevAllUrls.add(b);
     }
 
-    // Kiểm tra toàn bộ 46 kênh song song có giới hạn domain (perHost=2, global=16)
+    const channelProbeMetaAll = [];
+    const allAliveUrls = new Set();
+    const isGha = process.env.GITHUB_ACTIONS === 'true';
+
+    // Kiểm tra toàn bộ kênh song song có giới hạn domain (perHost=2, global=18)
     const perChannelResults = await Promise.all(MASTER_CHANNELS.map(async (ch) => {
         const aliveCandidates = []; // { url, latency, isCommunity, rank }
         const softGeoUrls = [];
         const hardDeadUrls = new Set();
         const prevRec = prevGoodByName.get(ch.name);
-
+        const chId = ch.name.replace(/\s+/g, '_').toLowerCase();
         const chKey = normalizeChannelKey(ch.name);
+
         // 1. Thăm dò các luồng gốc + Last-Known-Good trước (phân loại 3 tầng ALIVE / HARD_DEAD / SOFT_GEO_TIMEOUT)
         const baseUrls = [...new Set([
             ...ch.streams,
             ...(prevRec && prevRec.primary ? [prevRec.primary] : []),
             ...(prevRec ? prevRec.backups : [])
-        ])].filter(u => !isRejectedForChannel(chKey, u, ch.name));
+        ])].filter(u => !isRejectedForChannel(chKey, u, ch.name) && isPublicStreamUrl(u) && !isSensitiveStreamUrl(u));
 
         const baseProbes = await Promise.all(baseUrls.map(async (streamUrl, idx) => {
             if (Date.now() > tvPhaseDeadlineMs) {
-                return { streamUrl, idx, tier: 'SOFT_GEO_TIMEOUT', latency: 0 };
+                return { streamUrl, idx, tier: 'SOFT_GEO_TIMEOUT', latency: 0, status: 0, error: 'DEADLINE', confirmedTwoPass: false };
             }
             const res = await pool.schedule(streamUrl, () => probeStreamDeep(streamUrl, 3, 3800));
-            return { streamUrl, idx, tier: classifyProbeResult(res), latency: res.latency || 9999 };
+            let tier = classifyProbeResult(res);
+            let finalRes = res;
+            let confirmedTwoPass = false;
+            // Xác nhận 2 lượt độc lập: cả 2 đều phải trả 404/ENOTFOUND (nếu lượt 2 ALIVE -> nâng cấp thành ALIVE!)
+            const isConfirmableErr = (r) => Number(r.status) === 404 || /ENOTFOUND|EAI_NONAME/i.test(String(r.error || ''));
+            if (tier === 'HARD_DEAD' && (!isGha || !isVnGeoCdnHost(streamUrl)) && isConfirmableErr(res)) {
+                if (Date.now() + 1800 < tvPhaseDeadlineMs) {
+                    await new Promise(r => setTimeout(r, 900));
+                    const res2 = await pool.schedule(streamUrl, () => probeStreamDeep(streamUrl, 2, 3000));
+                    const tier2 = classifyProbeResult(res2);
+                    if (tier2 === 'ALIVE') {
+                        tier = 'ALIVE';
+                        finalRes = res2;
+                    } else if (tier2 === 'HARD_DEAD' && isConfirmableErr(res2)) {
+                        confirmedTwoPass = true;
+                        finalRes = res2;
+                    } else {
+                        tier = 'SOFT_GEO_TIMEOUT';
+                        finalRes = res2;
+                    }
+                }
+            }
+            return { streamUrl, idx, tier, latency: finalRes.latency || 9999, status: finalRes.status || 0, error: finalRes.error || '', confirmedTwoPass };
         }));
 
         for (const bp of baseProbes) {
@@ -1812,49 +2191,57 @@ async function runAutoPilot() {
                     isCommunity: bp.idx >= ch.streams.length,
                     rank: bp.idx
                 });
+                allAliveUrls.add(bp.streamUrl);
             } else if (bp.tier === 'HARD_DEAD') {
                 hardDeadUrls.add(bp.streamUrl);
+                channelProbeMetaAll.push({ channelId: chId, url: bp.streamUrl, tier: 'HARD_DEAD', status: bp.status, error: bp.error, confirmedTwoPass: bp.confirmedTwoPass });
                 if (prevAllUrls.has(bp.streamUrl)) deadLinksRemovedCount++;
             } else {
                 softGeoUrls.push(bp.streamUrl);
             }
         }
 
-        // 2. Nếu chưa đủ 3 luồng ALIVE (1 chính + 2 dự phòng) -> săn từ 9 kho M3U cộng đồng theo trộn đa host (14 ứng viên)
-        if (aliveCandidates.length < 3 && Date.now() < tvPhaseDeadlineMs) {
-            const chKey = normalizeChannelKey(ch.name);
+        // 2. Nếu chưa đủ 5 luồng ALIVE (1 chính + 4 dự phòng) -> săn từ kho M3U cộng đồng theo trộn đa host (18 ứng viên)
+        if (aliveCandidates.length < 5 && Date.now() < tvPhaseDeadlineMs) {
             const rawCommunity = communityMap.has(chKey)
                 ? [...communityMap.get(chKey)].filter(u => !baseUrls.includes(u) && !hardDeadUrls.has(u))
                 : [];
-            const diverseUrls = interleaveCandidatesByHost(rawCommunity, 14);
+            const diverseUrls = interleaveCandidatesByHost(rawCommunity, 18);
 
-            // Chạy theo đợt 6 ứng viên và dừng sớm ngay khi gom đủ 3 luồng sống
-            for (let i = 0; i < diverseUrls.length && aliveCandidates.length < 3 && Date.now() < tvPhaseDeadlineMs; i += 6) {
+            // Chạy theo đợt 6 ứng viên và dừng sớm ngay khi gom đủ 5 luồng sống
+            for (let i = 0; i < diverseUrls.length && aliveCandidates.length < 5 && Date.now() < tvPhaseDeadlineMs; i += 6) {
                 const slice = diverseUrls.slice(i, i + 6);
                 const sliceRes = await Promise.all(slice.map(async (u) => ({
                     url: u,
                     res: await pool.schedule(u, () => probeStreamDeep(u, 2, 3400))
                 })));
                 for (const item of sliceRes) {
-                    if (classifyProbeResult(item.res) === 'ALIVE') {
-                        aliveCandidates.push({ url: item.url, latency: item.res.latency || 9999, isCommunity: true, rank: 999 });
-                        if (!prevAllUrls.has(item.url)) newBackupsDiscoveredCount++;
+                    if (classifyProbeResult(item.res) !== 'ALIVE') continue;
+                    // P1-08: Nguồn mới từ daily GitHub discovery phải qua 2 lượt probe độc lập trước khi đưa lên TV!
+                    if (discoveryOnlyUrls.has(item.url)) {
+                        if (Date.now() + 1200 >= tvPhaseDeadlineMs) continue;
+                        await new Promise(r => setTimeout(r, 600));
+                        const confirm = await pool.schedule(item.url, () => probeStreamDeep(item.url, 2, 3000));
+                        if (classifyProbeResult(confirm) !== 'ALIVE') continue;
                     }
+                    aliveCandidates.push({ url: item.url, latency: item.res.latency || 9999, isCommunity: true, rank: 999 });
+                    allAliveUrls.add(item.url);
+                    if (!prevAllUrls.has(item.url)) newBackupsDiscoveredCount++;
                 }
             }
         }
 
         // 3. Tầng 3 Cứu Hộ Khẩn Cấp: CHỈ chạy khi cả Tầng 1 & Tầng 2 đều không có luồng ALIVE
         if (aliveCandidates.length === 0 && Date.now() < tvPhaseDeadlineMs) {
-            const chKey = normalizeChannelKey(ch.name);
             const rescued = await rescueDeadChannelStreams(ch, chKey, pool, tvPhaseDeadlineMs);
             for (const item of rescued) {
                 aliveCandidates.push(item);
+                allAliveUrls.add(item.url);
                 if (!prevAllUrls.has(item.url)) newBackupsDiscoveredCount++;
             }
         }
 
-        // Sắp xếp ổn định: giữ luồng chính còn sống ở vị trí đầu, kế tiếp là luồng cộng đồng HTTPS + độ trễ thấp nhất
+        // Sắp xếp ổn định: ưu tiên luồng chính hãng trước, kế tiếp cộng đồng HTTPS + độ trễ thấp nhất
         aliveCandidates.sort((a, b) =>
             (Number(a.isCommunity) - Number(b.isCommunity)) ||
             (!a.isCommunity ? (a.rank - b.rank) : (Number(b.url.startsWith('https://')) - Number(a.url.startsWith('https://')) || (a.latency - b.latency)))
@@ -1866,13 +2253,14 @@ async function runAutoPilot() {
             if (!seenCanon.has(canon)) { seenCanon.add(canon); uniqueAlive.push(c); }
         }
 
-        // Giữ tối đa 2 luồng dự phòng SOFT_GEO_TIMEOUT đã từng sống (tránh runner Mỹ xóa dự phòng VN nội địa); TUYỆT ĐỐI không giữ HARD_DEAD
-        const selected = selectChannelStreams({
+        // Selector mở rộng (tối đa 4 dự phòng, đa CDN độc lập, giữ ổn định prevRec.primary & thứ tự backup cũ)
+        const selected = selectChannelStreamsExpanded({
             uniqueAlive,
             softGeoUrls,
             hardDeadUrls,
             masterStreams: ch.streams,
-            prevRec
+            prevRec,
+            maxBackups: 4
         });
 
         if (selected && (selected.mode === 'ALIVE' || selected.mode === 'COMMUNITY_HEALED')) {
@@ -1941,53 +2329,83 @@ async function runAutoPilot() {
         console.log(`⚠️ BẢO VỆ CHỐNG XÓA TRẮNG: Số kênh sống (${validatedChannels.length}) < 12 ➔ Giữ nguyên playlist M3U cũ!`);
     }
 
-    // PHẦN 2b: ĐỒNG BỘ LỊCH PHÁT SÓNG EPG VIỆT NAM THỜI GIAN THỰC (config/epg_vn.json ~25KB)
-    console.log('\n--- BƯỚC 2b: ĐỒNG BỘ LỊCH PHÁT SÓNG EPG VIỆT NAM THỜI GIAN THỰC ---');
-    try {
-        const epgRes = await syncVietnamEpg({
-            rootDir,
-            masterChannels: MASTER_CHANNELS,
-            normalizeChannelKey
-        });
-        if (epgRes.updated) {
-            hasTvChanges = true;
-            actionLogs.push(`Đồng bộ EPG thời gian thực (${epgRes.channelCount} kênh · ${epgRes.programmeCount} chương trình, ${epgRes.sizeKb} KB)`);
+    // PHẦN 2b: ĐỒNG BỘ LỊCH PHÁT SÓNG EPG VIỆT NAM (4 lần/ngày để tiết kiệm quota & chống commit thừa)
+    let hasEpgChanges = false;
+    if (process.env.AUTO_PILOT_SKIP_EPG === 'true') {
+        console.log('\n--- BƯỚC 2b: BỎ QUA EPG SYNC (lượt kiểm tra sức khỏe hàng giờ) ---');
+    } else {
+        console.log('\n--- BƯỚC 2b: ĐỒNG BỘ LỊCH PHÁT SÓNG EPG VIỆT NAM THỜI GIAN THỰC ---');
+        try {
+            const epgRes = await syncVietnamEpg({
+                rootDir,
+                masterChannels: MASTER_CHANNELS,
+                normalizeChannelKey
+            });
+            if (epgRes.updated) {
+                hasEpgChanges = true;
+                actionLogs.push(`Đồng bộ EPG thời gian thực (${epgRes.channelCount} kênh · ${epgRes.programmeCount} chương trình, ${epgRes.sizeKb} KB)`);
+            }
+        } catch (e) {
+            console.log('⚠️ Bỏ qua lỗi EPG sync:', e.message);
         }
-    } catch (e) {
-        console.log('⚠️ Bỏ qua lỗi EPG sync:', e.message);
     }
 
     // ==============================================================
-    // PHẦN 3: LƯU CẤU HÌNH ĐỘNG (KHÔNG ĐÈ version.json / sha256 OTA)
+    // PHẦN 3: SCHEMA V2 + SEMANTIC DIFF GUARD (KHÔNG COMMIT RỖNG!)
     // ==============================================================
+    // P1-06a: Nếu candidate TV bị chặn nội bộ (<12 kênh), GIỮ NGUYÊN cả M3U lẫn tombstones cũ!
+    const tvCandidateAccepted = validatedChannels.length >= 12;
+    const nextDeadStreams = tvCandidateAccepted
+        ? buildNextDeadStreams({
+            prevDeadStreams,
+            channelProbeMeta: channelProbeMetaAll,
+            aliveUrlSet: allAliveUrls,
+            isGithubActions: isGha
+        })
+        : prevDeadStreams;
+    const effectiveM3uText = tvCandidateAccepted ? m3uContent : prevM3uRaw;
+    const nextSemantic = computeSemanticSnapshot({
+        sources: sourcesConfig.sources,
+        sportsSources: sourcesConfig.sports_sources,
+        m3uContent: effectiveM3uText,
+        deadStreams: nextDeadStreams
+    });
+    const hasSemanticChange = (nextSemantic !== prevSemantic);
+
     console.log('\n--- BƯỚC 3: TỔNG HỢP & XỬ LÝ TỰ ĐỘNG HÓA ---');
-    if (hasSourcesChanges || hasTvChanges) {
+    if (hasSemanticChange || hasEpgChanges) {
         console.log('⚡ PHÁT HIỆN BIẾN ĐỘNG HỆ THỐNG:');
         actionLogs.forEach(log => console.log(`   + ${log}`));
 
-        // 1. Cập nhật config/sources.json
-        sourcesConfig.last_updated = new Date().toISOString().split('T')[0];
-        sourcesConfig.tv_channels_clean_url = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u";
-        writeFileAtomicSync(configSourcesPath, JSON.stringify(sourcesConfig, null, 2));
+        if (hasSemanticChange) {
+            const nowEpoch = Math.floor(Date.now() / 1000);
+            sourcesConfig.schema_version = 2;
+            sourcesConfig.generation = Number(sourcesConfig.generation || 0) + 1;
+            sourcesConfig.updated_at_epoch = nowEpoch;
+            sourcesConfig.last_updated = new Date(nowEpoch * 1000).toISOString().split('T')[0];
+            sourcesConfig.tv_channels_clean_url = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/tv_channels_clean.m3u";
+            sourcesConfig.playlist_sha256 = sha256Text(effectiveM3uText);
+            sourcesConfig.dead_streams = nextDeadStreams;
+            writeFileAtomicSync(configSourcesPath, JSON.stringify(sourcesConfig, null, 2));
 
-        // 2. Cập nhật .config
-        const activeMovieUrls = [
-            sourcesConfig.sources.kkphim?.enabled ? sourcesConfig.sources.kkphim.api_base : null,
-            sourcesConfig.sources.vsmov?.enabled ? sourcesConfig.sources.vsmov.api_base : null,
-            sourcesConfig.sources.ophim?.enabled ? sourcesConfig.sources.ophim.api_base : null,
-            sourcesConfig.sources.nguonc?.enabled ? sourcesConfig.sources.nguonc.api_base : null,
-            sourcesConfig.sources.cobephim?.enabled ? sourcesConfig.sources.cobephim.api_base : null
-        ].filter(Boolean);
-        const dotConfigLines = [
-            '# ========================================================',
-            '# DANH SÁCH NGUỒN PHIM DUYTV (TỰ ĐỘNG ĐỒNG BỘ 24/7 BỞI GITHUB AUTO-PILOT)',
-            '# ========================================================',
-            ...activeMovieUrls
-        ];
-        writeFileAtomicSync(dotConfigPath, dotConfigLines.join('\n') + '\n');
+            // 2. Cập nhật .config
+            const activeMovieUrls = [
+                sourcesConfig.sources.kkphim?.enabled ? sourcesConfig.sources.kkphim.api_base : null,
+                sourcesConfig.sources.vsmov?.enabled ? sourcesConfig.sources.vsmov.api_base : null,
+                sourcesConfig.sources.ophim?.enabled ? sourcesConfig.sources.ophim.api_base : null,
+                sourcesConfig.sources.nguonc?.enabled ? sourcesConfig.sources.nguonc.api_base : null,
+                sourcesConfig.sources.cobephim?.enabled ? sourcesConfig.sources.cobephim.api_base : null
+            ].filter(Boolean);
+            const dotConfigLines = [
+                '# ========================================================',
+                '# DANH SÁCH NGUỒN PHIM DUYTV (TỰ ĐỘNG ĐỒNG BỘ 24/7 BỞI GITHUB AUTO-PILOT)',
+                '# ========================================================',
+                ...activeMovieUrls
+            ];
+            writeFileAtomicSync(dotConfigPath, dotConfigLines.join('\n') + '\n');
+        }
 
-        // 3. Tự động tăng versionCode (+1 trong app/build.gradle.kts) khi chạy trong GitHub Actions Auto-Pilot;
-        //    config/version.json giữ nguyên cho đến khi build-apk.yml build xong & cập nhật nguyên tử SHA-256 + URL mới!
+        // 3. CHỈ tăng versionCode khi anh Duy chủ động yêu cầu rebuild_apk=true
         if (process.env.AUTO_PILOT_BUMP_VERSION === 'true' && fs.existsSync(gradlePath)) {
             const gradleRaw = fs.readFileSync(gradlePath, 'utf8');
             const mCode = gradleRaw.match(/versionCode\s*=\s*(\d+)/);
@@ -1999,12 +2417,11 @@ async function runAutoPilot() {
             }
         }
 
-        // Tạo cờ đánh dấu cho GitHub Actions tự commit & kích hoạt Build APK mới
         const flagPath = path.join(rootDir, 'auto_pilot_triggered.flag');
         fs.writeFileSync(flagPath, actionLogs.join('\n'), 'utf8');
-        console.log(`\n🎉 HOÀN TẤT: Đã lọc sạch link chết, thêm link dự phòng sống và chuẩn bị tự build APK mới.`);
+        console.log(`\n🎉 HOÀN TẤT: Đã đồng bộ nguồn mới (gen=${sourcesConfig.generation || 0}, dead_tombstones=${nextDeadStreams.length}) — TV tự nhận không cần cài lại APK.`);
     } else {
-        console.log('✅ Toàn bộ nguồn phim và kênh truyền hình đang ở trạng thái HOÀN HẢO. Không cần thay đổi.');
+        console.log('✅ Semantic diff = 0: Toàn bộ nguồn phim, bóng đá, kênh TV & tombstones không đổi. Không tạo commit thừa.');
     }
 
     // 4. Xuất Báo Cáo Ra GitHub Step Summary (nếu chạy trong GitHub Actions)
@@ -2028,9 +2445,11 @@ async function runAutoPilot() {
                 `*Tổng số kênh sạch:* **${validatedChannels.length}** kênh.`,
                 '',
                 '### 3. Kết Quả Xử Lý',
-                (hasSourcesChanges || hasTvChanges)
-                    ? `⚡ **Phát hiện biến động:** Đã tự động kích hoạt Build APK mới!\n${actionLogs.map(l => `- ${l}`).join('\n')}`
-                    : '✅ **Hệ thống ổn định hoàn hảo:** Không cần build lại.'
+                (hasSemanticChange || hasEpgChanges)
+                    ? (process.env.AUTO_PILOT_BUMP_VERSION === 'true'
+                        ? `⚡ **Phát hiện biến động:** Đã đồng bộ cấu hình & chuẩn bị Build APK theo yêu cầu!\n${actionLogs.map(l => `- ${l}`).join('\n')}`
+                        : `⚡ **Phát hiện biến động:** Đã đồng bộ nguồn mới lên GitHub (mọi TV tự nhận không cần build lại APK)!\n${actionLogs.map(l => `- ${l}`).join('\n')}`)
+                    : '✅ **Hệ thống ổn định hoàn hảo:** Semantic diff = 0, không cần commit.'
             ];
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryLines.join('\n') + '\n', 'utf8');
         } catch (e) {
@@ -2095,6 +2514,12 @@ module.exports = {
     extractLiveProbeSegmentUrls,
     probePlaylistSegments,
     selectChannelStreams,
+    selectChannelStreamsExpanded,
+    isPublicStreamUrl,
+    isSensitiveStreamUrl,
+    buildNextDeadStreams,
+    computeSemanticSnapshot,
+    sha256Text,
     probeStream,
     probeStreamDeep,
     rescueDeadChannelStreams,

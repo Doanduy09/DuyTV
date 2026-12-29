@@ -423,9 +423,9 @@ async function run() {
     }
 
     // ==========================================
-    // 6. LƯU CẤU HÌNH & GHI CỜ TỰ BUILD APK MỚI
+    // 6. LƯU CẤU HÌNH (TẮT KHI HEALTH_CHECK_READONLY=true — auto-pilot.yml là publisher duy nhất)
     // ==========================================
-    if (hasChanges) {
+    if (hasChanges && process.env.HEALTH_CHECK_READONLY !== 'true') {
         console.log('\n====================================================');
         console.log('🎉 ĐÃ TỰ ĐỘNG CHỮA LÀNH & CẬP NHẬT CẤU HÌNH THÀNH CÔNG:');
         actionsLog.forEach(a => console.log(`   ⚡ ${a}`));
