@@ -40,9 +40,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.gg",
         "https://yts.bz",
-        "https://yts.lt"
+        "https://yts.lt",
+        "https://yts.gg"
       ],
       "enabled": true
     },
@@ -94,5 +94,10 @@
       "type": "m3u",
       "url": "https://raw.githubusercontent.com/KevinNitroG/Entertainment/m3u/playlists/coocaa.m3u"
     }
-  ]
+  ],
+  "schema_version": 2,
+  "generation": 1,
+  "updated_at_epoch": 1798520065,
+  "playlist_sha256": "2bbe09da3280009c9032faed1e560c33247d9da3ff9e046544926f2cbfb4a2bf",
+  "dead_streams": []
 }
