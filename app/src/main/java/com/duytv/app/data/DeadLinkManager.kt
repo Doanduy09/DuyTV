@@ -21,8 +21,13 @@ object DeadLinkManager {
 
     // RAM Caches (Zero-Latency Lookup)
     private val deadUntilTimestamp = ConcurrentHashMap<String, Long>()
+    private val remoteDeadUntilTimestamp = ConcurrentHashMap<String, Long>()
     private val failureCounts = ConcurrentHashMap<String, Int>()
     private val workingStreamByChannel = ConcurrentHashMap<String, String>()
+    private const val MAX_REMOTE_TOMBSTONE_TTL_MS = 6 * 3600_000L
+
+    @Volatile
+    private var lastSyncedGeneration: Long = 0L
 
     @Volatile
     private var deadPrefs: SharedPreferences? = null
@@ -93,16 +98,66 @@ object DeadLinkManager {
         return StreamPolicy.key(rawUrl)
     }
 
-    fun isDead(url: String): Boolean {
+    private fun isLocalDead(url: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (url.isBlank()) return true
         val key = normalizeKey(url)
         val until = deadUntilTimestamp[key] ?: return false
-        val now = System.currentTimeMillis()
-        if (until <= now) {
+        if (until <= nowMs) {
             deadUntilTimestamp.remove(key, until)
             return false
         }
         return true
+    }
+
+    fun isRemoteDead(url: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (url.isBlank()) return true
+        val key = normalizeKey(url)
+        val until = remoteDeadUntilTimestamp[key] ?: return false
+        if (until <= nowMs) {
+            remoteDeadUntilTimestamp.remove(key, until)
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun syncRemoteDeadStreams(
+        generation: Long,
+        entries: List<DeadStreamEntry>,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (lastSyncedGeneration > 0L && generation <= lastSyncedGeneration) return
+        val nextMap = HashMap<String, Long>()
+        for (entry in entries) {
+            val cleanUrl = entry.url.trim()
+            if (cleanUrl.isBlank()) continue
+            val rawExpiresMs = if (entry.expiresAt > 1_000_000_000_000L) entry.expiresAt else entry.expiresAt * 1000L
+            if (rawExpiresMs <= nowMs) continue
+            val rawConfirmedMs = when {
+                entry.confirmedAt > 1_000_000_000_000L -> entry.confirmedAt
+                entry.confirmedAt > 0L -> entry.confirmedAt * 1000L
+                else -> nowMs
+            }
+            val clampedUntil = minOf(
+                rawExpiresMs,
+                rawConfirmedMs + MAX_REMOTE_TOMBSTONE_TTL_MS,
+                nowMs + MAX_REMOTE_TOMBSTONE_TTL_MS
+            )
+            if (clampedUntil > nowMs) {
+                nextMap[normalizeKey(cleanUrl)] = clampedUntil
+            }
+        }
+        remoteDeadUntilTimestamp.keys.retainAll(nextMap.keys)
+        remoteDeadUntilTimestamp.putAll(nextMap)
+        if (generation > 0L) {
+            lastSyncedGeneration = generation
+        }
+    }
+
+    fun isDead(url: String): Boolean {
+        if (url.isBlank()) return true
+        val now = System.currentTimeMillis()
+        return isRemoteDead(url, now) || isLocalDead(url, now)
     }
 
     fun markStreamFailed(url: String, isFatal: Boolean = false) {
@@ -173,24 +228,28 @@ object DeadLinkManager {
 
     /**
      * Lọc bỏ link chết và sắp xếp luồng mượt nhất lên đầu:
+     * 0. Loại bỏ tuyệt đối remote tombstone từ GitHub (không bao giờ hồi sinh bởi preferredUrl hoặc fallback).
      * 1. Link đã lưu phát thành công (Working Stream) -> Ưu tiên số 1
      * 2. Các link lành mạnh còn lại (loại trừ 100% link chết đã đánh dấu)
-     * 3. Fallback: Nếu tất cả link đều bị đánh dấu chết (trường hợp hiếm), trả về link ít lỗi nhất.
+     * 3. Fallback: Nếu tất cả link non-remote-dead đều lỗi cục bộ, trả về link ít lỗi nhất.
      */
     fun rankHealthyStreams(channelOrTitleKey: String, urls: List<String>): List<String> {
+        val now = System.currentTimeMillis()
         val distinctUrls = urls.filter { it.isNotBlank() }.distinct()
-        if (distinctUrls.size <= 1) return distinctUrls
+        val nonRemoteDead = distinctUrls.filterNot { isRemoteDead(it, now) }
+        if (nonRemoteDead.isEmpty()) return emptyList()
+        if (nonRemoteDead.size == 1) return nonRemoteDead
 
         val cleanChannel = channelOrTitleKey.trim().uppercase()
         val preferredUrl = workingStreamByChannel[cleanChannel]
 
-        val healthy = distinctUrls.filterNot { isDead(it) }
+        val healthy = nonRemoteDead.filterNot { isLocalDead(it, now) }
         val baseList = if (healthy.isNotEmpty()) {
             healthy
         } else {
-            // Nếu tất cả link trong playlist đều bị đánh dấu lỗi, lấy link có fail count thấp nhất
+            // Nếu tất cả link non-remote-dead đều bị đánh dấu lỗi cục bộ, lấy link có fail count thấp nhất
             Log.w(TAG, "Tất cả link của $cleanChannel đều bị đánh dấu lỗi! Kích hoạt chế độ fallback thử lại.")
-            distinctUrls.sortedBy { failureCounts[normalizeKey(it)] ?: 0 }
+            nonRemoteDead.sortedBy { failureCounts[normalizeKey(it)] ?: 0 }
         }
 
         if (preferredUrl != null) {
@@ -201,6 +260,14 @@ object DeadLinkManager {
             }
         }
         return baseList
+    }
+
+    internal fun resetForTests() {
+        deadUntilTimestamp.clear()
+        remoteDeadUntilTimestamp.clear()
+        failureCounts.clear()
+        workingStreamByChannel.clear()
+        lastSyncedGeneration = 0L
     }
 
     fun getDeadLinksCount(): Int {

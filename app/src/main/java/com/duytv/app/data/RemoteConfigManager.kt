@@ -2,6 +2,8 @@ package com.duytv.app.data
 
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -13,6 +15,8 @@ object RemoteConfigManager {
     private const val RAW_DOT_CONFIG_URL = "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/.config"
     private const val RAW_DOT_CONFIG_CDN_FALLBACK = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/.config"
     const val DUYTV_CLEAN_TV_M3U_CDN_FALLBACK = "https://cdn.jsdelivr.net/gh/Doanduy09/DuyTV@main/config/tv_channels_clean.m3u"
+    private const val KEY_LAST_VALID_REMOTE_CONFIG_JSON = "last_valid_remote_config_json_v2"
+    private const val OWNED_RAW_PREFIX = "https://raw.githubusercontent.com/Doanduy09/DuyTV/"
 
     private val httpClient: OkHttpClient by lazy {
         com.duytv.app.util.SharedHttpClients.newClientBuilder()
@@ -23,12 +27,56 @@ object RemoteConfigManager {
     }
 
     private val gson = Gson()
+    private val fetchMutex = Mutex()
 
     @Volatile
     private var currentConfig = RemoteConfig()
 
     @Volatile
     private var lastRemoteFetchMs: Long = 0L
+
+    @Volatile
+    private var hasValidJsonSnapshot: Boolean = false
+
+    @Volatile
+    private var appPrefs: android.content.SharedPreferences? = null
+
+    internal fun appendCacheBustForOwnedRawUrl(url: String, bucket: Long = System.currentTimeMillis() / 60_000L): String {
+        if (!url.startsWith(OWNED_RAW_PREFIX, ignoreCase = true)) return url
+        val sep = if (url.contains('?')) '&' else '?'
+        return "${url}${sep}cb=$bucket"
+    }
+
+    internal fun shouldAcceptIncomingConfig(currentGen: Long, incomingGen: Long): Boolean =
+        !(currentGen > 0L && incomingGen < currentGen)
+
+    internal fun normalizeKkphimBase(raw: String): String =
+        raw.trim().trimEnd('/').removeSuffix("/v1/api").trimEnd('/')
+
+    internal fun normalizeVsmovBase(raw: String): String {
+        val clean = raw.trim().trimEnd('/')
+        if (clean.isBlank()) return "https://vsmov.com/api"
+        return if (clean.lowercase().endsWith("/api")) clean else "$clean/api"
+    }
+
+    internal fun deriveNguonCOrigin(raw: String): String {
+        val clean = raw.trim().trimEnd('/')
+        if (clean.isBlank()) return "https://phim.nguonc.com"
+        return try {
+            val u = java.net.URI(clean)
+            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) {
+                val portPart = if (u.port > 0) ":${u.port}" else ""
+                "${u.scheme}://${u.host}$portPart"
+            } else {
+                clean.removeSuffix("/api/films").removeSuffix("/api/film").removeSuffix("/api").trimEnd('/')
+            }
+        } catch (_: Exception) {
+            clean.removeSuffix("/api/films").removeSuffix("/api/film").removeSuffix("/api").trimEnd('/')
+        }.ifBlank { "https://phim.nguonc.com" }
+    }
+
+    internal fun normalizeNguonCFilmBase(raw: String): String =
+        "${deriveNguonCOrigin(raw)}/api/film"
 
     suspend fun refreshIfStale(maxAgeMs: Long = 5 * 60_000L): RemoteConfig {
         val now = System.currentTimeMillis()
@@ -74,15 +122,25 @@ object RemoteConfigManager {
         val src = raw.sources ?: defSrc
         fun safeProvider(p: SourceConfig?, d: SourceConfig): SourceConfig {
             if (p == null) return d
+            @Suppress("UNCHECKED_CAST")
+            val cleanMirrors = (p.mirrors as List<String?>?)
+                ?.filterNotNull()
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
             return p.copy(
                 apiBase = (p.apiBase as String?)?.trim().orEmpty().ifBlank { d.apiBase },
-                imageCdn = p.imageCdn?.trim()?.takeIf { it.isNotBlank() } ?: d.imageCdn
+                imageCdn = p.imageCdn?.trim()?.takeIf { it.isNotBlank() } ?: d.imageCdn,
+                mirrors = cleanMirrors
             )
         }
         val safeSports = raw.sportsSources.orEmpty().filterNotNull().filter {
             !(it.url as String?).isNullOrBlank() && !(it.type as String?).isNullOrBlank()
         }
+        val safeDeadStreams = raw.deadStreams.orEmpty().filterNotNull().filter {
+            !(it.url as String?).isNullOrBlank()
+        }
         return raw.copy(
+            deadStreams = safeDeadStreams,
             primaryDomain = (raw.primaryDomain as String?)?.trim().orEmpty().ifBlank { def.primaryDomain },
             imageCdn = (raw.imageCdn as String?)?.trim().orEmpty().ifBlank { def.imageCdn },
             sources = SourcesContainer(
@@ -117,111 +175,161 @@ object RemoteConfigManager {
         }
     }
 
-    suspend fun fetchRemoteConfig(): RemoteConfig = withContext(Dispatchers.IO) {
-        // 1. Nạp cấu hình JSON đầy đủ từ GitHub (có fallback sang jsDelivr CDN khi ISP VN bóp raw.githubusercontent.com)
-        for (cfgUrl in listOf(REMOTE_CONFIG_URL, REMOTE_CONFIG_CDN_FALLBACK)) {
-            try {
-                val request = Request.Builder()
-                    .url(cfgUrl)
-                    .header("User-Agent", "DuyTV-AndroidTV/2.11.0")
-                    .header("Cache-Control", "no-cache")
-                    .build()
+    internal fun applyParsedConfigForTests(cfg: RemoteConfig, overrides: Map<String, String> = emptyMap()) {
+        val normalized = normalizeRemoteConfig(cfg) ?: RemoteConfig()
+        synchronized(this) {
+            localOverrides = overrides
+            if (shouldAcceptIncomingConfig(currentConfig.generation, normalized.generation)) {
+                currentConfig = applyLocalOverrides(normalized)
+                hasValidJsonSnapshot = true
+                DeadLinkManager.syncRemoteDeadStreams(normalized.generation, normalized.deadStreams.orEmpty())
+            }
+        }
+    }
 
-                val loaded = httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val json = response.body?.string()
-                        val parsed = json?.let { parseRemoteConfigJson(it) }
-                        if (parsed != null) {
-                            synchronized(this@RemoteConfigManager) {
-                                currentConfig = applyLocalOverrides(parsed)
-                                lastRemoteFetchMs = System.currentTimeMillis()
-                            }
-                            true
+    internal fun resetForTests() {
+        synchronized(this) {
+            currentConfig = RemoteConfig()
+            localOverrides = emptyMap()
+            hasValidJsonSnapshot = false
+            lastRemoteFetchMs = 0L
+            remoteIptvUrl = null
+        }
+    }
+
+    internal fun applyDotConfigTextIfAllowed(text: String): Boolean {
+        if (hasValidJsonSnapshot) return false
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }
+        synchronized(this@RemoteConfigManager) {
+            if (hasValidJsonSnapshot) return false
+            for (line in lines) {
+                var clean = line
+                if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+                    clean = "https://$clean"
+                }
+                if (clean.endsWith("/")) clean = clean.dropLast(1)
+                val lower = clean.lowercase()
+
+                when {
+                    lower.contains("vsmov") -> {
+                        val vsmovApi = normalizeVsmovBase(clean)
+                        currentConfig = currentConfig.copy(
+                            sources = currentConfig.sources.copy(
+                                vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
+                            )
+                        )
+                    }
+                    lower.contains("ophim") -> {
+                        currentConfig = currentConfig.copy(
+                            sources = currentConfig.sources.copy(
+                                ophim = currentConfig.sources.ophim.copy(apiBase = clean)
+                            )
+                        )
+                    }
+                    lower.contains("phimapi") -> {
+                        val kkBase = normalizeKkphimBase(clean)
+                        currentConfig = currentConfig.copy(
+                            primaryDomain = kkBase,
+                            sources = currentConfig.sources.copy(
+                                kkphim = currentConfig.sources.kkphim.copy(apiBase = kkBase)
+                            )
+                        )
+                    }
+                    lower.contains("nguonc") || lower.contains("phim.nguon") -> {
+                        currentConfig = currentConfig.copy(
+                            sources = currentConfig.sources.copy(
+                                nguonc = currentConfig.sources.nguonc.copy(apiBase = normalizeNguonCFilmBase(clean))
+                            )
+                        )
+                    }
+                    lower.contains("cobe") -> {
+                        currentConfig = currentConfig.copy(
+                            sources = currentConfig.sources.copy(
+                                cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)
+                            )
+                        )
+                    }
+                    lower.contains("a3iptv") || (lower.contains(".m3u") && !lower.contains("coban") && !lower.contains("coocaa")) -> {
+                        remoteIptvUrl = clean
+                    }
+                }
+            }
+            currentConfig = applyLocalOverrides(currentConfig)
+        }
+        return true
+    }
+
+    suspend fun fetchRemoteConfig(forceCacheBust: Boolean = false): RemoteConfig = withContext(Dispatchers.IO) {
+        fetchMutex.withLock {
+            // 1. Nạp cấu hình JSON đầy đủ từ GitHub (có fallback sang jsDelivr CDN khi ISP VN bóp raw.githubusercontent.com)
+            var jsonLoadedThisCall = false
+            for (cfgUrl in listOf(REMOTE_CONFIG_URL, REMOTE_CONFIG_CDN_FALLBACK)) {
+                val targetUrl = if (forceCacheBust) appendCacheBustForOwnedRawUrl(cfgUrl) else cfgUrl
+                try {
+                    val request = Request.Builder()
+                        .url(targetUrl)
+                        .header("User-Agent", "DuyTV-AndroidTV/2.16.60")
+                        .header("Cache-Control", "no-cache")
+                        .build()
+
+                    val loaded = httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val json = response.body?.string()
+                            val parsed = json?.let { parseRemoteConfigJson(it) }
+                            if (parsed != null) {
+                                val accepted = synchronized(this@RemoteConfigManager) {
+                                    if (!shouldAcceptIncomingConfig(currentConfig.generation, parsed.generation)) {
+                                        false
+                                    } else {
+                                        currentConfig = applyLocalOverrides(parsed)
+                                        hasValidJsonSnapshot = true
+                                        lastRemoteFetchMs = System.currentTimeMillis()
+                                        true
+                                    }
+                                }
+                                if (accepted) {
+                                    DeadLinkManager.syncRemoteDeadStreams(parsed.generation, parsed.deadStreams.orEmpty())
+                                    try {
+                                        appPrefs?.edit()?.putString(KEY_LAST_VALID_REMOTE_CONFIG_JSON, json)?.apply()
+                                    } catch (_: Exception) {}
+                                }
+                                accepted
+                            } else false
                         } else false
-                    } else false
+                    }
+                    if (loaded) {
+                        jsonLoadedThisCall = true
+                        break
+                    }
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                 }
-                if (loaded) break
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
             }
-        }
 
-        // 2. Tự động đọc file .config dạng dòng đơn giản của Anh Duy (kèm jsDelivr fallback)
-        for (dotUrl in listOf(RAW_DOT_CONFIG_URL, RAW_DOT_CONFIG_CDN_FALLBACK)) {
-            try {
-                val req = Request.Builder()
-                    .url(dotUrl)
-                    .header("User-Agent", "DuyTV-AndroidTV/2.11.0")
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                val ok = httpClient.newCall(req).execute().use { res ->
-                    if (res.isSuccessful) {
-                        val text = res.body?.string() ?: ""
-                        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }
-                        synchronized(this@RemoteConfigManager) {
-                            for (line in lines) {
-                                var clean = line
-                                if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
-                                    clean = "https://$clean"
-                                }
-                                if (clean.endsWith("/")) clean = clean.dropLast(1)
-                                val lower = clean.lowercase()
-
-                                when {
-                                    lower.contains("vsmov") -> {
-                                        val vsmovApi = if (lower.endsWith("/api")) clean else "$clean/api"
-                                        currentConfig = currentConfig.copy(
-                                            sources = currentConfig.sources.copy(
-                                                vsmov = currentConfig.sources.vsmov.copy(apiBase = vsmovApi, enabled = true)
-                                            )
-                                        )
-                                    }
-                                    lower.contains("ophim") -> {
-                                        currentConfig = currentConfig.copy(
-                                            sources = currentConfig.sources.copy(
-                                                ophim = currentConfig.sources.ophim.copy(apiBase = clean)
-                                            )
-                                        )
-                                    }
-                                    lower.contains("phimapi") -> {
-                                        currentConfig = currentConfig.copy(
-                                            primaryDomain = clean,
-                                            sources = currentConfig.sources.copy(
-                                                kkphim = currentConfig.sources.kkphim.copy(apiBase = clean)
-                                            )
-                                        )
-                                    }
-                                    lower.contains("nguonc") || lower.contains("phim.nguon") -> {
-                                        currentConfig = currentConfig.copy(
-                                            sources = currentConfig.sources.copy(
-                                                nguonc = currentConfig.sources.nguonc.copy(apiBase = clean)
-                                            )
-                                        )
-                                    }
-                                    lower.contains("cobe") -> {
-                                        currentConfig = currentConfig.copy(
-                                            sources = currentConfig.sources.copy(
-                                                cobephim = currentConfig.sources.cobephim.copy(apiBase = clean)
-                                            )
-                                        )
-                                    }
-                                    lower.contains("a3iptv") || (lower.contains(".m3u") && !lower.contains("coban") && !lower.contains("coocaa")) -> {
-                                        remoteIptvUrl = clean
-                                    }
-                                }
-                            }
-                            currentConfig = applyLocalOverrides(currentConfig)
+            // 2. Chỉ dùng .config làm fallback khi chưa có JSON hợp lệ nào (tránh .config ghi đè sources.json)
+            if (!jsonLoadedThisCall && !hasValidJsonSnapshot) {
+                for (dotUrl in listOf(RAW_DOT_CONFIG_URL, RAW_DOT_CONFIG_CDN_FALLBACK)) {
+                    val targetDotUrl = if (forceCacheBust) appendCacheBustForOwnedRawUrl(dotUrl) else dotUrl
+                    try {
+                        val req = Request.Builder()
+                            .url(targetDotUrl)
+                            .header("User-Agent", "DuyTV-AndroidTV/2.16.60")
+                            .header("Cache-Control", "no-cache")
+                            .build()
+                        val ok = httpClient.newCall(req).execute().use { res ->
+                            if (res.isSuccessful) {
+                                applyDotConfigTextIfAllowed(res.body?.string() ?: "")
+                            } else false
                         }
-                        true
-                    } else false
+                        if (ok) break
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                    }
                 }
-                if (ok) break
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
             }
-        }
 
-        currentConfig
+            currentConfig
+        }
     }
 
     fun getBaseUrl(): String {
@@ -282,9 +390,70 @@ object RemoteConfigManager {
             listOf(COOCAA_SPORTS_M3U, GIANGNAM_IPTV_M3U, IPTV_ORG_SPORTS_M3U)
         }
     }
+    fun getExpectedPlaylistSha256(): String? =
+        currentConfig.playlistSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+
+    fun getCurrentGeneration(): Long = currentConfig.generation
+
+    @Suppress("UNCHECKED_CAST")
+    private fun safeMirrors(list: List<String>?): List<String> =
+        (list as List<String?>?)?.filterNotNull()?.map { it.trim() }?.filter { it.isNotBlank() }.orEmpty()
+
     fun getYtsMirrors(): List<String> =
-        currentConfig.sources.torrent4k.mirrors?.filter { it.startsWith("http") }?.takeIf { it.isNotEmpty() }
+        safeMirrors(currentConfig.sources.torrent4k.mirrors).filter { it.startsWith("http") }.takeIf { it.isNotEmpty() }
             ?: listOf("https://movies-api.accel.li", "https://yts.lt", "https://yts.bz", "https://yts.gg")
+
+    fun getKkphimMirrors(): List<String> {
+        if (!isSourceEnabled("kkphim")) return emptyList()
+        return buildList {
+            localOverrides["kkphim_url"]?.let { add(it) }
+            add(currentConfig.sources.kkphim.apiBase)
+            addAll(safeMirrors(currentConfig.sources.kkphim.mirrors))
+            add("https://phimapi.com")
+        }.filter { it.startsWith("http", ignoreCase = true) && !it.contains("mephim", true) && !it.contains("rapphim", true) }
+            .map { normalizeKkphimBase(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(3)
+    }
+
+    fun getVsmovMirrors(): List<String> {
+        if (!isSourceEnabled("vsmov")) return emptyList()
+        return buildList {
+            add(currentConfig.sources.vsmov.apiBase)
+            addAll(safeMirrors(currentConfig.sources.vsmov.mirrors))
+            add("https://vsmov.com/api")
+        }.filter { it.startsWith("http", ignoreCase = true) }
+            .map { normalizeVsmovBase(it) }
+            .distinct()
+            .take(3)
+    }
+
+    fun getNguonCOrigins(): List<String> {
+        if (!isSourceEnabled("nguonc")) return emptyList()
+        return buildList {
+            localOverrides["nguonc_url"]?.let { add(it) }
+            add(currentConfig.sources.nguonc.apiBase)
+            addAll(safeMirrors(currentConfig.sources.nguonc.mirrors))
+            add("https://phim.nguonc.com/api/film")
+        }.filter { it.startsWith("http", ignoreCase = true) }
+            .map { deriveNguonCOrigin(it) }
+            .distinct()
+            .take(3)
+    }
+
+    fun getCoBeFrontendMirrors(): List<String> {
+        if (!isSourceEnabled("cobephim")) return emptyList()
+        return buildList {
+            localOverrides["cobe_url"]?.let { add(it) }
+            add(currentConfig.sources.cobephim.apiBase)
+            addAll(safeMirrors(currentConfig.sources.cobephim.mirrors))
+            add("https://cobephim.help")
+        }.filter { it.startsWith("http", ignoreCase = true) }
+            .map { it.trim().trimEnd('/') }
+            .distinct()
+            .take(3)
+    }
     fun isSourceEnabled(key: String): Boolean = when (key) {
         "kkphim" -> currentConfig.sources.kkphim.enabled
         "vsmov" -> currentConfig.sources.vsmov.enabled
@@ -309,6 +478,16 @@ object RemoteConfigManager {
     @Synchronized
     fun loadLocalCustomSources(context: android.content.Context) {
         val prefs = context.applicationContext.getSharedPreferences("duytv_sources", android.content.Context.MODE_PRIVATE)
+        appPrefs = prefs
+        if (!hasValidJsonSnapshot) {
+            val savedConfigJson = prefs.getString(KEY_LAST_VALID_REMOTE_CONFIG_JSON, null)
+            val parsed = savedConfigJson?.let { parseRemoteConfigJson(it) }
+            if (parsed != null && shouldAcceptIncomingConfig(currentConfig.generation, parsed.generation)) {
+                currentConfig = parsed
+                hasValidJsonSnapshot = true
+                DeadLinkManager.syncRemoteDeadStreams(parsed.generation, parsed.deadStreams.orEmpty())
+            }
+        }
         val customOphim = prefs.getString("ophim_url", null)
         val customKkphim = prefs.getString("kkphim_url", null)
         val customNguonC = prefs.getString("nguonc_url", null)

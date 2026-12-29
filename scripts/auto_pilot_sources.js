@@ -1827,6 +1827,21 @@ async function runAutoPilot() {
     // ==============================================================
     console.log('--- BƯỚC 1: TỰ ĐỘNG QUÉT & KIỂM ĐỊNH NGUỒN PHIM ---');
 
+    const updateProviderMirrors = (provider, verifiedUrls, maxCount = 3) => {
+        if (!provider || !Array.isArray(verifiedUrls) || verifiedUrls.length === 0) return;
+        const prev = Array.isArray(provider.mirrors) ? provider.mirrors : [];
+        const verifiedSet = new Set(verifiedUrls.filter(Boolean));
+        const ordered = [];
+        if (provider.api_base && verifiedSet.has(provider.api_base)) ordered.push(provider.api_base);
+        for (const u of prev) if (verifiedSet.has(u) && !ordered.includes(u)) ordered.push(u);
+        for (const u of verifiedUrls) if (u && !ordered.includes(u)) ordered.push(u);
+        const next = ordered.slice(0, maxCount);
+        if (next.length > 0 && JSON.stringify(next) !== JSON.stringify(prev)) {
+            provider.mirrors = next;
+            hasSourcesChanges = true;
+        }
+    };
+
     // 1. KKPhim
     const kk = sourcesConfig.sources.kkphim;
     if (kk) {
@@ -1839,6 +1854,14 @@ async function runAutoPilot() {
                 hasSourcesChanges = true;
                 actionLogs.push(`Tái kích hoạt [${kk.name}]`);
             }
+            const kkVerified = [kk.api_base.replace(/\/v1\/api\/?$/i, '').replace(/\/+$/, '')];
+            for (const cand of [...(Array.isArray(kk.mirrors) ? kk.mirrors : []), 'https://phimapi.com']) {
+                const cleanCand = String(cand || '').replace(/\/v1\/api\/?$/i, '').replace(/\/+$/, '');
+                if (!cleanCand || kkVerified.includes(cleanCand)) continue;
+                const t = await probeJsonApi(`${cleanCand}/danh-sach/phim-moi-cap-nhat?page=1`, 'kkphim');
+                if (t.ok && t.validSchema) kkVerified.push(cleanCand);
+            }
+            updateProviderMirrors(kk, kkVerified);
         } else {
             console.log(`⚠️ LỖI ➔ Đang tìm kiếm mirror dự phòng & quét GitHub...`);
             const discovered = await discoverMovieDomainsFromGitHub(
@@ -1846,23 +1869,27 @@ async function runAutoPilot() {
                 /https?:\/\/[a-zA-Z0-9.-]*phimapi[a-zA-Z0-9.-]*/gi,
                 ['"danh-sach/phim-moi-cap-nhat" phimapi']
             );
-            const pool = [...new Set(['https://phimapi.com', 'https://phimapi.com/v1/api', 'https://phimapi.org', 'https://phimapi.net', ...discovered])];
-            let found = null;
+            const pool = [...new Set(['https://phimapi.com', 'https://phimapi.org', 'https://phimapi.net', ...discovered]
+                .map(u => String(u || '').replace(/\/v1\/api\/?$/i, '').replace(/\/+$/, ''))
+                .filter(Boolean))];
+            const kkVerified = [];
             for (const cand of pool) {
                 if (cand === kk.api_base) continue;
                 process.stdout.write(`   ↳ Thử mirror [${cand}]... `);
                 const test = await probeJsonApi(`${cand}/danh-sach/phim-moi-cap-nhat?page=1`, 'kkphim');
                 if (test.ok && test.validSchema) {
                     console.log(`✅ SỐNG TỐT (${test.latency}ms)`);
-                    found = cand;
-                    break;
+                    kkVerified.push(cand);
+                    if (kkVerified.length >= 3) break;
                 } else {
                     console.log(`❌ Lỗi`);
                 }
             }
+            const found = kkVerified[0] || null;
             if (found) {
                 kk.api_base = found;
                 kk.enabled = true;
+                updateProviderMirrors(kk, kkVerified);
                 hasSourcesChanges = true;
                 actionLogs.push(`Tự động vá [${kk.name}] -> ${found}`);
             } else {
@@ -1888,6 +1915,19 @@ async function runAutoPilot() {
                 hasSourcesChanges = true;
                 actionLogs.push(`Tái kích hoạt [${vsmov.name}]`);
             }
+            const normVs = u => {
+                const c = String(u || '').trim().replace(/\/+$/, '');
+                if (!c) return '';
+                return /\/api$/i.test(c) ? c : `${c}/api`;
+            };
+            const vsVerified = [normVs(vsmov.api_base)].filter(Boolean);
+            for (const cand of [...(Array.isArray(vsmov.mirrors) ? vsmov.mirrors : []), 'https://vsmov.com/api']) {
+                const c = normVs(cand);
+                if (!c || vsVerified.includes(c)) continue;
+                const t = await probeJsonApi(`${c}/danh-sach/phim-moi-cap-nhat?page=1`, 'vsmov');
+                if (t.ok && t.validSchema) vsVerified.push(c);
+            }
+            updateProviderMirrors(vsmov, vsVerified);
         } else {
             console.log(`⚠️ Tạm gián đoạn (${vsCheck.error || 'UNKNOWN'})`);
         }
@@ -1907,6 +1947,20 @@ async function runAutoPilot() {
                 hasSourcesChanges = true;
                 actionLogs.push(`Tái kích hoạt [${nguonc.name}]`);
             }
+            const normNc = u => {
+                try { return `${new URL(String(u || '').trim()).origin}/api/film`; } catch { return ''; }
+            };
+            const prevNcMirrors = Array.isArray(nguonc.mirrors) ? nguonc.mirrors : [];
+            const ncVerified = [normNc(nguonc.api_base)].filter(Boolean);
+            for (const cand of [...prevNcMirrors, 'https://phim.nguonc.com/api/film']) {
+                const c = normNc(cand);
+                if (!c || ncVerified.includes(c)) continue;
+                let cOrigin = '';
+                try { cOrigin = new URL(c).origin; } catch {}
+                const t = await probeJsonApi(`${cOrigin}/api/films/phim-moi-cap-nhat?page=1`, 'nguonc');
+                if (t.status === 403 ? prevNcMirrors.includes(c) : (t.ok && t.validSchema)) ncVerified.push(c);
+            }
+            updateProviderMirrors(nguonc, ncVerified);
         } else {
             console.log(`⚠️ LỖI ➔ Đang tìm kiếm endpoint dự phòng & quét GitHub...`);
             const discoveredNc = await discoverMovieDomainsFromGitHub(
@@ -1959,6 +2013,15 @@ async function runAutoPilot() {
                 hasSourcesChanges = true;
                 actionLogs.push(`Tái kích hoạt [${cobe.name}]`);
             }
+            const cobeVerified = [];
+            if (frontendOk && cobe.api_base) cobeVerified.push(cobe.api_base.replace(/\/+$/, ''));
+            for (const cand of [...(Array.isArray(cobe.mirrors) ? cobe.mirrors : []), 'https://cobephim.help']) {
+                const cleanCand = String(cand || '').trim().replace(/\/+$/, '');
+                if (!cleanCand || cobeVerified.includes(cleanCand)) continue;
+                const t = await fetchText(cleanCand, {}, 2, 5000, 120000);
+                if (t.ok && !isPoisonedOrGambling(t.body)) cobeVerified.push(cleanCand);
+            }
+            updateProviderMirrors(cobe, cobeVerified);
         } else {
             console.log(`⚠️ LỖI ➔ Đang cào landing cobelink.xyz & thử danh sách domain dự phòng...`);
             let foundDomain = null;

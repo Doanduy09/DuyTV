@@ -346,8 +346,9 @@ private fun PlayerScreenContent(
         }
     }
     var currentChannelIndex by remember { mutableIntStateOf(initialChIndex) }
-    var lastLiveCloudHealMs by remember { mutableLongStateOf(0L) }
+    var lastLiveCloudHealMs by remember(currentChannelIndex) { mutableLongStateOf(0L) }
     var liveCloudHealCount by remember(currentChannelIndex) { mutableIntStateOf(0) }
+    var isLiveCloudHealing by remember(currentChannelIndex) { mutableStateOf(false) }
     var currentBackupIndex by remember { mutableIntStateOf(0) }
     var activeVodBackupUrls by remember(backupUrls) { mutableStateOf(backupUrls) }
     var errorRetryJob by remember { mutableStateOf<Job?>(null) }
@@ -1477,24 +1478,44 @@ private fun PlayerScreenContent(
                     }
                     errorRetryJob?.cancel()
                     errorRetryJob = scope.launch {
-                        // Tự đồng bộ luồng TV mới từ GitHub khi tất cả link trong RAM đều chết (throttle 120s, tối đa 2 lần/kênh chống vòng lặp vô hạn)
-                        if (isLive && repository != null && liveCloudHealCount < 2 &&
-                            (System.currentTimeMillis() - lastLiveCloudHealMs >= 120_000L)
+                        // Tự đồng bộ nhanh nguồn TV từ GitHub khi tất cả link trong RAM đều chết (single-flight, progressive 0s/30s/60s, tối đa 3 lần/kênh)
+                        val healCooldown = MovieRepository.liveCloudHealCooldownMs(liveCloudHealCount)
+                        if (isLive && repository != null && !isLiveCloudHealing && liveCloudHealCount < 3 &&
+                            (liveCloudHealCount == 0 || (System.currentTimeMillis() - lastLiveCloudHealMs >= healCooldown))
                         ) {
+                            val targetChannelIdx = currentChannelIndex
+                            val targetChannelKey = MovieRepository.normalizeChannelKey(
+                                availableChannels.getOrNull(targetChannelIdx)?.name ?: currentTitle
+                            )
+                            isLiveCloudHealing = true
                             lastLiveCloudHealMs = System.currentTimeMillis()
                             liveCloudHealCount++
                             errorMessage = "Đang tự đồng bộ luồng phát mới từ đám mây..."
-                            val freshTvData = try { repository.getTvAndSportsData(forceRefresh = true) } catch (_: Exception) { null }
+                            val freshTvData = try {
+                                repository.refreshCleanTvChannelsFast()
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                isLiveCloudHealing = false
+                            }
                             if (freshTvData != null && freshTvData.channels.isNotEmpty()) {
-                                val activeKey = MovieRepository.normalizeChannelKey(
+                                val currentKeyNow = MovieRepository.normalizeChannelKey(
                                     availableChannels.getOrNull(currentChannelIndex)?.name ?: currentTitle
                                 )
-                                AppCacheManager.saveTvSports(freshTvData, context)
-                                availableChannels = freshTvData.channels
-                                val newIdx = freshTvData.channels.indexOfFirst {
-                                    MovieRepository.normalizeChannelKey(it.name) == activeKey
+                                if (currentChannelIndex != targetChannelIdx || currentKeyNow != targetChannelKey) {
+                                    return@launch
                                 }
-                                if (newIdx >= 0) currentChannelIndex = newIdx
+                                val matchedIdx = MovieRepository.resolveRefreshedChannelIndex(
+                                    freshTvData.channels, targetChannelKey
+                                )
+                                if (matchedIdx < 0) {
+                                    errorMessage = "Kênh này tạm gián đoạn từ nhà đài. Vui lòng thử lại sau."
+                                    return@launch
+                                }
+                                availableChannels = freshTvData.channels
+                                currentChannelIndex = matchedIdx
                                 val refreshedUrls = getActiveLiveUrls()
                                 val brandNewUrl = refreshedUrls.firstOrNull { it != currentStreamUrl && canTry(it) }
                                 if (brandNewUrl != null) {
@@ -1504,6 +1525,8 @@ private fun PlayerScreenContent(
                                     loadLiveStreamUrl(brandNewUrl)
                                     return@launch
                                 }
+                                errorMessage = "Kênh này tạm gián đoạn từ nhà đài. Đang chờ nguồn dự phòng mới..."
+                                return@launch
                             }
                         }
 

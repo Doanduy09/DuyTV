@@ -36,8 +36,21 @@ data class SportsSourceConfig(
     @SerializedName("url") val url: String = ""
 )
 
+data class DeadStreamEntry(
+    @SerializedName("channel_id") val channelId: String? = null,
+    @SerializedName("url") val url: String = "",
+    @SerializedName("confirmed_at") val confirmedAt: Long = 0L,
+    @SerializedName("expires_at") val expiresAt: Long = 0L,
+    @SerializedName("reason") val reason: String? = null
+)
+
 data class RemoteConfig(
     @SerializedName("version") val version: String = "1",
+    @SerializedName("schema_version") val schemaVersion: Int = 1,
+    @SerializedName("generation") val generation: Long = 0L,
+    @SerializedName("updated_at_epoch") val updatedAtEpoch: Long = 0L,
+    @SerializedName("playlist_sha256") val playlistSha256: String? = null,
+    @SerializedName("dead_streams") val deadStreams: List<DeadStreamEntry>? = null,
     @SerializedName("sources") val sources: SourcesContainer = SourcesContainer(),
     @SerializedName("primary_domain") val primaryDomain: String = "https://phimapi.com",
     @SerializedName("backup_domains") val backupDomains: List<String> = listOf(

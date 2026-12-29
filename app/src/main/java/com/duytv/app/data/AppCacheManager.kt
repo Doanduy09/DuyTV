@@ -171,7 +171,10 @@ object AppCacheManager {
                     @Suppress("USELESS_ELVIS")
                     val safeDiskMatches = (diskTv.matches as List<FootballMatchGroup?>?).orEmpty().filterNotNull()
                         .filter { !(it.homeTeam as String?).isNullOrBlank() && !(it.kickoffTime as String?).isNullOrBlank() }
-                    val mergedCh = MovieRepository.mergeAndDeduplicateChannels(defaultOfficialChannels + safeDiskChannels)
+                    val mergedCh = MovieRepository.mergeChannelTiers(
+                        cleanChannels = safeDiskChannels,
+                        officialChannels = defaultOfficialChannels
+                    )
                     val activeMatches = safeDiskMatches.filter {
                         MatchStateHelper.calculateMatchState(it.kickoffTime).status != MatchStatus.FINISHED
                     }
@@ -204,26 +207,88 @@ object AppCacheManager {
         }
     }
 
-    fun saveTvSports(data: TvSportsData, ctx: Context? = null) {
-        val sortedChannels = sortChannelsWithFavoritesFirst(data.channels)
-        val sortedData = data.copy(channels = sortedChannels)
-        cachedTvSports = sortedData
-        if (sortedChannels.isNotEmpty()) {
-            activeChannels = sortedChannels
-        }
-        val targetContext = ctx?.applicationContext ?: appContext ?: return
-        ioScope.launch {
-            writeDiskCache(targetContext, TV_SPORTS_CACHE_FILE, sortedData)
+    private val tvSportsWriteLock = Any()
+    @Volatile private var lastSavedTvSportsGen: Long = -1L
+    @Volatile private var lastSavedTvSportsTs: Long = 0L
+
+    internal fun writeTvSportsIfNewer(
+        targetDir: File,
+        data: TvSportsData,
+        generation: Long,
+        timestampMs: Long,
+        fileName: String = TV_SPORTS_CACHE_FILE
+    ): Boolean {
+        synchronized(tvSportsWriteLock) {
+            if (lastSavedTvSportsGen > 0L && generation < lastSavedTvSportsGen) return false
+            if (generation == lastSavedTvSportsGen && timestampMs < lastSavedTvSportsTs) return false
+            val tmpFile = File(targetDir, "$fileName.${generation}.${timestampMs}.tmp")
+            val targetFile = File(targetDir, fileName)
+            return try {
+                java.io.FileOutputStream(tmpFile).use { fos ->
+                    val writer = fos.writer(Charsets.UTF_8)
+                    gson.toJson(data, writer)
+                    writer.flush()
+                    try { fos.fd.sync() } catch (_: Exception) {}
+                }
+                if (tmpFile.exists() && tmpFile.length() > 0) {
+                    if (targetFile.exists()) targetFile.delete()
+                    val renamed = tmpFile.renameTo(targetFile)
+                    if (renamed) {
+                        lastSavedTvSportsGen = generation
+                        lastSavedTvSportsTs = timestampMs
+                    }
+                    renamed
+                } else {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    false
+                }
+            } catch (_: Exception) {
+                try { if (tmpFile.exists()) tmpFile.delete() } catch (_: Exception) {}
+                false
+            }
         }
     }
 
-    fun saveCleanTvM3u(content: String, ctx: Context? = null) {
-        if (content.isBlank() || !content.contains("#EXTM3U")) return
+    fun saveTvSports(
+        data: TvSportsData,
+        ctx: Context? = null,
+        generation: Long = 0L,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val sortedChannels = sortChannelsWithFavoritesFirst(data.channels)
+        val sortedData = data.copy(channels = sortedChannels)
+        synchronized(tvSportsWriteLock) {
+            if (lastSavedTvSportsGen > 0L && generation < lastSavedTvSportsGen) return
+            if (generation == lastSavedTvSportsGen && timestampMs < lastSavedTvSportsTs) return
+            cachedTvSports = sortedData
+            if (sortedChannels.isNotEmpty()) {
+                activeChannels = sortedChannels
+            }
+        }
         val targetContext = ctx?.applicationContext ?: appContext ?: return
         ioScope.launch {
-            val tmpFile = File(targetContext.filesDir, "$CLEAN_TV_M3U_CACHE_FILE.tmp")
-            val targetFile = File(targetContext.filesDir, CLEAN_TV_M3U_CACHE_FILE)
-            try {
+            writeTvSportsIfNewer(targetContext.cacheDir, sortedData, generation, timestampMs)
+        }
+    }
+
+    private val cleanTvDiskWriteLock = Any()
+    @Volatile private var lastSavedCleanTvGen: Long = -1L
+    @Volatile private var lastSavedCleanTvTs: Long = 0L
+
+    internal fun writeCleanTvM3uIfNewer(
+        targetDir: File,
+        content: String,
+        generation: Long,
+        timestampMs: Long,
+        fileName: String = CLEAN_TV_M3U_CACHE_FILE
+    ): Boolean {
+        if (content.isBlank() || !content.contains("#EXTM3U")) return false
+        synchronized(cleanTvDiskWriteLock) {
+            if (lastSavedCleanTvGen > 0L && generation < lastSavedCleanTvGen) return false
+            if (generation == lastSavedCleanTvGen && timestampMs < lastSavedCleanTvTs) return false
+            val tmpFile = File(targetDir, "$fileName.${generation}.${timestampMs}.tmp")
+            val targetFile = File(targetDir, fileName)
+            return try {
                 java.io.FileOutputStream(tmpFile).use { fos ->
                     fos.write(content.toByteArray(Charsets.UTF_8))
                     fos.flush()
@@ -231,11 +296,44 @@ object AppCacheManager {
                 }
                 if (tmpFile.exists() && tmpFile.length() > 50) {
                     if (targetFile.exists()) targetFile.delete()
-                    tmpFile.renameTo(targetFile)
+                    val renamed = tmpFile.renameTo(targetFile)
+                    if (renamed) {
+                        lastSavedCleanTvGen = generation
+                        lastSavedCleanTvTs = timestampMs
+                    }
+                    renamed
+                } else {
+                    if (tmpFile.exists()) tmpFile.delete()
+                    false
                 }
             } catch (_: Exception) {
                 try { if (tmpFile.exists()) tmpFile.delete() } catch (_: Exception) {}
+                false
             }
+        }
+    }
+
+    internal fun resetCleanTvWriteStateForTests() {
+        synchronized(cleanTvDiskWriteLock) {
+            lastSavedCleanTvGen = -1L
+            lastSavedCleanTvTs = 0L
+        }
+        synchronized(tvSportsWriteLock) {
+            lastSavedTvSportsGen = -1L
+            lastSavedTvSportsTs = 0L
+        }
+    }
+
+    fun saveCleanTvM3u(
+        content: String,
+        ctx: Context? = null,
+        generation: Long = 0L,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        if (content.isBlank() || !content.contains("#EXTM3U")) return
+        val targetContext = ctx?.applicationContext ?: appContext ?: return
+        ioScope.launch {
+            writeCleanTvM3uIfNewer(targetContext.filesDir, content, generation, timestampMs)
         }
     }
 
