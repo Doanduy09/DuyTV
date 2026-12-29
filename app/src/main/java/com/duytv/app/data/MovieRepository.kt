@@ -711,6 +711,10 @@ class MovieRepository {
                 name = "ANTV HD",
                 logoUrl = "file:///android_asset/logos/antv.png",
                 streamUrl = "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8",
+                backupUrls = listOf(
+                    "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/antv/playlist.m3u8",
+                    "https://luuchieu.truyenhinhso.vn/media/live/74CE8EB8C9F813053E704DE6/index.m3u8"
+                ),
                 groupTitle = "VTV Quốc Gia"
             ),
             TvChannel(
@@ -918,6 +922,7 @@ class MovieRepository {
                 name = "Nghệ An TV (NTV)",
                 logoUrl = "file:///android_asset/logos/nghean.png",
                 streamUrl = "https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8",
+                backupUrls = listOf("https://liveh12.vtvprime.vn/hls/NGHEANTV/index.m3u8"),
                 groupTitle = "Đài Tỉnh Thành"
             ),
             TvChannel(
@@ -955,7 +960,10 @@ class MovieRepository {
                 name = "Huế TRT",
                 logoUrl = "file:///android_asset/logos/hue.png",
                 streamUrl = "https://live.huetv.com.vn/TRT-Online/playlist.m3u8",
-                backupUrls = listOf("http://live.huetv.com.vn/TRT-Online/playlist.m3u8"),
+                backupUrls = listOf(
+                    "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/huetv/playlist.m3u8",
+                    "http://live.huetv.com.vn/TRT-Online/playlist.m3u8"
+                ),
                 groupTitle = "Đài Tỉnh Thành"
             )
         )

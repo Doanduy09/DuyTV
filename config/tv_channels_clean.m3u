@@ -123,35 +123,47 @@ https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8
 #EXTINF:-1 tvg-id="antv_hd" tvg-name="ANTV HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png" group-title="VTV Quốc Gia",ANTV HD
 https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8
 
+#EXTINF:-1 tvg-id="antv_hd_bk" tvg-name="ANTV HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png" group-title="VTV Quốc Gia",ANTV HD (Dự Phòng)
+https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/antv/playlist.m3u8
+
+#EXTINF:-1 tvg-id="antv_hd_bk" tvg-name="ANTV HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png" group-title="VTV Quốc Gia",ANTV HD (Dự Phòng)
+https://luuchieu.truyenhinhso.vn/media/live/74CE8EB8C9F813053E704DE6/index.m3u8
+
 #EXTINF:-1 tvg-id="qpvn_hd" tvg-name="QPVN HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/qpvn.png" group-title="VTV Quốc Gia",QPVN HD
 https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8
 
 #EXTINF:-1 tvg-id="đồng_tháp_1_hd" tvg-name="Đồng Tháp 1 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/dongthap.png" group-title="Đài Tỉnh Thành",Đồng Tháp 1 HD
-https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8
+https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8
 
 #EXTINF:-1 tvg-id="đồng_tháp_1_hd_bk" tvg-name="Đồng Tháp 1 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/dongthap.png" group-title="Đài Tỉnh Thành",Đồng Tháp 1 HD (Dự Phòng)
-https://liveh34.vtvprime.vn/hls/DONGTHAPTV/index.m3u8
+https://618b88f69e53b.streamlock.net/THDT/thdttv/playlist.m3u8
 
 #EXTINF:-1 tvg-id="hà_nội_1_hd" tvg-name="Hà Nội 1 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi1.png" group-title="Đài Tỉnh Thành",Hà Nội 1 HD
 https://liveh34.vtvprime.vn/hls/HANOI1TV/index.m3u8
 
-#EXTINF:-1 tvg-id="hà_nội_2_hd" tvg-name="Hà Nội 2 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi2.png" group-title="Đài Tỉnh Thành",Hà Nội 2 HD
-http://luuchieu.truyenhinhso.vn/media/live/1FCC257A30175B8AC7BC4B3F/index.m3u8
+#EXTINF:-1 tvg-id="hà_nội_1_hd_bk" tvg-name="Hà Nội 1 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi1.png" group-title="Đài Tỉnh Thành",Hà Nội 1 HD (Dự Phòng)
+https://luuchieu.truyenhinhso.vn/media/live/D8F673B9DBBAECC4D440A0B4/index.m3u8
 
-#EXTINF:-1 tvg-id="hà_nội_2_hd_bk" tvg-name="Hà Nội 2 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi2.png" group-title="Đài Tỉnh Thành",Hà Nội 2 HD (Dự Phòng)
+#EXTINF:-1 tvg-id="hà_nội_2_hd" tvg-name="Hà Nội 2 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi2.png" group-title="Đài Tỉnh Thành",Hà Nội 2 HD
 https://liveh34.vtvprime.vn/hls/HANOI2/index.m3u8
 
-#EXTINF:-1 tvg-id="đà_nẵng_1_hd" tvg-name="Đà Nẵng 1 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/danang1.png" group-title="Đài Tỉnh Thành",Đà Nẵng 1 HD
-http://live-hq.evgcdn.net/live/285b59a111d76974225a8e3004bfc31a509/playlist.m3u8
+#EXTINF:-1 tvg-id="hà_nội_2_hd_bk" tvg-name="Hà Nội 2 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hanoi2.png" group-title="Đài Tỉnh Thành",Hà Nội 2 HD (Dự Phòng)
+http://luuchieu.truyenhinhso.vn/media/live/1FCC257A30175B8AC7BC4B3F/index.m3u8
 
-#EXTINF:-1 tvg-id="đà_nẵng_1_hd_bk" tvg-name="Đà Nẵng 1 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/danang1.png" group-title="Đài Tỉnh Thành",Đà Nẵng 1 HD (Dự Phòng)
+#EXTINF:-1 tvg-id="đà_nẵng_1_hd" tvg-name="Đà Nẵng 1 HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/danang1.png" group-title="Đài Tỉnh Thành",Đà Nẵng 1 HD
 https://live.mediatech.vn/live/285b59a111d76974225a8e3004bfc31a509/chunklist.m3u8
 
+#EXTINF:-1 tvg-id="đà_nẵng_1_hd_bk" tvg-name="Đà Nẵng 1 HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/danang1.png" group-title="Đài Tỉnh Thành",Đà Nẵng 1 HD (Dự Phòng)
+http://live-hq.evgcdn.net/live/285b59a111d76974225a8e3004bfc31a509/playlist.m3u8
+
 #EXTINF:-1 tvg-id="cần_thơ_hd" tvg-name="Cần Thơ HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/cantho.png" group-title="Đài Tỉnh Thành",Cần Thơ HD
-https://live.canthotv.vn/cs3/tv/chunklist_w1003748170.m3u8
+https://live.canthotv.vn/live/tv/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="cần_thơ_hd_bk" tvg-name="Cần Thơ HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/cantho.png" group-title="Đài Tỉnh Thành",Cần Thơ HD (Dự Phòng)
-https://live.canthotv.vn/live/tv/chunklist.m3u8
+https://live.canthotv.vn/cs2/live.stream/chunklist.m3u8
+
+#EXTINF:-1 tvg-id="cần_thơ_hd_bk" tvg-name="Cần Thơ HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/cantho.png" group-title="Đài Tỉnh Thành",Cần Thơ HD (Dự Phòng)
+https://live.canthotv.vn/cs3/tv/chunklist_w1003748170.m3u8
 
 #EXTINF:-1 tvg-id="cà_mau_tv" tvg-name="Cà Mau TV" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/camau.png" group-title="Đài Tỉnh Thành",Cà Mau TV
 https://tv.ctvcamau.vn/live/tv/tv.m3u8
@@ -160,7 +172,7 @@ https://tv.ctvcamau.vn/live/tv/tv.m3u8
 https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8
 
 #EXTINF:-1 tvg-id="nghệ_an_tv_bk" tvg-name="Nghệ An TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/nghean.png" group-title="Đài Tỉnh Thành",Nghệ An TV (Dự Phòng)
-https://live.mediatech.vn/live/2859591eef2e92249b682db021f4247c364/chunklist.m3u8
+https://liveh12.vtvprime.vn/hls/NGHEANTV/index.m3u8
 
 #EXTINF:-1 tvg-id="nghệ_an_tv_bk" tvg-name="Nghệ An TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/nghean.png" group-title="Đài Tỉnh Thành",Nghệ An TV (Dự Phòng)
 https://live.mediatech.vn/live/2859591eef2e92249b682db021f4247c364/playlist.m3u8
@@ -193,11 +205,17 @@ https://live-hq.evgcdn.net/live/285f5f227e988ab4445a2138091d3d62e8d/chunklist.m3
 https://live.mediatech.vn/live/285acd5e43b501e4c21b0af4e55810625c8/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="huế_trt" tvg-name="Huế TRT" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hue.png" group-title="Đài Tỉnh Thành",Huế TRT
-https://live.huetv.com.vn/TRT-Online/playlist.m3u8
+https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/huetv/playlist.m3u8
+
+#EXTINF:-1 tvg-id="huế_trt_bk" tvg-name="Huế TRT (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hue.png" group-title="Đài Tỉnh Thành",Huế TRT (Dự Phòng)
+http://live.huetv.com.vn/TRT-Online/playlist.m3u8
+
+#EXTINF:-1 tvg-id="huế_trt_bk" tvg-name="Huế TRT (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/hue.png" group-title="Đài Tỉnh Thành",Huế TRT (Dự Phòng)
+http://trtlive.f77de468.cdnviet.com/TRT-Online/chunklist.m3u8
 
 #EXTINF:-1 tvg-id="an_giang_tv" tvg-name="An Giang TV" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/angiang.png" group-title="Đài Tỉnh Thành",An Giang TV
-https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8
+https://liveh34.vtvprime.vn/hls/ANGIANGTV/index.m3u8
 
 #EXTINF:-1 tvg-id="an_giang_tv_bk" tvg-name="An Giang TV (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/angiang.png" group-title="Đài Tỉnh Thành",An Giang TV (Dự Phòng)
-https://liveh34.vtvprime.vn/hls/ANGIANGTV/index.m3u8
+https://luuchieu.truyenhinhso.vn/media/live/EC0F7C1B237EB60327827853/index.m3u8
 

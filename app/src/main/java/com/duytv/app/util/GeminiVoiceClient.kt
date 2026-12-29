@@ -311,51 +311,60 @@ object GeminiVoiceClient {
         history: List<Pair<String, String>>,
         apiKey: String
     ): GeminiVoiceAction? {
-        try {
-            val cloudUrl = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-            val reqJson = JsonObject().apply {
-                val sysInst = JsonObject().apply {
-                    val parts = JsonArray().apply {
-                        add(JsonObject().apply { addProperty("text", systemPrompt) })
-                    }
-                    add("parts", parts)
+        val reqJson = JsonObject().apply {
+            val sysInst = JsonObject().apply {
+                val parts = JsonArray().apply {
+                    add(JsonObject().apply { addProperty("text", systemPrompt) })
                 }
-                add("system_instruction", sysInst)
+                add("parts", parts)
+            }
+            add("system_instruction", sysInst)
 
-                val contents = JsonArray().apply {
-                    for ((u, a) in history) {
-                        add(JsonObject().apply {
-                            addProperty("role", "user")
-                            add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", u) }) })
-                        })
-                        add(JsonObject().apply {
-                            addProperty("role", "model")
-                            add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", a) }) })
-                        })
-                    }
+            val contents = JsonArray().apply {
+                for ((u, a) in history) {
                     add(JsonObject().apply {
                         addProperty("role", "user")
-                        add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", userInput) }) })
+                        add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", u) }) })
+                    })
+                    add(JsonObject().apply {
+                        addProperty("role", "model")
+                        add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", a) }) })
                     })
                 }
-                add("contents", contents)
-
-                val genConfig = JsonObject().apply {
-                    addProperty("temperature", 0.2)
-                    addProperty("response_mime_type", "application/json")
-                }
-                add("generationConfig", genConfig)
+                add(JsonObject().apply {
+                    addProperty("role", "user")
+                    add("parts", JsonArray().apply { add(JsonObject().apply { addProperty("text", userInput) }) })
+                })
             }
+            add("contents", contents)
 
-            val mediaType = "application/json; charset=utf-8".toMediaType()
-            val request = Request.Builder()
-                .url(cloudUrl)
-                .header("x-goog-api-key", apiKey)
-                .post(reqJson.toString().toRequestBody(mediaType))
-                .build()
+            val genConfig = JsonObject().apply {
+                addProperty("temperature", 0.2)
+                addProperty("response_mime_type", "application/json")
+            }
+            add("generationConfig", genConfig)
+        }
+        val reqBodyStr = reqJson.toString()
+        val mediaType = "application/json; charset=utf-8".toMediaType()
 
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
+        for (model in listOf("gemini-3.5-flash-lite", "gemini-2.5-flash")) {
+            try {
+                val cloudUrl = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+                val request = Request.Builder()
+                    .url(cloudUrl)
+                    .header("x-goog-api-key", apiKey)
+                    .post(reqBodyStr.toRequestBody(mediaType))
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404) {
+                        Log.w(TAG, "Gemini Cloud ($model) trả 404, thử model dự phòng")
+                        return@use
+                    }
+                    if (!response.isSuccessful) {
+                        Log.w(TAG, "Gemini Cloud ($model) lỗi HTTP ${response.code}, bỏ qua retry")
+                        return null
+                    }
                     val bodyStr = response.body?.string() ?: return null
                     val root = gson.fromJson(bodyStr, JsonObject::class.java)
                     val candidatesArr = root?.get("candidates")?.takeIf { it.isJsonArray }?.asJsonArray
@@ -369,13 +378,15 @@ object GeminiVoiceClient {
 
                     val parsed = parseResponseJson(text)
                     if (parsed != null) {
-                        Log.i(TAG, "[Gemini Cloud Direct] action=${parsed.action}, actions=${parsed.actions.size}")
+                        Log.i(TAG, "[Gemini Cloud Direct/$model] action=${parsed.action}, actions=${parsed.actions.size}")
                         return parsed
                     }
+                    return null
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini Cloud Direct ($model) lỗi (${e.javaClass.simpleName})")
+                return null
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Gemini Cloud Direct lỗi (${e.message})")
         }
         return null
     }

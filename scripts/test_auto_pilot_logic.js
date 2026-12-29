@@ -402,3 +402,235 @@ assert.equal(isVnGeoCdnHost('https://live-hq.evgcdn.net/live/test/chunklist.m3u8
     console.error('❌ 2026-12-29 acceptance test failed:', err);
     process.exit(1);
 });
+
+// --- v2.16.58 tests: RFC 8216 live-edge segment probing & pure selectChannelStreams 6-case matrix ---
+const {
+    extractLiveProbeSegmentUrls,
+    selectChannelStreams
+} = require('./auto_pilot_sources');
+
+// 1. Unit tests for extractLiveProbeSegmentUrls
+const vodPlaylist = [
+    '#EXTM3U',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXTINF:6,', 'seg0.ts',
+    '#EXTINF:6,', 'seg1.ts',
+    '#EXTINF:6,', 'seg2.ts',
+    '#EXTINF:6,', 'seg3.ts',
+    '#EXTINF:6,', 'seg4.ts',
+    '#EXT-X-ENDLIST'
+].join('\n');
+assert.deepEqual(
+    extractLiveProbeSegmentUrls(vodPlaylist, 'https://cdn.example/hls/vod.m3u8'),
+    ['https://cdn.example/hls/seg0.ts']
+);
+
+const live5Playlist = [
+    '#EXTM3U',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXTINF:6,', 'seg0.ts',
+    '#EXTINF:6,', 'seg1.ts',
+    '#EXTINF:6,', 'seg2.ts',
+    '#EXTINF:6,', 'seg3.ts',
+    '#EXTINF:6,', 'seg4.ts'
+].join('\n');
+assert.deepEqual(
+    extractLiveProbeSegmentUrls(live5Playlist, 'https://cdn.example/hls/live.m3u8'),
+    ['https://cdn.example/hls/seg2.ts', 'https://cdn.example/hls/seg4.ts']
+);
+
+const live1Playlist = [
+    '#EXTM3U',
+    '#EXTINF:6,', 'only.ts'
+].join('\n');
+assert.deepEqual(
+    extractLiveProbeSegmentUrls(live1Playlist, 'https://cdn.example/hls/live1.m3u8'),
+    ['https://cdn.example/hls/only.ts']
+);
+
+// 2. Pure selectChannelStreams 6-case matrix
+// Case 1: 2 ALIVE + 1 trusted soft-geo -> backupUrls = [alive2, soft1]
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [
+            { url: 'https://a1.example/1.m3u8', latency: 100, isCommunity: false },
+            { url: 'https://a2.example/2.m3u8', latency: 150, isCommunity: false }
+        ],
+        softGeoUrls: ['https://s1.example/s1.m3u8'],
+        hardDeadUrls: new Set(),
+        masterStreams: ['https://a1.example/1.m3u8', 'https://a2.example/2.m3u8', 'https://s1.example/s1.m3u8'],
+        prevRec: null
+    });
+    assert.equal(res.mode, 'ALIVE');
+    assert.equal(res.streamUrl, 'https://a1.example/1.m3u8');
+    assert.deepEqual(res.backupUrls, ['https://a2.example/2.m3u8', 'https://s1.example/s1.m3u8']);
+}
+// Case 2: 3 ALIVE + 2 trusted soft-geo -> backupUrls capped at 2 ([alive2, alive3])
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [
+            { url: 'https://a1.example/1.m3u8', latency: 100, isCommunity: false },
+            { url: 'https://a2.example/2.m3u8', latency: 120, isCommunity: false },
+            { url: 'https://a3.example/3.m3u8', latency: 140, isCommunity: false }
+        ],
+        softGeoUrls: ['https://s1.example/s1.m3u8', 'https://s2.example/s2.m3u8'],
+        hardDeadUrls: new Set(),
+        masterStreams: ['https://s1.example/s1.m3u8', 'https://s2.example/s2.m3u8'],
+        prevRec: null
+    });
+    assert.deepEqual(res.backupUrls, ['https://a2.example/2.m3u8', 'https://a3.example/3.m3u8']);
+}
+// Case 3: 0 ALIVE + 3 trusted soft-geo -> GEO_PRESERVED primary soft1, backups [soft2, soft3]
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [],
+        softGeoUrls: ['https://s1.example/s1.m3u8', 'https://s2.example/s2.m3u8', 'https://s3.example/s3.m3u8'],
+        hardDeadUrls: new Set(),
+        masterStreams: ['https://s1.example/s1.m3u8', 'https://s2.example/s2.m3u8'],
+        prevRec: { primary: 'https://s1.example/s1.m3u8', backups: ['https://s3.example/s3.m3u8'] }
+    });
+    assert.equal(res.mode, 'GEO_PRESERVED');
+    assert.equal(res.streamUrl, 'https://s1.example/s1.m3u8');
+    assert.deepEqual(res.backupUrls, ['https://s2.example/s2.m3u8', 'https://s3.example/s3.m3u8']);
+}
+// Case 4: 0 ALIVE + 1 trusted soft-geo + 1 HARD_DEAD -> HARD_DEAD excluded
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [],
+        softGeoUrls: ['https://s1.example/s1.m3u8', 'https://dead.example/d.m3u8'],
+        hardDeadUrls: new Set(['https://dead.example/d.m3u8']),
+        masterStreams: ['https://s1.example/s1.m3u8', 'https://dead.example/d.m3u8'],
+        prevRec: null
+    });
+    assert.equal(res.mode, 'GEO_PRESERVED');
+    assert.equal(res.streamUrl, 'https://s1.example/s1.m3u8');
+    assert.deepEqual(res.backupUrls, []);
+}
+// Case 5: 0 ALIVE + 1 untrusted soft-geo -> null
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [],
+        softGeoUrls: ['https://untrusted.example/u.m3u8'],
+        hardDeadUrls: new Set(),
+        masterStreams: ['https://official.example/o.m3u8'],
+        prevRec: null
+    });
+    assert.equal(res, null);
+}
+// Case 6: Canonical http:// vs https:// dedup against uniqueAlive and hardDeadUrls
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [
+            { url: 'https://dup.example/live.m3u8', latency: 100, isCommunity: false }
+        ],
+        softGeoUrls: [
+            'http://dup.example/live.m3u8',
+            'http://dead-canon.example/live.m3u8',
+            'https://keep.example/live.m3u8'
+        ],
+        hardDeadUrls: new Set(['https://dead-canon.example/live.m3u8']),
+        masterStreams: [
+            'http://dup.example/live.m3u8',
+            'http://dead-canon.example/live.m3u8',
+            'https://keep.example/live.m3u8'
+        ],
+        prevRec: null
+    });
+    assert.equal(res.streamUrl, 'https://dup.example/live.m3u8');
+    assert.deepEqual(res.backupUrls, ['https://keep.example/live.m3u8']);
+}
+// Case 7 (Codex Step-4 regression): prevRec.primary keeps priority over master stream when all soft-geo
+{
+    const res = selectChannelStreams({
+        uniqueAlive: [],
+        softGeoUrls: ['https://master.example/live.m3u8', 'https://prev.example/live.m3u8'],
+        hardDeadUrls: new Set(),
+        masterStreams: ['https://master.example/live.m3u8'],
+        prevRec: { primary: 'https://prev.example/live.m3u8', backups: [] }
+    });
+    assert.equal(res.mode, 'GEO_PRESERVED');
+    assert.equal(res.streamUrl, 'https://prev.example/live.m3u8');
+    assert.deepEqual(res.backupUrls, ['https://master.example/live.m3u8']);
+}
+// Case 8 (Codex Step-4 regression): #EXT-X-GAP segments skipped when selecting playable probe segment
+{
+    const gapPlaylist = [
+        '#EXTM3U',
+        '#EXTINF:4,', '#EXT-X-GAP', 'gap.ts',
+        '#EXTINF:4,', 'good.ts',
+        '#EXT-X-ENDLIST'
+    ].join('\n');
+    assert.deepEqual(
+        extractLiveProbeSegmentUrls(gapPlaylist, 'https://cdn.example/hls/live.m3u8'),
+        ['https://cdn.example/hls/good.ts']
+    );
+}
+
+// 3. Loopback HTTP tests for RFC 8216 Live-edge recovery, VOD strictness & malformed empty #EXTINF
+(async () => {
+    const http = require('http');
+    const srv = http.createServer((req, res) => {
+        if (req.url === '/live_recover.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:6,\n/l_0.ts\n#EXTINF:6,\n/l_1.ts\n#EXTINF:6,\n/l_2_404.ts\n#EXTINF:6,\n/l_3.ts\n#EXTINF:6,\n/l_4_ok.ts\n');
+            return;
+        }
+        if (req.url === '/live_all404.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:6,\n/l_0.ts\n#EXTINF:6,\n/l_1.ts\n#EXTINF:6,\n/l_2_404.ts\n#EXTINF:6,\n/l_3.ts\n#EXTINF:6,\n/l_4_404.ts\n');
+            return;
+        }
+        if (req.url === '/vod_seg0_404.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:6,\n/v_0_404.ts\n#EXTINF:6,\n/v_1.ts\n#EXTINF:6,\n/v_2.ts\n#EXTINF:6,\n/v_3.ts\n#EXTINF:6,\n/l_4_ok.ts\n#EXT-X-ENDLIST\n');
+            return;
+        }
+        if (req.url === '/malformed_extinf.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4,\n#EXT-X-ENDLIST\n');
+            return;
+        }
+        if (req.url === '/master_malformed_child.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/malformed_extinf.m3u8\n');
+            return;
+        }
+        if (req.url === '/l_4_ok.ts') {
+            res.writeHead(206, { 'Content-Type': 'video/mp2t' });
+            res.end(Buffer.alloc(64, 0x47));
+            return;
+        }
+        res.writeHead(404);
+        res.end('gone');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    try {
+        const port = srv.address().port;
+        const rRecover = await probeStreamDeep(`http://127.0.0.1:${port}/live_recover.m3u8`, 2, 2000);
+        assert.equal(rRecover.ok, true, `Expected live seg2=404 -> seg4=206 ALIVE, got ${JSON.stringify(rRecover)}`);
+        assert.equal(classifyProbeResult(rRecover), 'ALIVE');
+
+        const rAll404 = await probeStreamDeep(`http://127.0.0.1:${port}/live_all404.m3u8`, 2, 2000);
+        assert.equal(rAll404.ok, false, `Expected live seg2=404 & seg4=404 HARD_DEAD, got ${JSON.stringify(rAll404)}`);
+        assert.equal(classifyProbeResult(rAll404), 'HARD_DEAD');
+
+        const rVod404 = await probeStreamDeep(`http://127.0.0.1:${port}/vod_seg0_404.m3u8`, 2, 2000);
+        assert.equal(rVod404.ok, false, `Expected VOD seg0=404 HARD_DEAD without live-edge fallback, got ${JSON.stringify(rVod404)}`);
+        assert.equal(classifyProbeResult(rVod404), 'HARD_DEAD');
+
+        const rMalformedDirect = await probeStreamDeep(`http://127.0.0.1:${port}/malformed_extinf.m3u8`, 2, 2000);
+        assert.equal(rMalformedDirect.ok, false, `Expected malformed direct #EXTINF without URI ok=false, got ${JSON.stringify(rMalformedDirect)}`);
+        assert.equal(classifyProbeResult(rMalformedDirect), 'HARD_DEAD');
+
+        const rMalformedChild = await probeStreamDeep(`http://127.0.0.1:${port}/master_malformed_child.m3u8`, 2, 2000);
+        assert.equal(rMalformedChild.ok, false, `Expected malformed child #EXTINF without URI ok=false, got ${JSON.stringify(rMalformedChild)}`);
+        assert.equal(classifyProbeResult(rMalformedChild), 'HARD_DEAD');
+
+        console.log('✅ ALL v2.16.58 TESTS PASSED (RFC 8216 live-edge probe, VOD strictness, GAP skip, malformed #EXTINF, prevRec.primary priority)');
+    } finally {
+        srv.close();
+    }
+})().catch(err => {
+    console.error('❌ v2.16.58 test failed:', err);
+    process.exit(1);
+});

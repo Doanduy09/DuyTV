@@ -185,45 +185,55 @@ object DirectMicVoiceFallback {
             "Chỉ trả về đúng câu chữ người dùng nói (ví dụ: Lâm ơi mở vtv1, tăng âm lượng, tìm phim hành động), không giải thích."
 
         if (apiKey.isNotBlank()) {
-            for (model in listOf("gemini-2.5-flash", "gemini-2.0-flash")) {
-                try {
-                    val payload = JsonObject().apply {
-                        add("contents", JsonArray().apply {
+            val payloadStr = JsonObject().apply {
+                add("contents", JsonArray().apply {
+                    add(JsonObject().apply {
+                        add("parts", JsonArray().apply {
+                            add(JsonObject().apply { addProperty("text", prompt) })
                             add(JsonObject().apply {
-                                add("parts", JsonArray().apply {
-                                    add(JsonObject().apply { addProperty("text", prompt) })
-                                    add(JsonObject().apply {
-                                        add("inline_data", JsonObject().apply {
-                                            addProperty("mime_type", "audio/wav")
-                                            addProperty("data", b64)
-                                        })
-                                    })
+                                add("inline_data", JsonObject().apply {
+                                    addProperty("mime_type", "audio/wav")
+                                    addProperty("data", b64)
                                 })
                             })
                         })
-                    }
+                    })
+                })
+            }.toString()
+            val mediaType = "application/json; charset=utf-8".toMediaType()
+            for (model in listOf("gemini-3.5-flash-lite", "gemini-2.5-flash")) {
+                try {
                     val req = Request.Builder()
                         .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                         .header("x-goog-api-key", apiKey)
-                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .post(payloadStr.toRequestBody(mediaType))
                         .build()
-                    sttClient.newCall(req).execute().use { res ->
-                        if (res.isSuccessful) {
-                            val body = res.body?.string().orEmpty()
-                            val root = JsonParser.parseString(body).asJsonObject
-                            val txt = root.getAsJsonArray("candidates")
-                                ?.firstOrNull()?.asJsonObject
-                                ?.getAsJsonObject("content")
-                                ?.getAsJsonArray("parts")
-                                ?.firstOrNull()?.asJsonObject
-                                ?.get("text")?.asString
-                                ?.trim()
-                                ?.trim('"')
-                            if (!txt.isNullOrBlank()) return txt
+                    val retryNext = sttClient.newCall(req).execute().use { res ->
+                        if (res.code == 404) {
+                            Log.d(TAG, "Gemini audio STT ($model) HTTP 404, trying fallback")
+                            return@use true
                         }
+                        if (!res.isSuccessful) {
+                            Log.d(TAG, "Gemini audio STT ($model) HTTP ${res.code}, falling through to LAN")
+                            return@use false
+                        }
+                        val body = res.body?.string().orEmpty()
+                        val root = JsonParser.parseString(body).asJsonObject
+                        val txt = root.getAsJsonArray("candidates")
+                            ?.firstOrNull()?.asJsonObject
+                            ?.getAsJsonObject("content")
+                            ?.getAsJsonArray("parts")
+                            ?.firstOrNull()?.asJsonObject
+                            ?.get("text")?.asString
+                            ?.trim()
+                            ?.trim('"')
+                        if (!txt.isNullOrBlank()) return txt
+                        false
                     }
+                    if (!retryNext) break
                 } catch (e: Exception) {
-                    Log.d(TAG, "Gemini audio STT ($model) error: ${e.message}")
+                    Log.d(TAG, "Gemini audio STT ($model) error: ${e.javaClass.simpleName}")
+                    break
                 }
             }
         }

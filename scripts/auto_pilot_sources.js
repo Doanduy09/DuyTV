@@ -263,6 +263,125 @@ function extractFirstMediaSegmentUrl(playlistBody, baseUrl) {
     return null;
 }
 
+// RFC 8216: VOD (#EXT-X-ENDLIST) kiểm tra segs[0]; Live kiểm tra gần live-edge segs[len-3] (dự phòng 1 lần sang segs[len-1] khi 404); bỏ qua #EXT-X-GAP
+function extractLiveProbeSegmentUrls(playlistBody, baseUrl) {
+    if (!playlistBody || typeof playlistBody !== 'string') return [];
+    const lines = playlistBody.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const segs = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startsWith('#EXTINF')) {
+            let isGap = false;
+            for (let j = i + 1; j < lines.length; j++) {
+                const candidate = lines[j];
+                if (!candidate) continue;
+                if (candidate.startsWith('#EXT-X-GAP')) {
+                    isGap = true;
+                    continue;
+                }
+                if (candidate.startsWith('#EXTINF')) {
+                    i = j - 1;
+                    break;
+                }
+                if (candidate.startsWith('#')) continue;
+                if (!isGap) {
+                    try {
+                        segs.push(new URL(candidate, baseUrl).href);
+                    } catch {
+                        // Bỏ qua URI lỗi
+                    }
+                }
+                i = j;
+                break;
+            }
+        }
+    }
+    if (segs.length === 0) return [];
+    if (/(?:^|\r?\n)\s*#EXT-X-ENDLIST\b/i.test(playlistBody)) {
+        return [segs[0]];
+    }
+    const primary = segs[Math.max(0, segs.length - 3)];
+    const edge = segs[segs.length - 1];
+    return primary === edge ? [primary] : [primary, edge];
+}
+
+async function probePlaylistSegments(playlistBody, baseUrl, timeoutMs = 2400, deadlineMs = null) {
+    const segUrls = extractLiveProbeSegmentUrls(playlistBody, baseUrl);
+    if (segUrls.length === 0) {
+        if (/(?:^|\r?\n)\s*#EXTINF\b/i.test(String(playlistBody || ''))) {
+            return { ok: false, status: 0, error: 'NOT_VALID_M3U' };
+        }
+        return { ok: true, skipped: true };
+    }
+    const effectiveDeadline = deadlineMs !== null ? deadlineMs : (Date.now() + timeoutMs);
+    const rem0 = effectiveDeadline - Date.now();
+    if (rem0 <= 0) {
+        return { ok: false, status: 0, error: 'TIMEOUT' };
+    }
+    const res0 = await probeSegmentReachable(segUrls[0], Math.min(timeoutMs, rem0), 2, effectiveDeadline);
+    if (!res0.ok && segUrls.length > 1 && Number(res0.status) === 404) {
+        const rem = effectiveDeadline - Date.now();
+        if (rem > 150) {
+            return probeSegmentReachable(segUrls[1], Math.min(timeoutMs, rem), 2, effectiveDeadline);
+        }
+    }
+    return res0;
+}
+
+// Hàm thuần chọn luồng chính + tối đa 2 luồng dự phòng (giữ soft-geo tin cậy, ưu tiên prevRec.primary khi toàn bộ soft-geo, loại HARD_DEAD và chống trùng http/https)
+function selectChannelStreams({ uniqueAlive = [], softGeoUrls = [], hardDeadUrls = new Set(), masterStreams = [], prevRec = null }) {
+    const canonOf = (u) => String(u || '').replace(/^https?:\/\//i, '');
+    const hardDeadSet = hardDeadUrls instanceof Set ? hardDeadUrls : new Set(hardDeadUrls || []);
+    const hardDeadCanons = new Set();
+    for (const d of hardDeadSet) hardDeadCanons.add(canonOf(d));
+    const aliveCanons = new Set(uniqueAlive.map(x => canonOf(x.url)));
+    const masterList = Array.isArray(masterStreams) ? masterStreams : [];
+    const prevBackups = prevRec && Array.isArray(prevRec.backups) ? prevRec.backups : [];
+    const isTrusted = (u) => masterList.includes(u) || (prevRec && (prevRec.primary === u || prevBackups.includes(u)));
+
+    const rawSoft = Array.isArray(softGeoUrls) ? softGeoUrls : [];
+    const orderedSoft = (uniqueAlive.length === 0 && prevRec && prevRec.primary && rawSoft.includes(prevRec.primary))
+        ? [prevRec.primary, ...rawSoft.filter(u => u !== prevRec.primary)]
+        : rawSoft;
+
+    const preservedSoftGeo = [];
+    const seenGeoCanon = new Set();
+    for (const u of orderedSoft) {
+        if (!u) continue;
+        const canon = canonOf(u);
+        if (aliveCanons.has(canon) || seenGeoCanon.has(canon) || hardDeadSet.has(u) || hardDeadCanons.has(canon) || !isTrusted(u)) {
+            continue;
+        }
+        seenGeoCanon.add(canon);
+        preservedSoftGeo.push(u);
+    }
+
+    if (uniqueAlive.length > 0) {
+        const primary = uniqueAlive[0];
+        const backups = uniqueAlive.slice(1, 3).map(x => x.url);
+        for (const g of preservedSoftGeo) {
+            if (backups.length >= 2) break;
+            backups.push(g);
+        }
+        return {
+            mode: primary.isCommunity ? 'COMMUNITY_HEALED' : 'ALIVE',
+            streamUrl: primary.url,
+            backupUrls: backups,
+            latency: primary.latency
+        };
+    }
+
+    if (preservedSoftGeo.length > 0) {
+        return {
+            mode: 'GEO_PRESERVED',
+            streamUrl: preservedSoftGeo[0],
+            backupUrls: preservedSoftGeo.slice(1, 3),
+            latency: 0
+        };
+    }
+
+    return null;
+}
+
 // Kiểm tra 1KB đầu tiên của phân đoạn media (.ts/.m4s) để chặn false-positive M3U8 200 OK nhưng segment lỗi (giữ nguyên deadlineMs qua redirect)
 function probeSegmentReachable(segmentUrl, timeoutMs = 2600, maxRedirects = 2, deadlineMs = null) {
     return new Promise((resolve) => {
@@ -415,36 +534,39 @@ async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
                     continue;
                 }
                 if (child.ok && child.isM3u && child.body) {
-                    const childSeg = extractFirstMediaSegmentUrl(child.body, child.finalUrl || variantUrl);
-                    if (childSeg) {
-                        const segRem = variantDeadline - Date.now();
-                        if (segRem <= 0) {
+                    const segRem = variantDeadline - Date.now();
+                    const segRes = await probePlaylistSegments(child.body, child.finalUrl || variantUrl, Math.min(2200, Math.max(0, segRem)), variantDeadline);
+                    if (!segRes.skipped && !segRes.ok) {
+                        if (segRes.error === 'NOT_VALID_M3U') {
+                            sawHard4xx = true;
+                            lastHardStatus = 0;
+                            lastHardErr = 'NOT_VALID_M3U';
+                            continue;
+                        }
+                        if (segRes.error === 'TIMEOUT' && (variantDeadline - Date.now()) <= 0) {
                             lastSoftStatus = 0;
                             lastSoftErr = 'TIMEOUT';
                             break;
                         }
-                        const segRes = await probeSegmentReachable(childSeg, Math.min(2200, segRem), 2, variantDeadline);
-                        if (!segRes.ok) {
-                            if (String(segRes.error || '').startsWith('DEAD_SEGMENT')) {
-                                if (process.env.GITHUB_ACTIONS === 'true' && (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(child.finalUrl || variantUrl))) {
-                                    sawGeoBlock = true;
-                                } else {
-                                    sawHard4xx = true;
-                                    lastHardStatus = segRes.status || 404;
-                                    lastHardErr = segRes.error;
-                                }
-                            } else if (
-                                process.env.GITHUB_ACTIONS === 'true' &&
-                                (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(child.finalUrl || variantUrl)) &&
-                                [400, 403, 404, 451].includes(Number(segRes.status || 0))
-                            ) {
+                        if (String(segRes.error || '').startsWith('DEAD_SEGMENT')) {
+                            if (process.env.GITHUB_ACTIONS === 'true' && (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(child.finalUrl || variantUrl))) {
                                 sawGeoBlock = true;
                             } else {
-                                lastSoftStatus = Number(segRes.status || 0);
-                                lastSoftErr = segRes.error || 'TIMEOUT';
+                                sawHard4xx = true;
+                                lastHardStatus = segRes.status || 404;
+                                lastHardErr = segRes.error;
                             }
-                            continue;
+                        } else if (
+                            process.env.GITHUB_ACTIONS === 'true' &&
+                            (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(child.finalUrl || variantUrl)) &&
+                            [400, 403, 404, 451].includes(Number(segRes.status || 0))
+                        ) {
+                            sawGeoBlock = true;
+                        } else {
+                            lastSoftStatus = Number(segRes.status || 0);
+                            lastSoftErr = segRes.error || 'TIMEOUT';
                         }
+                        continue;
                     }
                     workingChild = { body: child.body, finalUrl: child.finalUrl || variantUrl };
                     break;
@@ -489,21 +611,18 @@ async function probeStreamDeep(url, maxRedirects = 3, timeoutMs = 3800) {
         }
     }
 
-    // Xác thực phân đoạn media đầu tiên nếu có #EXTINF (chặn cả 404/HTML cứng lẫn 5xx/TIMEOUT mềm)
-    const firstSeg = extractFirstMediaSegmentUrl(mediaPlaylistBody, mediaPlaylistUrl);
-    if (firstSeg) {
-        const directSegDeadline = Date.now() + Math.min(2400, timeoutMs);
-        const segRes = await probeSegmentReachable(firstSeg, Math.min(2400, timeoutMs), 2, directSegDeadline);
-        if (!segRes.ok) {
-            if (
-                process.env.GITHUB_ACTIONS === 'true' &&
-                (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(mediaPlaylistUrl)) &&
-                [400, 403, 404, 451].includes(Number(segRes.status || 0))
-            ) {
-                return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: first.redirected, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
-            }
-            return { ok: false, status: Number(segRes.status || 0), latency: first.latency, isM3u: false, isDrm: false, error: segRes.error || 'TIMEOUT' };
+    // Xác thực phân đoạn media theo RFC 8216 (VOD: segs[0], Live: segs[len-3] + fallback segs[len-1] khi 404)
+    const directSegDeadline = Date.now() + Math.min(2400, timeoutMs);
+    const segRes = await probePlaylistSegments(mediaPlaylistBody, mediaPlaylistUrl, Math.min(2400, timeoutMs), directSegDeadline);
+    if (!segRes.skipped && !segRes.ok) {
+        if (
+            process.env.GITHUB_ACTIONS === 'true' &&
+            (isVnGeoFencedRedirect(first) || isVnGeoCdnHost(mediaPlaylistUrl)) &&
+            [400, 403, 404, 451].includes(Number(segRes.status || 0))
+        ) {
+            return { ok: false, status: 403, finalUrl: first.finalUrl, redirected: first.redirected, isM3u: false, error: 'GEO_BLOCKED_VN_CDN' };
         }
+        return { ok: false, status: Number(segRes.status || 0), latency: first.latency, isM3u: false, isDrm: false, error: segRes.error || 'TIMEOUT' };
     }
     return first;
 }
@@ -1171,7 +1290,9 @@ const MASTER_CHANNELS = [
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png",
         group: "VTV Quốc Gia",
         streams: [
-            "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8"
+            "https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8",
+            "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/antv/playlist.m3u8",
+            "https://luuchieu.truyenhinhso.vn/media/live/74CE8EB8C9F813053E704DE6/index.m3u8"
         ]
     },
     {
@@ -1235,7 +1356,10 @@ const MASTER_CHANNELS = [
         name: "Nghệ An TV",
         logo: "https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/nghean.png",
         group: "Đài Tỉnh Thành",
-        streams: ["https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8"]
+        streams: [
+            "https://67tz1gnwrvxic.cmccdn.net/hls/NGHEANTV/03.m3u8",
+            "https://liveh12.vtvprime.vn/hls/NGHEANTV/index.m3u8"
+        ]
     },
     {
         name: "Thái Nguyên TV",
@@ -1273,7 +1397,7 @@ const MASTER_CHANNELS = [
         group: "Đài Tỉnh Thành",
         streams: [
             "https://live.huetv.com.vn/TRT-Online/playlist.m3u8",
-            "https://live.huetv.com.vn/TRT-Online/chunklist.m3u8",
+            "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/huetv/playlist.m3u8",
             "http://live.huetv.com.vn/TRT-Online/playlist.m3u8"
         ]
     },
@@ -1742,38 +1866,39 @@ async function runAutoPilot() {
             if (!seenCanon.has(canon)) { seenCanon.add(canon); uniqueAlive.push(c); }
         }
 
-        // Giữ tối đa 1 luồng SOFT_GEO_TIMEOUT đã từng sống (tránh runner Mỹ xóa kênh nội địa VN); TUYỆT ĐỐI không giữ HARD_DEAD
-        const preservedGeoFallback = softGeoUrls.find(u => !seenCanon.has(u.replace(/^https?:\/\//i, '')) && !hardDeadUrls.has(u) && (ch.streams.includes(u) || (prevRec && (prevRec.primary === u || prevRec.backups.includes(u)))));
+        // Giữ tối đa 2 luồng dự phòng SOFT_GEO_TIMEOUT đã từng sống (tránh runner Mỹ xóa dự phòng VN nội địa); TUYỆT ĐỐI không giữ HARD_DEAD
+        const selected = selectChannelStreams({
+            uniqueAlive,
+            softGeoUrls,
+            hardDeadUrls,
+            masterStreams: ch.streams,
+            prevRec
+        });
 
-        if (uniqueAlive.length > 0) {
-            const primary = uniqueAlive[0];
-            const backups = uniqueAlive.slice(1, 3).map(x => x.url);
-            if (backups.length < 2 && preservedGeoFallback && !backups.includes(preservedGeoFallback)) {
-                backups.push(preservedGeoFallback);
-            }
-            if (primary.isCommunity) {
+        if (selected && (selected.mode === 'ALIVE' || selected.mode === 'COMMUNITY_HEALED')) {
+            if (selected.mode === 'COMMUNITY_HEALED') {
                 healedFromCommunityCount++;
-                console.log(`📺 [${ch.name}] 🔄 TỰ VÁ TỪ CỘNG ĐỒNG (${primary.latency}ms, ${1 + backups.length} luồng)`);
+                console.log(`📺 [${ch.name}] 🔄 TỰ VÁ TỪ CỘNG ĐỒNG (${selected.latency}ms, ${1 + selected.backupUrls.length} luồng)`);
             } else {
-                console.log(`📺 [${ch.name}] ✅ SỐNG (${primary.latency}ms, ${1 + backups.length} luồng khả dụng)`);
+                console.log(`📺 [${ch.name}] ✅ SỐNG (${selected.latency}ms, ${1 + selected.backupUrls.length} luồng khả dụng)`);
             }
             return {
                 name: ch.name,
                 logo: ch.logo,
                 group: ch.group,
-                streamUrl: primary.url,
-                backupUrls: backups
+                streamUrl: selected.streamUrl,
+                backupUrls: selected.backupUrls
             };
         }
 
-        if (preservedGeoFallback) {
-            console.log(`📺 [${ch.name}] 🛡️ GIỮ LUỒNG VN NỘI ĐỊA (US runner timeout, không có dấu hiệu chết cứng)`);
+        if (selected && selected.mode === 'GEO_PRESERVED') {
+            console.log(`📺 [${ch.name}] 🛡️ GIỮ LUỒNG VN NỘI ĐỊA (US runner timeout, ${1 + selected.backupUrls.length} luồng không có dấu hiệu chết cứng)`);
             return {
                 name: ch.name,
                 logo: ch.logo,
                 group: ch.group,
-                streamUrl: preservedGeoFallback,
-                backupUrls: []
+                streamUrl: selected.streamUrl,
+                backupUrls: selected.backupUrls
             };
         }
 
@@ -1967,6 +2092,9 @@ module.exports = {
     isVnGeoCdnHost,
     interleaveCandidatesByHost,
     extractFirstMediaSegmentUrl,
+    extractLiveProbeSegmentUrls,
+    probePlaylistSegments,
+    selectChannelStreams,
     probeStream,
     probeStreamDeep,
     rescueDeadChannelStreams,
