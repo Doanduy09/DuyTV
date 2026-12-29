@@ -8,12 +8,18 @@
       "name": "KKPhim",
       "api_base": "https://phimapi.com",
       "image_cdn": "https://phimimg.com",
-      "enabled": true
+      "enabled": true,
+      "mirrors": [
+        "https://phimapi.com"
+      ]
     },
     "vsmov": {
       "name": "VSMov",
       "api_base": "https://vsmov.com/api",
-      "enabled": true
+      "enabled": true,
+      "mirrors": [
+        "https://vsmov.com/api"
+      ]
     },
     "ophim": {
       "name": "OPhim",
@@ -27,22 +33,28 @@
     "nguonc": {
       "name": "NguonC",
       "api_base": "https://phim.nguonc.com/api/film",
-      "enabled": true
+      "enabled": true,
+      "mirrors": [
+        "https://phim.nguonc.com/api/film"
+      ]
     },
     "cobephim": {
       "name": "CoBePhim",
       "api_base": "https://cobephim.help",
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
-      "enabled": true
+      "enabled": true,
+      "mirrors": [
+        "https://cobephim.help"
+      ]
     },
     "torrent4k": {
       "name": "YTS 4K Ultra HD Cinema",
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.gg",
         "https://yts.lt",
-        "https://yts.bz"
+        "https://yts.bz",
+        "https://yts.gg"
       ],
       "enabled": true
     },
@@ -96,8 +108,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 2,
-  "updated_at_epoch": 1798520191,
-  "playlist_sha256": "1166278d06addbe3a9386cc7108e6fa297a9d0aca54dfa38e5ea11a8d2cb8366",
+  "generation": 3,
+  "updated_at_epoch": 1798551413,
+  "playlist_sha256": "632da8c581a127cbabf3918d1bc578c217e241a4d8a216961cbeb2ca5e95e365",
   "dead_streams": []
 }
