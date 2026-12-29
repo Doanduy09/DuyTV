@@ -65,8 +65,33 @@ sealed class AppScreen {
     ) : AppScreen()
 }
 
+internal data class TvHomeIntentSpec(
+    val action: String,
+    val category: String,
+    val flags: Int
+)
+
+internal object TvHomeExitPolicy {
+    fun buildIntentSpec(): TvHomeIntentSpec = TvHomeIntentSpec(
+        action = android.content.Intent.ACTION_MAIN,
+        category = android.content.Intent.CATEGORY_HOME,
+        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+            android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+    )
+
+    fun shouldLaunchExplicitHomeOnExit(isTvDevice: Boolean): Boolean = isTvDevice
+}
+
 class MainActivity : ComponentActivity() {
     companion object {
+        internal fun buildTvHomeLauncherIntent(): android.content.Intent {
+            val spec = TvHomeExitPolicy.buildIntentSpec()
+            return android.content.Intent(spec.action).apply {
+                addCategory(spec.category)
+                addFlags(spec.flags)
+            }
+        }
+
         var onKeyEventListener: ((android.view.KeyEvent) -> Boolean)? = null
         private const val IDLE_AUTO_KILL_MS = 10 * 60 * 1000L // 10 phút không hoạt động trên Điện thoại / Máy tính bảng
 
@@ -1043,10 +1068,10 @@ class MainActivity : ComponentActivity() {
                             },
                             onSystemHome = {
                                 currentScreen = AppScreen.Home
-                                moveTaskToBack(true)
+                                exitToTvHomeLauncher()
                             },
                             onSystemBack = {
-                                if (currentScreenState !is AppScreen.Home) currentScreen = AppScreen.Home
+                                if (currentScreenState !is AppScreen.Home) currentScreen = AppScreen.Home else exitToTvHomeLauncher()
                             }
                         )
                     }
@@ -1137,7 +1162,7 @@ class MainActivity : ComponentActivity() {
                         is AppScreen.Player -> {
                             if (screen.slug.startsWith("live_launcher_")) {
                                 currentScreen = AppScreen.Home
-                                moveTaskToBack(true)
+                                exitToTvHomeLauncher()
                             } else {
                                 val returnHome = screen.slug.startsWith("live_") ||
                                     screen.slug.startsWith("cast_video_") ||
@@ -1168,7 +1193,7 @@ class MainActivity : ComponentActivity() {
                 // Nhờ đó app luôn được giữ ấm trong RAM, khi người dùng bấm lại icon DuyTV trên Launcher
                 // thì ứng dụng sẽ mở lên ngay tức thì (< 30ms) mà không phải khởi động lại.
                 BackHandler(enabled = currentScreen is AppScreen.Home) {
-                    moveTaskToBack(true)
+                    exitToTvHomeLauncher()
                 }
 
                 BackHandler(enabled = currentScreen !is AppScreen.Player && globalVoiceState !is VoiceState.Idle) {
@@ -1393,7 +1418,7 @@ class MainActivity : ComponentActivity() {
                                 onClose = {
                                     if (screen.slug.startsWith("live_launcher_")) {
                                         currentScreen = AppScreen.Home
-                                        moveTaskToBack(true)
+                                        exitToTvHomeLauncher()
                                     } else {
                                         val returnHome = screen.slug.startsWith("live_") ||
                                             screen.slug.startsWith("cast_video_") ||
@@ -1464,6 +1489,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun exitToTvHomeLauncher() {
+        val launchedHome = if (TvHomeExitPolicy.shouldLaunchExplicitHomeOnExit(com.duytv.app.util.HardwareOptimizer.isTvDevice(this))) {
+            try {
+                startActivity(buildTvHomeLauncherIntent())
+                true
+            } catch (_: android.content.ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        } else {
+            false
+        }
+        if (!launchedHome && !moveTaskToBack(true)) {
+            finish()
         }
     }
 }

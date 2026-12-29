@@ -344,4 +344,16 @@ class SystemHardeningTest {
             thvl1!!.streamUrl.contains("vtvdigital.vn")
         )
     }
+
+    @Test
+    fun `MainActivity TV root exit intent spec launches CATEGORY_HOME and preserves mobile background exit`() {
+        val spec = com.duytv.app.TvHomeExitPolicy.buildIntentSpec()
+        assertEquals(android.content.Intent.ACTION_MAIN, spec.action)
+        assertEquals(android.content.Intent.CATEGORY_HOME, spec.category)
+        val expectedFlags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+            android.content.Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        assertEquals(expectedFlags, spec.flags)
+        assertTrue(com.duytv.app.TvHomeExitPolicy.shouldLaunchExplicitHomeOnExit(isTvDevice = true))
+        assertFalse(com.duytv.app.TvHomeExitPolicy.shouldLaunchExplicitHomeOnExit(isTvDevice = false))
+    }
 }
