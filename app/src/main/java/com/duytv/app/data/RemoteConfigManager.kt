@@ -245,7 +245,7 @@ object RemoteConfigManager {
     }
 
     fun getNguonCBaseUrl(): String = currentConfig.sources.nguonc.apiBase.ifBlank { "https://phim.nguonc.com/api/film" }
-    fun getCoBePhimBaseUrl(): String = currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.rest" }
+    fun getCoBePhimBaseUrl(): String = currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.help" }
     fun getCoBePhimBackendUrl(): String =
         currentConfig.sources.cobephim.apiBackend?.takeIf { it.isNotBlank() }?.trimEnd('/')
             ?: "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz"
@@ -284,7 +284,7 @@ object RemoteConfigManager {
     }
     fun getYtsMirrors(): List<String> =
         currentConfig.sources.torrent4k.mirrors?.filter { it.startsWith("http") }?.takeIf { it.isNotEmpty() }
-            ?: listOf("https://yts.gg", "https://yts.bz", "https://yts.lt", "https://movies-api.accel.li")
+            ?: listOf("https://movies-api.accel.li", "https://yts.lt", "https://yts.bz", "https://yts.gg")
     fun isSourceEnabled(key: String): Boolean = when (key) {
         "kkphim" -> currentConfig.sources.kkphim.enabled
         "vsmov" -> currentConfig.sources.vsmov.enabled
@@ -302,7 +302,7 @@ object RemoteConfigManager {
             "Nguồn Chính (KKPhim)" to (prefs.getString("kkphim_url", null) ?: currentConfig.sources.kkphim.apiBase.ifBlank { currentConfig.primaryDomain }),
             "Nguồn OPhim" to (prefs.getString("ophim_url", null) ?: currentConfig.sources.ophim.apiBase.ifBlank { "https://ophim.cc" }),
             "Nguồn NguonC" to (prefs.getString("nguonc_url", null) ?: currentConfig.sources.nguonc.apiBase.ifBlank { "https://phim.nguonc.com/api/film" }),
-            "Nguồn CoBePhim" to (prefs.getString("cobe_url", null) ?: currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.rest" })
+            "Nguồn CoBePhim" to (prefs.getString("cobe_url", null) ?: currentConfig.sources.cobephim.apiBase.ifBlank { "https://cobephim.help" })
         )
     }
 

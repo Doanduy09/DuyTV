@@ -268,13 +268,17 @@ class MovieRepository {
         private val REGEX_NON_ALNUM = Regex("[^a-z0-9]")
         private val REGEX_SCTV_NUM = Regex("sctv(\\d{1,2})(?:$|[^0-9])")
 
-        // Danh sách tĩnh các domain chết / DRM khóa cứng / độc hại bị loại ngay khi đọc M3U cộng đồng
+        // Danh sách tĩnh các domain chết / DRM khóa cứng / độc hại / wrapper trùng đích bị loại ngay khi đọc M3U cộng đồng
         private val BLOCKED_DEAD_STREAM_PATTERNS = listOf(
             ".coin",
             "dropboxusercontent.coin",
             "vnns.net",
             "freem3u.xyz/live/",
             "dethich.pw",
+            "bugsfreeweb.github.io",
+            "fox-foxnewsnow-samsungus.amagi.tv",
+            "carubantv.id",
+            "hellasnet.tv",
             "error.mp4",
             "vmttv.dpdns.org",
             "bsod999cuteptgyoutuber",
@@ -283,6 +287,14 @@ class MovieRepository {
             "/manifest/sctv17/",
             "/manifest/sctv22/"
         )
+
+        internal fun resolveOriginReferer(apiUrl: String): String = try {
+            val u = java.net.URI(apiUrl)
+            if (!u.scheme.isNullOrBlank() && !u.host.isNullOrBlank()) "${u.scheme}://${u.host}/"
+            else "https://khoga1.live/"
+        } catch (_: Exception) {
+            "https://khoga1.live/"
+        }
 
         internal fun isBlockedDeadStreamUrl(url: String): Boolean {
             if (url.isBlank()) return true
@@ -378,6 +390,8 @@ class MovieRepository {
                 // Loại bỏ hoàn toàn các domain chết hoặc đã hết hạn (HTTP 502, 404, DNS expired, 403 Forbidden, .coin TLD)
                 u.contains("vnns.net") || u.contains("freem3u.xyz") || u.contains("1011154949") ||
                 u.contains("fptplay53.net") || u.contains("fptplay.net") ||
+                u.contains("bugsfreeweb.github.io") || u.contains("fox-foxnewsnow-samsungus.amagi.tv") ||
+                u.contains("carubantv.id") || u.contains("hellasnet.tv") ||
                 u.contains("vmttv.dpdns.org") || u.contains(".coin") ||
                 u.contains("dropboxusercontent.coin") || u.contains("dead.link") ||
                 u.contains("bsod999cuteptgyoutuber") || u.contains("sctvonline.vn") ||
@@ -603,21 +617,21 @@ class MovieRepository {
                 id = "thvl2_hd",
                 name = "THVL2 HD",
                 logoUrl = "file:///android_asset/logos/thvl2.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=26",
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl2-hd",
                 groupTitle = "THVL Vĩnh Long"
             ),
             TvChannel(
                 id = "thvl3_hd",
                 name = "THVL3 HD",
                 logoUrl = "file:///android_asset/logos/thvl3.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=219",
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl3-hd",
                 groupTitle = "THVL Vĩnh Long"
             ),
             TvChannel(
                 id = "thvl4_hd",
                 name = "THVL4 HD",
                 logoUrl = "file:///android_asset/logos/thvl4.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=220",
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=thvl4-hd",
                 groupTitle = "THVL Vĩnh Long"
             ),
 
@@ -712,39 +726,38 @@ class MovieRepository {
                 id = "htv1_hd_fpt",
                 name = "HTV1 HD - Thông Tin Công Cộng",
                 logoUrl = "file:///android_asset/logos/htv1.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=190",
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=htv1",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv2_hd_fpt",
                 name = "HTV2 HD - Vie Channel",
                 logoUrl = "file:///android_asset/logos/htv2.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=191",
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=vie-channel-htv2-hd",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv3_sd_fpt",
                 name = "HTV3 - Thiếu Nhi & Gia Đình",
                 logoUrl = "file:///android_asset/logos/htv3.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=192",
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=htv3",
                 groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv7_hd_fpt",
                 name = "HTV7 HD - Giải Trí Đặc Sắc",
                 logoUrl = "file:///android_asset/logos/htv7.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=193",
-                groupTitle = "HTV TP.HCM",
-                backupUrls = listOf("https://tv.vietanhtv.top/vieon/vieon.php?id=htv7-hd")
+                streamUrl = "https://tv.vietanhtv.top/vieon/vieon.php?id=htv7-hd",
+                groupTitle = "HTV TP.HCM"
             ),
             TvChannel(
                 id = "htv9_hd_fpt",
                 name = "HTV9 HD - Tin Tức & Thời Sự",
                 logoUrl = "file:///android_asset/logos/htv9.png",
-                streamUrl = "https://freem3u.xyz/api/live/play.m3u8?vid=194",
+                streamUrl = "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
                 groupTitle = "HTV TP.HCM",
                 backupUrls = listOf(
-                    "https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/hcmtv/playlist.m3u8",
+                    "https://tv.vietanhtv.top/vieon/vieon.php?id=htv9-hd",
                     "http://125hvt.ddns.net:21585/htv9/playlist.m3u8"
                 )
             ),
@@ -941,7 +954,8 @@ class MovieRepository {
                 id = "hue_tv_cdn",
                 name = "Huế TRT",
                 logoUrl = "file:///android_asset/logos/hue.png",
-                streamUrl = "http://trtlive.f77de468.cdnviet.com/TRT-Online/chunklist.m3u8",
+                streamUrl = "https://live.huetv.com.vn/TRT-Online/playlist.m3u8",
+                backupUrls = listOf("http://live.huetv.com.vn/TRT-Online/playlist.m3u8"),
                 groupTitle = "Đài Tỉnh Thành"
             )
         )
@@ -1099,7 +1113,7 @@ class MovieRepository {
                 val req = Request.Builder()
                     .url(apiUrl)
                     .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36")
-                    .header("Referer", "https://khoga1.live/")
+                    .header("Referer", resolveOriginReferer(apiUrl))
                     .header("Accept", "application/json")
                     .header("Cache-Control", "no-cache")
                     .build()

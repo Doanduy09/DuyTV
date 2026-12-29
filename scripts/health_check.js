@@ -280,7 +280,7 @@ async function run() {
         if (!fOk || !bOk) {
             console.log(`⚠️ Phát hiện CoBePhim đổi domain ➔ Tự động quét landing cobelink.xyz...`);
             const discovered = await discoverCoBeDomainsFromLanding();
-            const candidates = ['https://cobephim.rest', 'https://cobephim.ws', ...discovered, 'https://cobephim.tv', 'https://cobephim.club', 'https://cobephim.ink'];
+            const candidates = ['https://cobephim.help', 'https://cobephim.ws', ...discovered, 'https://cobephim.tv', 'https://cobephim.club', 'https://cobephim.ink', 'https://cobephim.rest'];
             let found = null;
             for (const cand of [...new Set(candidates)]) {
                 if (cand === cobe.api_base) continue;
@@ -387,30 +387,35 @@ async function run() {
     if (yts) {
         process.stdout.write(`Đang kiểm tra các mirror 4K Cinema... `);
         const existingYts = Array.isArray(yts.mirrors) ? yts.mirrors : [];
-        const candidates = [...new Set([...existingYts, 'https://yts.gg', 'https://yts.bz', 'https://yts.lt', 'https://movies-api.accel.li'])];
+        const candidates = [...new Set(['https://movies-api.accel.li', ...existingYts, 'https://yts.lt', 'https://yts.bz', 'https://yts.gg'])];
         const working = [];
         for (const mirror of candidates) {
             const res = await checkUrl(`${mirror}/api/v2/list_movies.json?limit=1`);
             if (res.ok && isValidMovieApi(res.body, 'torrent4k')) {
-                working.push({ url: mirror, latency: res.latency });
+                const deprecatedNotice = /Base URL moving to/i.test(res.body || '');
+                working.push({ url: mirror, latency: res.latency, deprecatedNotice });
             }
         }
 
         if (working.length > 0) {
-            const workingSet = new Set(working.map(w => w.url));
-            const primaryHealthy = existingYts.length > 0 && workingSet.has(existingYts[0]);
-            const keptOrder = existingYts.filter(u => workingSet.has(u));
-            const newUrls = working.map(w => w.url).filter(u => !keptOrder.includes(u));
+            const workingByUrl = new Map(working.map(w => [w.url, w]));
+            const sortedActive = working
+                .slice()
+                .sort((a, b) => (Number(a.deprecatedNotice) - Number(b.deprecatedNotice)) || (a.latency - b.latency));
+            const primaryInfo = existingYts.length > 0 ? workingByUrl.get(existingYts[0]) : null;
+            const primaryHealthy = Boolean(primaryInfo && !primaryInfo.deprecatedNotice);
             const nextMirrors = primaryHealthy
-                ? [...keptOrder, ...newUrls]
-                : working.slice().sort((a, b) => a.latency - b.latency).map(w => w.url);
-            console.log(`✅ HOẠT ĐỘNG TỐT (${nextMirrors[0]} - ${working[0].latency}ms)`);
-            if (JSON.stringify(nextMirrors) !== JSON.stringify(yts.mirrors)) {
-                yts.mirrors = nextMirrors;
+                ? [...existingYts.filter(u => workingByUrl.get(u) && !workingByUrl.get(u).deprecatedNotice),
+                   ...sortedActive.map(w => w.url).filter(u => !existingYts.includes(u) || workingByUrl.get(u).deprecatedNotice)]
+                : sortedActive.map(w => w.url);
+            const dedupedNext = [...new Set(nextMirrors)];
+            console.log(`✅ HOẠT ĐỘNG TỐT (${dedupedNext[0]} - ${sortedActive[0].latency}ms)`);
+            if (JSON.stringify(dedupedNext) !== JSON.stringify(yts.mirrors)) {
+                yts.mirrors = dedupedNext;
                 hasChanges = true;
-                actionsLog.push(`YTS 4K -> Cập nhật mirror sống: ${nextMirrors[0]}`);
+                actionsLog.push(`YTS 4K -> Cập nhật mirror sống: ${dedupedNext[0]}`);
             }
-            results.push({ name: yts.name, url: nextMirrors[0], status: 'OK', latency: working[0].latency });
+            results.push({ name: yts.name, url: dedupedNext[0], status: 'OK', latency: sortedActive[0].latency });
         } else {
             console.log(`⚠️ Tất cả mirror 4K đều lỗi tạm thời`);
             results.push({ name: yts.name, url: 'YTS Mirrors', status: 'WARNING', error: 'Tất cả mirror 4K lỗi tạm thời' });

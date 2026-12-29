@@ -395,30 +395,36 @@ object UniversalSourceEngine {
                 })
             })
         }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=$apiKey"
-        val req = Request.Builder()
-            .url(url)
-            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        return client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return@use lines
-            val root = JsonParser.parseString(res.body?.string().orEmpty()).asJsonObject
-            val outText = root.getAsJsonArray("candidates")
-                ?.firstOrNull()?.asJsonObject
-                ?.getAsJsonObject("content")
-                ?.getAsJsonArray("parts")
-                ?.firstOrNull()?.asJsonObject
-                ?.get("text")?.asString.orEmpty()
-            val map = mutableMapOf<Int, String>()
-            outText.lines().forEach { l ->
-                val sep = l.indexOf('|')
-                if (sep > 0) {
-                    val num = l.substring(0, sep).trim().toIntOrNull()
-                    if (num != null) map[num - 1] = l.substring(sep + 1).trim()
+        for (model in listOf("gemini-3.5-flash-lite", "gemini-2.5-flash")) {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+            val req = Request.Builder()
+                .url(url)
+                .header("x-goog-api-key", apiKey)
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            val mapped = client.newCall(req).execute().use { res ->
+                if (res.code == 404) return@use null
+                if (!res.isSuccessful) return@use lines
+                val root = JsonParser.parseString(res.body?.string().orEmpty()).asJsonObject
+                val outText = root.getAsJsonArray("candidates")
+                    ?.firstOrNull()?.asJsonObject
+                    ?.getAsJsonObject("content")
+                    ?.getAsJsonArray("parts")
+                    ?.firstOrNull()?.asJsonObject
+                    ?.get("text")?.asString.orEmpty()
+                val map = mutableMapOf<Int, String>()
+                outText.lines().forEach { l ->
+                    val sep = l.indexOf('|')
+                    if (sep > 0) {
+                        val num = l.substring(0, sep).trim().toIntOrNull()
+                        if (num != null) map[num - 1] = l.substring(sep + 1).trim()
+                    }
                 }
+                lines.indices.map { i -> map[i] ?: lines[i] }
             }
-            lines.indices.map { i -> map[i] ?: lines[i] }
+            if (mapped != null) return mapped
         }
+        return lines
     }
 
     private fun applyBasicAuth(builder: Request.Builder, user: String, pass: String) {

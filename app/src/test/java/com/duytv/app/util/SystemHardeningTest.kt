@@ -334,8 +334,9 @@ class SystemHardeningTest {
     fun `MovieRepository verified channels purge dead dethich VTV and dead Hue TRT URLs`() {
         val channels = com.duytv.app.data.MovieRepository.getVerifiedOfficialChannels()
         val allUrls = channels.flatMap { it.allStreamUrls() }
-        assertFalse(allUrls.any { it.contains("live.huetv.com.vn", ignoreCase = true) })
+        assertFalse(allUrls.any { it.contains("hellasnet.tv", ignoreCase = true) })
         assertFalse(allUrls.any { it.contains("dethich.pw/vtv", ignoreCase = true) })
+        assertFalse(allUrls.any { it.contains("freem3u.xyz", ignoreCase = true) })
         val thvl1 = channels.firstOrNull { it.id == "thvl1_hd" }
         assertNotNull(thvl1)
         assertTrue(

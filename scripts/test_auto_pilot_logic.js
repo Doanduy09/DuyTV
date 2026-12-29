@@ -238,3 +238,167 @@ assert.equal(bingParsed[1].title, 'Bing Hôm Nay · Ha Long Bay');
     process.exit(1);
 });
 // [/VERIFIED-GOLDEN]
+
+// --- Post-GOLDEN acceptance tests (2026-12-29): foreign contamination, strict VN geo boundary, child 5xx & multi-variant probe ---
+const {
+    isRejectedForChannel,
+    isVnGeoCdnHost
+} = require('./auto_pilot_sources');
+
+// A. Channel-key tightening: bare TRT / TRT World must never map to Hue
+assert.notEqual(normalizeChannelKey('TRT'), 'hue');
+assert.notEqual(normalizeChannelKey('TRT World HD'), 'hue');
+assert.equal(normalizeChannelKey('Huế TRT'), 'hue');
+assert.equal(normalizeChannelKey('Huế TV - TRT Online'), 'hue');
+
+// B. Exact hostname & channel-identity rejection (preserving shared Amagi CDN for non-Fox streams)
+assert.equal(isRejectedForChannel('antv', 'https://fox-foxnewsnow-samsungus.amagi.tv/playlist.m3u8'), true);
+assert.equal(isRejectedForChannel('antv', 'https://stream.carubantv.id/hls/1/stream.m3u8'), true);
+assert.equal(isRejectedForChannel('hue', 'https://av.hellasnet.tv/rst/trt/index.m3u8'), true);
+assert.equal(isRejectedForChannel('hue', 'https://tv-trtworld.medya.trt.com.tr/master_1080.m3u8'), true);
+assert.equal(isRejectedForChannel('htv7', 'https://dethich.pw/htv7/index.m3u8'), true);
+assert.equal(isRejectedForChannel('sctv2', 'https://bugsfreeweb.github.io/LiveTVCollector/sctv2.m3u8'), true);
+assert.equal(isRejectedForChannel('antv', 'https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8'), false);
+assert.equal(isRejectedForChannel('vtv1', 'https://generic-partner.amagi.tv/playlist.m3u8'), false);
+
+// C. Strict VN geo CDN domain boundary (anti-spoof fakehuetv.com.vn)
+assert.equal(isVnGeoCdnHost('https://live.huetv.com.vn/TRT-Online/playlist.m3u8'), true);
+assert.equal(isVnGeoCdnHost('https://huetv.com.vn/TRT-Online/playlist.m3u8'), true);
+assert.equal(isVnGeoCdnHost('https://fakehuetv.com.vn/playlist.m3u8'), false);
+assert.equal(isVnGeoCdnHost('https://live-hq.evgcdn.net/live/test/chunklist.m3u8'), false);
+
+// D. Child HTTP 500 never passes as ALIVE; multi-variant master recovers when 2nd variant is healthy
+(async () => {
+    const srv = http.createServer((req, res) => {
+        if (req.url === '/master_500.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/bad_500.m3u8\n');
+            return;
+        }
+        if (req.url === '/master_mixed.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/bad_500.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n/good_var.m3u8\n');
+            return;
+        }
+        if (req.url === '/master_seg500.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/child_seg500.m3u8\n');
+            return;
+        }
+        if (req.url === '/master_seg500_recover.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/child_seg500.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n/good_var.m3u8\n');
+            return;
+        }
+        if (req.url === '/master_seg_timeout.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n/child_seg_timeout.m3u8\n');
+            return;
+        }
+        if (req.url === '/bad_500.m3u8') {
+            res.writeHead(500, { 'Content-Type': 'text/plain' });
+            res.end('Internal Error');
+            return;
+        }
+        if (req.url === '/child_seg500.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4.0,\n/seg_500.ts\n');
+            return;
+        }
+        if (req.url === '/child_seg_timeout.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4.0,\n/seg_slow.ts\n');
+            return;
+        }
+        if (req.url === '/seg_500.ts') {
+            res.writeHead(500, { 'Content-Type': 'text/plain' });
+            res.end('Segment Error');
+            return;
+        }
+        if (req.url === '/child_seg500_html.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4.0,\n/seg_500_html.ts\n');
+            return;
+        }
+        if (req.url === '/seg_500_html.ts') {
+            res.writeHead(500, { 'Content-Type': 'text/html' });
+            res.end('<html>500 Internal Server Error</html>');
+            return;
+        }
+        if (req.url === '/child_seg200_html.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4.0,\n/seg_200_html.ts\n');
+            return;
+        }
+        if (req.url === '/seg_200_html.ts') {
+            res.writeHead(200, { 'Content-Type': 'text/html' });
+            res.end('<html>ISP Block Page</html>');
+            return;
+        }
+        if (req.url === '/seg_slow.ts') {
+            // Intentionally never respond quickly to verify deadline timeout
+            const timer = setTimeout(() => {
+                try { res.writeHead(200); res.end('late'); } catch {}
+            }, 5000);
+            req.on('close', () => clearTimeout(timer));
+            return;
+        }
+        if (req.url === '/good_var.m3u8') {
+            res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+            res.end('#EXTM3U\n#EXTINF:4.0,\n/seg_ok.ts\n');
+            return;
+        }
+        if (req.url === '/seg_ok.ts') {
+            res.writeHead(206, { 'Content-Type': 'video/mp2t' });
+            res.end(Buffer.alloc(64, 0x47));
+            return;
+        }
+        res.writeHead(404);
+        res.end('not found');
+    });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    try {
+        const port = srv.address().port;
+        const r500 = await probeStreamDeep(`http://127.0.0.1:${port}/master_500.m3u8`, 2, 2500);
+        assert.equal(r500.ok, false, `Expected HTTP 500 child master ok=false, got ${JSON.stringify(r500)}`);
+        assert.equal(classifyProbeResult(r500), 'SOFT_GEO_TIMEOUT');
+
+        const rMixed = await probeStreamDeep(`http://127.0.0.1:${port}/master_mixed.m3u8`, 2, 2500);
+        assert.equal(rMixed.ok, true, `Expected mixed multi-variant master ok=true, got ${JSON.stringify(rMixed)}`);
+        assert.equal(classifyProbeResult(rMixed), 'ALIVE');
+
+        const rSeg500 = await probeStreamDeep(`http://127.0.0.1:${port}/master_seg500.m3u8`, 2, 2000);
+        assert.equal(rSeg500.ok, false, `Expected master->child->seg500 ok=false, got ${JSON.stringify(rSeg500)}`);
+        assert.equal(classifyProbeResult(rSeg500), 'SOFT_GEO_TIMEOUT');
+
+        const rDirectSeg500 = await probeStreamDeep(`http://127.0.0.1:${port}/child_seg500.m3u8`, 2, 2000);
+        assert.equal(rDirectSeg500.ok, false, `Expected direct media seg500 ok=false, got ${JSON.stringify(rDirectSeg500)}`);
+        assert.equal(classifyProbeResult(rDirectSeg500), 'SOFT_GEO_TIMEOUT');
+
+        const rSeg500Html = await probeStreamDeep(`http://127.0.0.1:${port}/child_seg500_html.m3u8`, 2, 2000);
+        assert.equal(rSeg500Html.ok, false, `Expected seg500 HTML ok=false, got ${JSON.stringify(rSeg500Html)}`);
+        assert.equal(classifyProbeResult(rSeg500Html), 'SOFT_GEO_TIMEOUT');
+
+        const rSeg200Html = await probeStreamDeep(`http://127.0.0.1:${port}/child_seg200_html.m3u8`, 2, 2000);
+        assert.equal(rSeg200Html.ok, false, `Expected seg200 HTML ok=false, got ${JSON.stringify(rSeg200Html)}`);
+        assert.equal(classifyProbeResult(rSeg200Html), 'HARD_DEAD');
+
+        const rSegRecover = await probeStreamDeep(`http://127.0.0.1:${port}/master_seg500_recover.m3u8`, 2, 2000);
+        assert.equal(rSegRecover.ok, true, `Expected seg500 + healthy 2nd variant ok=true, got ${JSON.stringify(rSegRecover)}`);
+        assert.equal(classifyProbeResult(rSegRecover), 'ALIVE');
+
+        const t0 = Date.now();
+        const rSegTimeout = await probeStreamDeep(`http://127.0.0.1:${port}/master_seg_timeout.m3u8`, 2, 400);
+        const elapsed = Date.now() - t0;
+        assert.equal(rSegTimeout.ok, false, `Expected seg timeout ok=false, got ${JSON.stringify(rSegTimeout)}`);
+        assert.equal(classifyProbeResult(rSegTimeout), 'SOFT_GEO_TIMEOUT');
+        assert.ok(elapsed < 2800, `Expected bounded deadline (<2800ms), got ${elapsed}ms`);
+
+        console.log('✅ ALL 2026-12-29 ACCEPTANCE TESTS PASSED (anti-contamination, strict VN geo, child/seg 500, timeout deadline, multi-variant)');
+    } finally {
+        srv.close();
+    }
+})().catch(err => {
+    console.error('❌ 2026-12-29 acceptance test failed:', err);
+    process.exit(1);
+});

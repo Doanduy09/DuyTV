@@ -95,4 +95,21 @@ class PlaybackRegressionTest {
         assertTrue(attempts.canTry("A"))
         assertEquals(2500L, attempts.nextDelay())
     }
+
+    @Test fun dynamicOriginRefererAndCleanOfficialChannels() {
+        assertEquals(
+            "https://xoiche3.live/",
+            MovieRepository.resolveOriginReferer("https://xoiche3.live/api/matches/?status=live")
+        )
+        assertEquals(
+            "https://khoga1.live/",
+            MovieRepository.resolveOriginReferer("https://khoga1.live/api/matches/?has_commentator=true")
+        )
+        val channels = MovieRepository.getVerifiedOfficialChannels()
+        assertTrue(channels.isNotEmpty())
+        assertTrue(channels.none { it.allStreamUrls().any { u -> u.contains("freem3u.xyz", ignoreCase = true) } })
+        assertTrue(MovieRepository.isBlockedDeadStreamUrl("https://bugsfreeweb.github.io/LiveTVCollector/test.m3u8"))
+        assertTrue(MovieRepository.isBlockedDeadStreamUrl("https://fox-foxnewsnow-samsungus.amagi.tv/playlist.m3u8"))
+        assertTrue(MovieRepository.isBlockedDeadStreamUrl("https://av.hellasnet.tv/rst/trt/index.m3u8"))
+    }
 }
