@@ -1,7 +1,7 @@
 {
   "app_name": "DuyTV Full Edition",
   "version": "2.7.1",
-  "last_updated": "2026-12-29",
+  "last_updated": "2026-12-30",
   "huong_dan_nhanh": "Khi một nguồn bị đổi domain hoặc sập, anh chỉ cần sửa lại link ở dòng 'api_base' tương ứng, sau đó bấm 'Commit changes' trên GitHub là app sẽ tự động đồng bộ ngay!",
   "sources": {
     "kkphim": {
@@ -52,8 +52,8 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.bz",
         "https://yts.lt",
+        "https://yts.bz",
         "https://yts.gg"
       ],
       "enabled": true
@@ -108,8 +108,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 5,
-  "updated_at_epoch": 1798583551,
-  "playlist_sha256": "31b77b39adefca003e5e1d34275f8c1ca27f30aca307dc8394ae7d89a1bcf360",
+  "generation": 6,
+  "updated_at_epoch": 1798595883,
+  "playlist_sha256": "cb1468e576df3cb3c42ea3d2658e705a51e4d222eba64473c1f81937033b0e51",
   "dead_streams": []
 }
