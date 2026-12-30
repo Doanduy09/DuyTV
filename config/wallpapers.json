@@ -4,6 +4,11 @@
   "note": "Bộ sưu tập 40 màn hình 4K tươi sáng theo 4 mùa & đêm phòng khách + 8 ảnh đẹp mỗi ngày từ Bing Daily — DuyLauncher v2.3.0 (32-bit ARGB_8888, Crystal Glass).",
   "daily_bing": [
     {
+      "id": "bing_20261230",
+      "title": "Bing Hôm Nay · A fortress in the sky",
+      "url": "https://www.bing.com/th?id=OHR.CastleCalascio_EN-US8069987053_1920x1080.jpg"
+    },
+    {
       "id": "bing_20261229",
       "title": "Bing Hôm Nay · A taste of the Chocolate Hills",
       "url": "https://www.bing.com/th?id=OHR.BoholHills_EN-US7945485029_1920x1080.jpg"
@@ -37,11 +42,6 @@
       "id": "bing_20261223",
       "title": "Bing Hôm Nay · Wrapped in lights",
       "url": "https://www.bing.com/th?id=OHR.EdinburghHoliday_EN-US6050853867_1920x1080.jpg"
-    },
-    {
-      "id": "bing_20261222",
-      "title": "Bing Hôm Nay · A nub of holiday magic",
-      "url": "https://www.bing.com/th?id=OHR.HolidayNeddick_EN-US2663088849_1920x1080.jpg"
     }
   ],
   "spring_tet": [
