@@ -52,9 +52,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.lt",
         "https://yts.bz",
-        "https://yts.gg"
+        "https://yts.gg",
+        "https://yts.lt"
       ],
       "enabled": true
     },
@@ -108,8 +108,30 @@
     }
   ],
   "schema_version": 2,
-  "generation": 6,
-  "updated_at_epoch": 1798595883,
-  "playlist_sha256": "cb1468e576df3cb3c42ea3d2658e705a51e4d222eba64473c1f81937033b0e51",
-  "dead_streams": []
+  "generation": 7,
+  "updated_at_epoch": 1798622657,
+  "playlist_sha256": "90b7243c4d5330e7a7a4364735da0fe22988cf4b114846b6c95cba5c39e1ce54",
+  "dead_streams": [
+    {
+      "channel_id": "tây_ninh_tv",
+      "url": "https://live-hq.evgcdn.net/live/2851dc2c9af68834814a89e61db0faee561/chunklist.m3u8",
+      "confirmed_at": 1798622657,
+      "expires_at": 1798629857,
+      "reason": "confirmed_404"
+    },
+    {
+      "channel_id": "tây_ninh_tv",
+      "url": "https://live-hq.evgcdn.net/live/2851dd3d9016ac74d84b0c4a7a659f76891/chunklist.m3u8",
+      "confirmed_at": 1798622657,
+      "expires_at": 1798629857,
+      "reason": "confirmed_404"
+    },
+    {
+      "channel_id": "tây_ninh_tv",
+      "url": "https://live.mediatech.vn/live/2851dc2c9af68834814a89e61db0faee561/playlist.m3u8",
+      "confirmed_at": 1798622657,
+      "expires_at": 1798629857,
+      "reason": "confirmed_404"
+    }
+  ]
 }
