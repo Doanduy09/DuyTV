@@ -16,6 +16,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.material3.Text
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -718,6 +729,7 @@ class MainActivity : ComponentActivity() {
     private var pendingVoiceTtsReply by mutableStateOf<String?>(null)
     private var onGlobalVoiceKeyEvent: ((android.view.KeyEvent) -> Boolean)? = null
     private var globalVoiceTriggerTick by mutableIntStateOf(0)
+    private var audioPermResolvedTick by mutableIntStateOf(0)
     private val idleHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var backgroundedAtMs: Long = 0L
 
@@ -811,6 +823,7 @@ class MainActivity : ComponentActivity() {
             applyTvBoxLandscapeIfAppropriate()
         }
         ensureAccessibilitySelfHealed(applicationContext)
+        com.duytv.app.util.VoiceTakeoverManager.trySilentAutoTakeover(applicationContext)
         handleLauncherIntent(intent)
         if (intent.getBooleanExtra("use_pending_command", false)) {
             intent.removeExtra("use_pending_command")
@@ -929,6 +942,20 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         isActivityInForeground = true
         activeInstance = java.lang.ref.WeakReference(this)
+        com.duytv.app.util.VoiceTakeoverManager.trySilentAutoTakeover(applicationContext)
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray
+    ) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101) {
+            audioPermResolvedTick++
+        }
     }
 
     override fun onPause() {
@@ -997,6 +1024,8 @@ class MainActivity : ComponentActivity() {
         // Cấp quyền thu âm micro cho Remote TV điều khiển giọng nói
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 101)
+        } else {
+            audioPermResolvedTick++
         }
 
         if (intent.getBooleanExtra("enable_super_tvbox", false)) {
@@ -1005,6 +1034,7 @@ class MainActivity : ComponentActivity() {
             applyTvBoxLandscapeIfAppropriate()
         }
         ensureAccessibilitySelfHealed(applicationContext)
+        com.duytv.app.util.VoiceTakeoverManager.trySilentAutoTakeover(applicationContext)
         handleLauncherIntent(intent)
         if (!com.duytv.app.util.HardwareOptimizer.isPhysicalTvHardware(applicationContext)) {
             com.duytv.app.util.SuperTvBoxEngine.registerHotPlugListener(applicationContext)
@@ -1486,6 +1516,151 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                         }
+                    }
+
+                    // 🎙️ Tự động bật hướng dẫn 1 chạm thay nút Micro Google bằng Giọng Nói DuyTV ngay lần cài đầu trên TV
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var showVoiceTakeoverPrompt by remember { mutableStateOf(false) }
+                    var hadPendingTakeoverSetup by remember { mutableStateOf(false) }
+                    LaunchedEffect(audioPermResolvedTick) {
+                        if (audioPermResolvedTick > 0) {
+                            kotlinx.coroutines.delay(250L)
+                            if (com.duytv.app.util.VoiceTakeoverManager.shouldShowFirstInstallTakeoverPrompt(appContext)) {
+                                showVoiceTakeoverPrompt = true
+                            }
+                        }
+                    }
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                val checkActive = {
+                                    if (com.duytv.app.util.VoiceTakeoverManager.isVoiceTakeoverActive(appContext)) {
+                                        showVoiceTakeoverPrompt = false
+                                        if (hadPendingTakeoverSetup) {
+                                            hadPendingTakeoverSetup = false
+                                            android.widget.Toast.makeText(
+                                                appContext,
+                                                "✅ Đã xóa bỏ Google Voice trên nút Micro — Đang chạy Giọng Nói DuyTV!",
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
+                                checkActive()
+                                idleHandler.postDelayed({ checkActive() }, 450L)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+
+                    if (showVoiceTakeoverPrompt && currentScreen !is AppScreen.Player) {
+                        FirstInstallVoiceTakeoverDialog(
+                            onEnableNow = {
+                                hadPendingTakeoverSetup = true
+                                com.duytv.app.util.VoiceTakeoverManager.launchVoiceTakeoverSetup(this@MainActivity)
+                            },
+                            onDismiss = {
+                                com.duytv.app.util.VoiceTakeoverManager.markOnboardingDismissed(appContext)
+                                showVoiceTakeoverPrompt = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FirstInstallVoiceTakeoverDialog(
+        onEnableNow: () -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        val enableFocusRequester = remember { FocusRequester() }
+        val enableInteraction = remember { MutableInteractionSource() }
+        val enableFocused by enableInteraction.collectIsFocusedAsState()
+        val laterInteraction = remember { MutableInteractionSource() }
+        val laterFocused by laterInteraction.collectIsFocusedAsState()
+
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(120L)
+            try { enableFocusRequester.requestFocus() } catch (_: Exception) {}
+        }
+
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF0F172A))
+                    .border(2.dp, Color(0xFF10B981), RoundedCornerShape(18.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "🎙️ THAY NÚT MICRO GOOGLE BẰNG DUYTV",
+                    color = Color(0xFF34D399),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Bật \"DuyTV Điều Khiển Giọng Nói\" trong Hỗ trợ tiếp cận để khi bấm nút Micro trên remote sẽ chạy thẳng Giọng Nói DuyTV (xóa hoàn toàn Google Voice).",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .focusRequester(enableFocusRequester)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (enableFocused) Color(0xFF059669) else Color(0xFF047857))
+                            .border(
+                                width = if (enableFocused) 2.5.dp else 1.dp,
+                                color = if (enableFocused) Color.White else Color(0xFF34D399),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable(interactionSource = enableInteraction, indication = null) { onEnableNow() }
+                            .padding(vertical = 12.dp, horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "🎙️ BẬT NGAY (THAY MICRO GOOGLE)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Black,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(0.7f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (laterFocused) Color(0xFF475569) else Color(0xFF1E293B))
+                            .border(
+                                width = if (laterFocused) 2.dp else 1.dp,
+                                color = if (laterFocused) Color.White else Color(0xFF475569),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable(interactionSource = laterInteraction, indication = null) { onDismiss() }
+                            .padding(vertical = 12.dp, horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Để sau",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

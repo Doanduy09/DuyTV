@@ -113,6 +113,8 @@ class DuyVoiceRecognitionService : RecognitionService() {
                 }
 
                 val buf = ShortArray(1600) // 100ms @ 16kHz
+                val byteBuf = ByteArray(buf.size * 2)
+                val pcmOut = java.io.ByteArrayOutputStream(HybridVoiceVad.SAMPLE_RATE_HZ * 2 * 5)
                 val startedAt = System.currentTimeMillis()
                 var lastSpeechAt = startedAt
                 var firstZeroReadAt = 0L
@@ -129,6 +131,14 @@ class DuyVoiceRecognitionService : RecognitionService() {
                         firstZeroReadAt = 0L
                         val db = HybridVoiceVad.computeRmsDb(buf, read)
                         try { listener.rmsChanged(db.toFloat()) } catch (_: Exception) {}
+                        if (pcmOut.size() < HybridVoiceVad.SAMPLE_RATE_HZ * 2 * 7) {
+                            for (i in 0 until read) {
+                                val s = buf[i].toInt()
+                                byteBuf[i * 2] = (s and 0xFF).toByte()
+                                byteBuf[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+                            }
+                            pcmOut.write(byteBuf, 0, read * 2)
+                        }
                         if (db >= HybridVoiceVad.SPEECH_RMS_THRESHOLD_DB) {
                             if (!spoke) {
                                 spoke = true
@@ -152,7 +162,26 @@ class DuyVoiceRecognitionService : RecognitionService() {
                 }
                 if (!sessionCancelled.get()) {
                     try { listener.endOfSpeech() } catch (_: Exception) {}
-                    // Nếu hệ thống thiếu hoàn toàn bộ STT bên ngoài, báo lỗi không khớp sạch để UI nhắc người dùng dùng Phone-as-TV-Mic
+                    val pcmBytes = pcmOut.toByteArray()
+                    if (spoke && pcmBytes.size >= HybridVoiceVad.SAMPLE_RATE_HZ / 2 &&
+                        com.duytv.app.util.DirectMicVoiceFallback.canUseDirectMicFallback(this@DuyVoiceRecognitionService)
+                    ) {
+                        val wavBytes = com.duytv.app.util.DirectMicVoiceFallback.wrapPcmAsWav(
+                            pcmBytes,
+                            HybridVoiceVad.SAMPLE_RATE_HZ,
+                            1,
+                            16
+                        )
+                        val transcript = com.duytv.app.util.DirectMicVoiceFallback.transcribeWavAudio(wavBytes)
+                        if (!transcript.isNullOrBlank()) {
+                            val resultBundle = Bundle().apply {
+                                putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(transcript))
+                            }
+                            try { listener.results(resultBundle) } catch (_: Exception) {}
+                            return@Thread
+                        }
+                    }
+                    // Nếu hệ thống thiếu hoàn toàn bộ STT bên ngoài và không có DirectMic AI, báo lỗi sạch để UI nhắc dùng Phone-as-TV-Mic
                     try {
                         listener.error(if (spoke) SpeechRecognizer.ERROR_NO_MATCH else SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                     } catch (_: Exception) {}

@@ -173,7 +173,8 @@ class VoiceAssistantManager(
     }
 
     fun isAvailable(): Boolean {
-        return SpeechRecognizer.isRecognitionAvailable(context)
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) return false
+        return com.duytv.app.service.AssistantRoleHelper.resolveExternalRecognitionComponent(context) != null
     }
 
     /**

@@ -324,19 +324,32 @@ object AppUpdateManager {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (!context.packageManager.canRequestPackageInstalls()) {
-                    try {
-                        val permIntent = Intent(
+                    val permCandidates = listOf(
+                        Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:${context.packageName}")
-                        ).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        Intent(Settings.ACTION_SECURITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    val pm = context.packageManager
+                    for (candidate in permCandidates) {
+                        val resolved = try { pm.resolveActivity(candidate, 0) } catch (_: Exception) { null }
+                        if (resolved != null && !VoiceTakeoverManager.isStubSettingsComponent(
+                                resolved.activityInfo?.packageName,
+                                resolved.activityInfo?.name
+                            )
+                        ) {
+                            try {
+                                context.startActivity(candidate)
+                                onError("Vui lòng bật 'Cho phép cài đặt từ nguồn này' 1 lần duy nhất rồi bấm Cập nhật lại.")
+                                return
+                            } catch (_: Exception) {}
                         }
-                        context.startActivity(permIntent)
-                        onError("Vui lòng bật 'Cho phép cài đặt từ nguồn này' 1 lần duy nhất rồi bấm Cập nhật lại.")
-                        return
-                    } catch (_: Exception) {
-                        // Một số Android TV không có màn hình Settings riêng, tiếp tục gọi bộ cài trực tiếp
                     }
+                    // Nếu Android TV / FPT Box không có màn hình Settings thật (hoặc chỉ có Stub), tiếp tục gọi bộ cài trực tiếp
                 }
             }
 

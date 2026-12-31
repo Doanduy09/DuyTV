@@ -228,6 +228,12 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastKatnissInterceptAt: Long = 0L
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        mainHandler.removeCallbacksAndMessages(null)
+        instanceRef = null
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
         instanceRef = null
@@ -235,22 +241,15 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Lớp dự phòng bắt Google Assistant trên TV (katniss) & Phone (googlequicksearchbox)
+        // Lớp dự phòng bắt Google Assistant trên TV (katniss), Phone (googlequicksearchbox) & FPT Voice
         // nếu người dùng chưa đặt DuyTV làm ROLE_ASSISTANT mặc định hoặc firmware OEM bỏ qua VIMS.
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString().orEmpty()
-        val isGoogleAssistOverlay = pkg == "com.google.android.katniss" ||
-            (pkg == "com.google.android.googlequicksearchbox" &&
-                (cls.contains("Assist", ignoreCase = true) || cls.contains("Voice", ignoreCase = true) || cls.contains("Nga", ignoreCase = true)))
-        if (!isGoogleAssistOverlay) return
-        if (cls.contains("Settings", ignoreCase = true) ||
-            cls.contains("Setup", ignoreCase = true) ||
-            cls.contains("Onboarding", ignoreCase = true)
-        ) return
+        if (!com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(pkg, cls)) return
         if (VoiceOverlayActivity.isOverlayActive) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastKatnissInterceptAt < 2500L) return
+        if (now - lastKatnissInterceptAt < 900L) return
         if (!VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.GOOGLE_OVERLAY_INTERCEPT, now)) return
         lastKatnissInterceptAt = now
 

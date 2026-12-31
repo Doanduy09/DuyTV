@@ -510,7 +510,7 @@ fun HomeScreen(
     var showSystemDiagDialog by remember { mutableStateOf(false) }
     var isSeniorModeActive by remember { mutableStateOf(com.duytv.app.util.SeniorModeManager.isSeniorMode(context)) }
     val isDefaultVoiceAssistant = remember(currentHeartbeatMillis, showSystemDiagDialog, assistantRoleRefreshTick) {
-        com.duytv.app.service.AssistantRoleHelper.isDefaultAssistant(context)
+        com.duytv.app.util.VoiceTakeoverManager.isVoiceTakeoverActive(context)
     }
     LaunchedEffect(tvSportsData) {
         if (screenConfig.isTv) {
@@ -739,12 +739,16 @@ fun HomeScreen(
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(Color(0xFF059669))
                                             .clickable {
-                                                try {
-                                                    assistantRoleLauncher.launch(
-                                                        com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context)
-                                                    )
-                                                } catch (_: Exception) {
-                                                    showSystemDiagDialog = true
+                                                if (isTvDeviceCheck) {
+                                                    com.duytv.app.util.VoiceTakeoverManager.launchVoiceTakeoverSetup(context)
+                                                } else {
+                                                    try {
+                                                        assistantRoleLauncher.launch(
+                                                            com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context)
+                                                        )
+                                                    } catch (_: Exception) {
+                                                        showSystemDiagDialog = true
+                                                    }
                                                 }
                                             }
                                             .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -2423,12 +2427,16 @@ fun HomeScreen(
                 channels = (tvSportsData?.channels.orEmpty() + AppCacheManager.activeChannels)
                     .distinctBy { MovieRepository.normalizeChannelKey(it.name) },
                 onRequestDefaultAssistant = {
-                    try {
-                        assistantRoleLauncher.launch(
-                            com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context)
-                        )
-                    } catch (_: Exception) {
-                        Toast.makeText(context, "Vào Cài đặt -> Ứng dụng mặc định -> Trợ lý kỹ thuật số -> Chọn DuyTV", Toast.LENGTH_LONG).show()
+                    if (isTvDeviceCheck) {
+                        com.duytv.app.util.VoiceTakeoverManager.launchVoiceTakeoverSetup(context)
+                    } else {
+                        try {
+                            assistantRoleLauncher.launch(
+                                com.duytv.app.service.AssistantRoleHelper.createSetDefaultAssistantIntent(context)
+                            )
+                        } catch (_: Exception) {
+                            com.duytv.app.util.VoiceTakeoverManager.launchVoiceTakeoverSetup(context)
+                        }
                     }
                 },
                 onToggleSeniorMode = { enabled ->

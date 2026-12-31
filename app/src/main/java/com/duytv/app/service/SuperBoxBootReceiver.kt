@@ -16,8 +16,13 @@ class SuperBoxBootReceiver : BroadcastReceiver() {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_LOCKED_BOOT_COMPLETED) return
 
-        // Trên Android TV / SHIELD / Sharp: Tự động bật dịch vụ nhận truyền không dây :8888 ngay khi khởi động TV
+        // Trên Android TV / SHIELD / Sharp: Tự động bật dịch vụ nhận truyền không dây :8888 và tự kích hoạt thay nút Micro Google nếu có quyền
         LanCastKeepAliveService.startIfTvDevice(context)
+        val appCtx = context.applicationContext
+        com.duytv.app.util.VoiceTakeoverManager.trySilentAutoTakeover(appCtx)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            com.duytv.app.util.VoiceTakeoverManager.trySilentAutoTakeover(appCtx)
+        }, 6_000L)
 
         if (!SuperTvBoxEngine.isSuperTvBoxActive(context)) return
 

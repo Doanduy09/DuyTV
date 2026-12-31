@@ -14,8 +14,8 @@ android {
         applicationId = "com.duytv.launcher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 19
-        versionName = "2.3.7"
+        versionCode = 20
+        versionName = "2.3.8"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -75,9 +75,20 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.signingConfig.enableV1Signing.set(true)
+        variant.signingConfig.enableV2Signing.set(true)
+        variant.signingConfig.enableV3Signing.set(true)
     }
 }
 
