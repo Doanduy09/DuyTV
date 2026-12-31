@@ -244,50 +244,24 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    private fun hasActiveOrFocusedExternalVoiceWindow(): Boolean {
-        val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
-        if (activeRoot != null) {
-            try {
-                val activePkg = activeRoot.packageName?.toString()
-                if (com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(activePkg, "")) {
-                    return true
-                }
-            } catch (_: Exception) {
-            } finally {
-                @Suppress("DEPRECATION")
-                try { activeRoot.recycle() } catch (_: Exception) {}
-            }
+    private fun isExternalVoiceStillActiveWindow(): Boolean {
+        val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null } ?: return false
+        return try {
+            val activePkg = activeRoot.packageName?.toString()
+            !activePkg.isNullOrBlank() &&
+                activePkg != applicationContext.packageName &&
+                com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(activePkg, "")
+        } catch (_: Exception) {
+            false
+        } finally {
+            @Suppress("DEPRECATION")
+            try { activeRoot.recycle() } catch (_: Exception) {}
         }
-        val winList = try { windows } catch (_: Exception) { emptyList() }
-        var matched = false
-        for (w in winList) {
-            try {
-                if (!matched && (w.isFocused || w.isActive)) {
-                    val r = try { w.root } catch (_: Exception) { null }
-                    if (r != null) {
-                        try {
-                            val pkg = r.packageName?.toString()
-                            if (com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(pkg, "")) {
-                                matched = true
-                            }
-                        } finally {
-                            @Suppress("DEPRECATION")
-                            try { r.recycle() } catch (_: Exception) {}
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                @Suppress("DEPRECATION")
-                try { w.recycle() } catch (_: Exception) {}
-            }
-        }
-        return matched
     }
 
     private fun launchDuyVoiceAfterIntercept() {
         isDismissingExternalOverlay = false
-        if (VoiceOverlayActivity.isOverlayActive) return
+        if (VoiceOverlayActivity.isOverlayActive || MainActivity.isAnyInAppVoiceActive()) return
         try {
             if (MainActivity.isActivityInForeground) {
                 MainActivity.dispatchVoiceKeyFromOverlay()
@@ -307,22 +281,16 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Lớp dự phòng bắt Google Assistant trên TV (katniss, cả VoiceInteractionSession qua BLE IPC),
-        // Phone (googlequicksearchbox) & FPT Voice ngay cả khi firmware OEM bỏ qua KeyEvent.
-        if (event == null || VoiceOverlayActivity.isOverlayActive || isDismissingExternalOverlay) return
-        val matched = when (event.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
-                com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(
-                    event.packageName?.toString(),
-                    event.className?.toString().orEmpty()
-                )
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED ->
-                hasActiveOrFocusedExternalVoiceWindow()
-            else -> false
-        }
-        if (!matched) return
+        // Chỉ bắt TYPE_WINDOW_STATE_CHANGED (tránh vòng lặp storm của TYPE_WINDOWS_CHANGED)
+        // và tuyệt đối bỏ qua nếu DuyTV đang mở lớp giọng nói nội bộ.
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        if (VoiceOverlayActivity.isOverlayActive || MainActivity.isAnyInAppVoiceActive() || isDismissingExternalOverlay) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == applicationContext.packageName) return
+        val cls = event.className?.toString().orEmpty()
+        if (!com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(pkg, cls)) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastKatnissInterceptAt < 900L) return
+        if (now - lastKatnissInterceptAt < 2200L) return
         if (!VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.GOOGLE_OVERLAY_INTERCEPT, now)) return
         lastKatnissInterceptAt = now
         isDismissingExternalOverlay = true
@@ -332,26 +300,16 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } catch (_: Exception) {}
 
-        // Đóng bước 2 & 3 có điều kiện: chỉ gửi BACK thêm khi thanh gợi ý Katniss vẫn còn đang focus
-        // (tránh lọt phím BACK vào ứng dụng YouTube / DuyTV bên dưới).
+        // Đóng bước 2 có điều kiện: chỉ gửi BACK thêm khi cửa sổ active vẫn thuộc Katniss/Google (KHÔNG phải com.duytv.app)
         mainHandler.postDelayed({
-            if (!hasActiveOrFocusedExternalVoiceWindow()) {
+            if (isExternalVoiceStillActiveWindow()) {
+                try {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                } catch (_: Exception) {}
+                mainHandler.postDelayed({ launchDuyVoiceAfterIntercept() }, 120L)
+            } else {
                 launchDuyVoiceAfterIntercept()
-                return@postDelayed
             }
-            try {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-            } catch (_: Exception) {}
-            mainHandler.postDelayed({
-                if (hasActiveOrFocusedExternalVoiceWindow()) {
-                    try {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    } catch (_: Exception) {}
-                    mainHandler.postDelayed({ launchDuyVoiceAfterIntercept() }, 120L)
-                } else {
-                    launchDuyVoiceAfterIntercept()
-                }
-            }, 180L)
         }, 180L)
     }
 

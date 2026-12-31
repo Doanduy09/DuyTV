@@ -8,8 +8,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -93,7 +94,7 @@ fun VoiceOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0x40000000))
-                .clickable { onDismiss() }
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } }
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 40.dp),
             contentAlignment = Alignment.BottomCenter
@@ -112,7 +113,7 @@ fun VoiceOverlay(
                         ),
                         shape = RoundedCornerShape(32.dp)
                     )
-                    .clickable { onDismiss() }
+                    .pointerInput(Unit) { detectTapGestures { onDismiss() } }
                     .padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)

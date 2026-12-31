@@ -117,7 +117,7 @@ class VoiceAssistantManager(
     private var isListening = false
     private var activeSessionId = 0L
     private var hasDispatchedResult = false
-    private var hasUsedCurrentRecognizer = false
+    private var isRecognizerDirty = false
     private var hasBegunSpeechInSession = false
     private var sessionMaxRmsDb = 0f
     private var sessionRetryCount = 0
@@ -129,7 +129,6 @@ class VoiceAssistantManager(
     private var stopResultWatchdog: Runnable? = null
     private var silenceWatchdogRunnable: Runnable? = null
     private var noSpeechWatchdogRunnable: Runnable? = null
-    private var readyWatchdogRunnable: Runnable? = null
     private var errorRetryRunnable: Runnable? = null
     private var hardSessionCapRunnable: Runnable? = null
     private var lastStartTriggerAtMs: Long = 0L
@@ -178,8 +177,6 @@ class VoiceAssistantManager(
         silenceWatchdogRunnable = null
         noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         noSpeechWatchdogRunnable = null
-        readyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-        readyWatchdogRunnable = null
         errorRetryRunnable?.let { mainHandler.removeCallbacks(it) }
         errorRetryRunnable = null
         hardSessionCapRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -203,7 +200,7 @@ class VoiceAssistantManager(
         // khi DuyTV đã thay thế Google Voice làm VoiceInteractionService (ROLE_ASSISTANT) mặc định!
         val externalStt = com.duytv.app.service.AssistantRoleHelper.resolveExternalRecognitionComponent(context)
         updateDiag(externalStt = externalStt?.flattenToShortString() ?: "none")
-        hasUsedCurrentRecognizer = false
+        isRecognizerDirty = false
         return (if (externalStt != null) {
             SpeechRecognizer.createSpeechRecognizer(context, externalStt)
         } else {
@@ -369,46 +366,37 @@ class VoiceAssistantManager(
         }
 
         try {
+            // Khôi phục tái sử dụng ấm SpeechRecognizer như v2.16.60 (0ms bind, không mất âm tiết đầu!)
+            // Chỉ gọi cancel() khi phiên trước còn dơ (chưa kết thúc sạch qua onResults).
             if (speechRecognizer == null) {
                 speechRecognizer = createFreshSpeechRecognizer(sessionId)
-            } else if (hasUsedCurrentRecognizer) {
-                // Hủy sạch instance cũ thay vì gọi cancel() 0.1ms trước startListening() (tránh race binder với Katniss!)
-                try { speechRecognizer?.destroy() } catch (_: Exception) {}
-                speechRecognizer = createFreshSpeechRecognizer(sessionId)
             } else {
-                // Instance warmUp sạch chưa từng startListening() -> chỉ gắn listener mới, KHÔNG gọi cancel()
-                speechRecognizer?.setRecognitionListener(createListener(sessionId))
+                try {
+                    if (isRecognizerDirty) {
+                        speechRecognizer?.cancel()
+                    }
+                    speechRecognizer?.setRecognitionListener(createListener(sessionId))
+                } catch (_: Exception) {
+                    try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                    speechRecognizer = createFreshSpeechRecognizer(sessionId)
+                }
             }
 
             val intent = buildRecognitionIntent(context.packageName)
-            hasUsedCurrentRecognizer = true
 
-            // Không gọi requestAudioDucking() trước startListening(intent) để tránh giành AudioFocus
-            // khi KatnissRecognitionService + AudioBridgeX đang mở AudioPolicy thu âm từ remote BLE.
+            // Duck âm thanh TV ngay 0ms TRƯỚC startListening để tiếng HTV7/phim không lọt vào micro remote!
+            requestAudioDucking()
+            isRecognizerDirty = true
             try {
                 speechRecognizer?.startListening(intent)
             } catch (_: Exception) {
                 try { speechRecognizer?.destroy() } catch (_: Exception) {}
                 speechRecognizer = createFreshSpeechRecognizer(sessionId)
-                hasUsedCurrentRecognizer = true
+                isRecognizerDirty = true
                 speechRecognizer?.startListening(intent)
             }
             isListening = true
             _state.value = VoiceState.Listening(0f)
-
-            val readyWatchdog = Runnable {
-                if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult && sessionRetryCount < 1) {
-                    sessionRetryCount++
-                    Log.w(TAG, "onReadyForSpeech watchdog (2400ms, session=$sessionId) -> recreate & retry once")
-                    updateDiag(lastEvent = "ready_watchdog_retry")
-                    try { speechRecognizer?.destroy() } catch (_: Exception) {}
-                    speechRecognizer = null
-                    isListening = false
-                    startListeningInternal(isAutoRetry = true)
-                }
-            }
-            readyWatchdogRunnable = readyWatchdog
-            mainHandler.postDelayed(readyWatchdog, 2400L)
 
             val cap = Runnable {
                 if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult) {
@@ -602,9 +590,6 @@ class VoiceAssistantManager(
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (isDestroyed || sessionId != activeSessionId) return
-                readyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-                readyWatchdogRunnable = null
-                requestAudioDucking()
                 updateDiag(lastEvent = "ready")
                 Log.d(TAG, "onReadyForSpeech (session=$sessionId)")
                 _state.value = VoiceState.Listening(0f)
@@ -659,10 +644,9 @@ class VoiceAssistantManager(
                 isListening = false
                 updateDiag(lastEvent = "error_$error", lastError = error)
                 if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                        error == SpeechRecognizer.ERROR_CLIENT ||
-                        error == SpeechRecognizer.ERROR_AUDIO) &&
+                        error == SpeechRecognizer.ERROR_CLIENT) &&
                     sessionRetryCount < 1 &&
-                    (SystemClock.elapsedRealtime() - sessionTriggerElapsedMs) < 1800L
+                    (SystemClock.elapsedRealtime() - sessionTriggerElapsedMs) < 1500L
                 ) {
                     sessionRetryCount++
                     try { speechRecognizer?.destroy() } catch (_: Exception) {}
@@ -716,6 +700,7 @@ class VoiceAssistantManager(
                 if (isDestroyed || sessionId != activeSessionId) return
                 clearPendingTimers()
                 isListening = false
+                isRecognizerDirty = false
                 if (hasDispatchedResult) return
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                 // Kết hợp kết quả cuối + partial tốt nhất để lattice rescoring chọn chuẩn kể cả khi STT cuối rơi từ

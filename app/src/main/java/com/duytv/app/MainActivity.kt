@@ -17,11 +17,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -673,6 +675,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
             launchActivityBypassingBal(context, intent)
+        }
+
+        fun isAnyInAppVoiceActive(): Boolean {
+            if (!isActivityInForeground) return false
+            val pState = playerVoiceManagerRef?.get()?.state?.value
+            if (pState != null && pState !is VoiceState.Idle) return true
+            val gState = globalVoiceManagerRef?.get()?.state?.value
+            return gState != null && gState !is VoiceState.Idle
         }
 
         fun requestRecordAudioPermissionFromForeground() {
@@ -1612,10 +1622,7 @@ class MainActivity : ComponentActivity() {
                 .fillMaxSize()
                 .zIndex(120f)
                 .background(Color(0xCC020617))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {},
+                .pointerInput(Unit) { detectTapGestures {} },
             contentAlignment = Alignment.Center
         ) {
             Column(
