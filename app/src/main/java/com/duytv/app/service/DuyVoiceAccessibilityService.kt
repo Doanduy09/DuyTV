@@ -227,53 +227,132 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var lastKatnissInterceptAt: Long = 0L
+    @Volatile
+    private var isDismissingExternalOverlay: Boolean = false
 
     override fun onUnbind(intent: Intent?): Boolean {
         mainHandler.removeCallbacksAndMessages(null)
+        isDismissingExternalOverlay = false
         instanceRef = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        isDismissingExternalOverlay = false
         instanceRef = null
         super.onDestroy()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Lớp dự phòng bắt Google Assistant trên TV (katniss), Phone (googlequicksearchbox) & FPT Voice
-        // nếu người dùng chưa đặt DuyTV làm ROLE_ASSISTANT mặc định hoặc firmware OEM bỏ qua VIMS.
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString() ?: return
-        val cls = event.className?.toString().orEmpty()
-        if (!com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(pkg, cls)) return
+    private fun hasActiveOrFocusedExternalVoiceWindow(): Boolean {
+        val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+        if (activeRoot != null) {
+            try {
+                val activePkg = activeRoot.packageName?.toString()
+                if (com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(activePkg, "")) {
+                    return true
+                }
+            } catch (_: Exception) {
+            } finally {
+                @Suppress("DEPRECATION")
+                try { activeRoot.recycle() } catch (_: Exception) {}
+            }
+        }
+        val winList = try { windows } catch (_: Exception) { emptyList() }
+        var matched = false
+        for (w in winList) {
+            try {
+                if (!matched && (w.isFocused || w.isActive)) {
+                    val r = try { w.root } catch (_: Exception) { null }
+                    if (r != null) {
+                        try {
+                            val pkg = r.packageName?.toString()
+                            if (com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(pkg, "")) {
+                                matched = true
+                            }
+                        } finally {
+                            @Suppress("DEPRECATION")
+                            try { r.recycle() } catch (_: Exception) {}
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                @Suppress("DEPRECATION")
+                try { w.recycle() } catch (_: Exception) {}
+            }
+        }
+        return matched
+    }
+
+    private fun launchDuyVoiceAfterIntercept() {
+        isDismissingExternalOverlay = false
         if (VoiceOverlayActivity.isOverlayActive) return
+        try {
+            if (MainActivity.isActivityInForeground) {
+                MainActivity.dispatchVoiceKeyFromOverlay()
+            } else {
+                val intent = Intent(applicationContext, VoiceOverlayActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_NO_ANIMATION
+                    )
+                }
+                if (!startActivityFromAccessibility(intent)) {
+                    applicationContext.startActivity(intent)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Lớp dự phòng bắt Google Assistant trên TV (katniss, cả VoiceInteractionSession qua BLE IPC),
+        // Phone (googlequicksearchbox) & FPT Voice ngay cả khi firmware OEM bỏ qua KeyEvent.
+        if (event == null || VoiceOverlayActivity.isOverlayActive || isDismissingExternalOverlay) return
+        val matched = when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+                com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(
+                    event.packageName?.toString(),
+                    event.className?.toString().orEmpty()
+                )
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED ->
+                hasActiveOrFocusedExternalVoiceWindow()
+            else -> false
+        }
+        if (!matched) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastKatnissInterceptAt < 900L) return
         if (!VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.GOOGLE_OVERLAY_INTERCEPT, now)) return
         lastKatnissInterceptAt = now
+        isDismissingExternalOverlay = true
 
+        // Đóng bước 1: ngắt micro / đóng cửa sổ Google Assistant ngay lập tức
         try {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } catch (_: Exception) {}
 
+        // Đóng bước 2 & 3 có điều kiện: chỉ gửi BACK thêm khi thanh gợi ý Katniss vẫn còn đang focus
+        // (tránh lọt phím BACK vào ứng dụng YouTube / DuyTV bên dưới).
         mainHandler.postDelayed({
-            if (VoiceOverlayActivity.isOverlayActive) return@postDelayed
+            if (!hasActiveOrFocusedExternalVoiceWindow()) {
+                launchDuyVoiceAfterIntercept()
+                return@postDelayed
+            }
             try {
-                if (MainActivity.isActivityInForeground) {
-                    MainActivity.dispatchVoiceKeyFromOverlay()
-                } else {
-                    val intent = Intent(applicationContext, VoiceOverlayActivity::class.java).apply {
-                        addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                                Intent.FLAG_ACTIVITY_NO_ANIMATION
-                        )
-                    }
-                    applicationContext.startActivity(intent)
-                }
+                performGlobalAction(GLOBAL_ACTION_BACK)
             } catch (_: Exception) {}
-        }, 240L)
+            mainHandler.postDelayed({
+                if (hasActiveOrFocusedExternalVoiceWindow()) {
+                    try {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    } catch (_: Exception) {}
+                    mainHandler.postDelayed({ launchDuyVoiceAfterIntercept() }, 120L)
+                } else {
+                    launchDuyVoiceAfterIntercept()
+                }
+            }, 180L)
+        }, 180L)
     }
 
     override fun onInterrupt() {}

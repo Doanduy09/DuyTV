@@ -20,10 +20,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -1554,7 +1553,7 @@ class MainActivity : ComponentActivity() {
                         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                     }
 
-                    if (showVoiceTakeoverPrompt && currentScreen !is AppScreen.Player) {
+                    if (showVoiceTakeoverPrompt && currentScreen !is AppScreen.Player && globalVoiceState is VoiceState.Idle) {
                         FirstInstallVoiceTakeoverDialog(
                             onEnableNow = {
                                 hadPendingTakeoverSetup = true
@@ -1577,23 +1576,36 @@ class MainActivity : ComponentActivity() {
         onDismiss: () -> Unit
     ) {
         val enableFocusRequester = remember { FocusRequester() }
+        val laterFocusRequester = remember { FocusRequester() }
         val enableInteraction = remember { MutableInteractionSource() }
         val enableFocused by enableInteraction.collectIsFocusedAsState()
         val laterInteraction = remember { MutableInteractionSource() }
         val laterFocused by laterInteraction.collectIsFocusedAsState()
+
+        BackHandler(enabled = true) { onDismiss() }
 
         LaunchedEffect(Unit) {
             kotlinx.coroutines.delay(120L)
             try { enableFocusRequester.requestFocus() } catch (_: Exception) {}
         }
 
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
+        // Dùng overlay trong cùng Window của MainActivity thay vì Dialog() riêng biệt:
+        // Nhờ đó MainActivity.dispatchKeyEvent() LUÔN chặn trọn KEYCODE_VOICE_ASSIST / ASSIST / SEARCH khi ở trong DuyTV!
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(120f)
+                .background(Color(0xCC020617))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {},
+            contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth(0.88f)
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color(0xFF0F172A))
                     .border(2.dp, Color(0xFF10B981), RoundedCornerShape(18.dp))
@@ -1609,7 +1621,7 @@ class MainActivity : ComponentActivity() {
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Bật \"DuyTV Điều Khiển Giọng Nói\" trong Hỗ trợ tiếp cận để khi bấm nút Micro trên remote sẽ chạy thẳng Giọng Nói DuyTV (xóa hoàn toàn Google Voice).",
+                    text = "Bấm OK để mở Cài đặt Tivi ➔ Chọn Tùy chọn thiết bị ➔ Hỗ trợ tiếp cận (Accessibility) ➔ DuyTV Điều Khiển Giọng Nói ➔ BẬT (xóa hoàn toàn thanh Google Voice trên nút Micro).",
                     color = Color(0xFFE2E8F0),
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center
@@ -1622,6 +1634,12 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier
                             .weight(1.4f)
                             .focusRequester(enableFocusRequester)
+                            .focusProperties {
+                                right = laterFocusRequester
+                                left = enableFocusRequester
+                                up = enableFocusRequester
+                                down = enableFocusRequester
+                            }
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (enableFocused) Color(0xFF059669) else Color(0xFF047857))
                             .border(
@@ -1644,6 +1662,13 @@ class MainActivity : ComponentActivity() {
                     Box(
                         modifier = Modifier
                             .weight(0.7f)
+                            .focusRequester(laterFocusRequester)
+                            .focusProperties {
+                                left = enableFocusRequester
+                                right = laterFocusRequester
+                                up = laterFocusRequester
+                                down = laterFocusRequester
+                            }
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (laterFocused) Color(0xFF475569) else Color(0xFF1E293B))
                             .border(

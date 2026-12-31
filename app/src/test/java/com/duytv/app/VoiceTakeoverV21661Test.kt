@@ -61,6 +61,24 @@ class VoiceTakeoverV21661Test {
                 "com.android.tv.settings.system.FallbackHome"
             )
         )
+        assertTrue(
+            VoiceTakeoverManager.isStubSettingsComponent(
+                "com.oem.stub.settings",
+                "com.oem.stub.settings.MainActivity"
+            )
+        )
+        assertTrue(
+            VoiceTakeoverManager.isStubSettingsComponent(
+                "com.fpt.settings",
+                "com.fpt.settings.DummyAccessibilityActivity"
+            )
+        )
+        assertTrue(
+            VoiceTakeoverManager.isStubSettingsComponent(
+                "com.hisense.settings",
+                "com.hisense.settings.NoOpSettingsActivity"
+            )
+        )
         assertFalse(
             VoiceTakeoverManager.isStubSettingsComponent(
                 "com.android.tv.settings",

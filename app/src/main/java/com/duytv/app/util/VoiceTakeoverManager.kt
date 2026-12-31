@@ -1,12 +1,17 @@
 package com.duytv.app.util
 
+import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.duytv.app.MainActivity
 import com.duytv.app.service.AssistantRoleHelper
 import com.duytv.app.service.DuyVoiceAccessibilityService
 
@@ -21,9 +26,12 @@ object VoiceTakeoverManager {
     const val ACCESSIBILITY_SERVICE_COMPONENT = "com.duytv.app/com.duytv.app.service.DuyVoiceAccessibilityService"
     private const val PREFS_NAME = "duytv_voice_takeover_prefs"
     private const val KEY_ONBOARDING_DISMISSED_EPOCH = "onboarding_dismissed_epoch"
-    private const val CURRENT_ONBOARDING_EPOCH = 1
+    private const val CURRENT_ONBOARDING_EPOCH = 2
     private const val TV_SETUP_GUIDE_TOAST =
-        "👉 Chọn: Tùy chọn thiết bị ➔ Hỗ trợ tiếp cận (Accessibility) ➔ DuyTV Điều Khiển Giọng Nói ➔ Bật"
+        "👉 Chọn: Tùy chọn thiết bị ➔ Hỗ trợ tiếp cận (Accessibility) ➔ DuyTV Điều Khiển Giọng Nói ➔ BẬT"
+    private const val SETUP_BOUNCE_CHECK_EARLY_MS = 300L
+    private const val SETUP_BOUNCE_WATCHDOG_MS = 850L
+    private const val REQUEST_CODE_ROLE_ASSISTANT = 902
 
     private fun getPrefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -31,9 +39,11 @@ object VoiceTakeoverManager {
     internal fun isStubSettingsComponent(pkg: String?, cls: String?): Boolean {
         if (pkg.isNullOrBlank() || cls.isNullOrBlank()) return true
         return pkg.contains("frameworkpackagestubs", ignoreCase = true) ||
-            cls.contains("Stubs$", ignoreCase = true) ||
-            cls.endsWith("SettingsStub", ignoreCase = true) ||
-            cls.endsWith("EmptyStubActivity", ignoreCase = true) ||
+            pkg.contains(".stub", ignoreCase = true) ||
+            cls.contains("Stub", ignoreCase = true) ||
+            cls.contains("Empty", ignoreCase = true) ||
+            cls.contains("Dummy", ignoreCase = true) ||
+            cls.contains("NoOp", ignoreCase = true) ||
             cls.endsWith("FallbackHome", ignoreCase = true)
     }
 
@@ -190,38 +200,97 @@ object VoiceTakeoverManager {
         return !isStubSettingsComponent(resolved.activityInfo?.packageName, resolved.activityInfo?.name)
     }
 
+    private fun unwrapActivity(ctx: Context): Activity? {
+        var current: Context? = ctx
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return null
+    }
+
+    private fun launchTvRootSettingsFallback(context: Context): Boolean {
+        val pm = context.packageManager
+        val rootCandidates = listOf(
+            Intent().setComponent(
+                ComponentName("com.android.tv.settings", "com.android.tv.settings.MainSettings")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        for (intent in rootCandidates) {
+            if (!canLaunchRealActivity(pm, intent)) continue
+            try {
+                context.startActivity(intent)
+                Toast.makeText(context, TV_SETUP_GUIDE_TOAST, Toast.LENGTH_LONG).show()
+                return true
+            } catch (_: Throwable) {}
+        }
+        Toast.makeText(context, TV_SETUP_GUIDE_TOAST, Toast.LENGTH_LONG).show()
+        return false
+    }
+
     fun launchVoiceTakeoverSetup(context: Context): Boolean {
         val pm = context.packageManager
         val isTv = HardwareOptimizer.isTvDevice(context)
-        val candidates = if (isTv) {
-            listOf(
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to TV_SETUP_GUIDE_TOAST,
+        if (isTv) {
+            // TUYỆT ĐỐI KHÔNG gọi RoleManager.createRequestRoleIntent(ROLE_ASSISTANT) trên Android TV:
+            // Trên Android 10 (FPT Play 650), nó trỏ tới RequestRoleActivity và tự finish() trong 15ms khi có FLAG_ACTIVITY_NEW_TASK!
+            val directAccessibilityCandidates = listOf(
                 Intent().setComponent(
                     ComponentName("com.android.tv.settings", "com.android.tv.settings.accessibility.AccessibilityActivity")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Chọn: DuyTV Điều Khiển Giọng Nói ➔ Bật",
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 Intent().setComponent(
                     ComponentName("com.android.tv.settings", "com.android.tv.settings.system.AccessibilityActivity")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Chọn: DuyTV Điều Khiển Giọng Nói ➔ Bật",
-                AssistantRoleHelper.createSetDefaultAssistantIntent(context)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Chọn DuyTV làm Trợ lý giọng nói mặc định",
-                Intent(Settings.ACTION_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to TV_SETUP_GUIDE_TOAST
-            )
-        } else {
-            listOf(
-                AssistantRoleHelper.createSetDefaultAssistantIntent(context)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Chọn DuyTV làm Trợ lý giọng nói mặc định",
-                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Chọn DuyTV làm Trợ lý mặc định",
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Bật DuyTV Điều Khiển Giọng Nói",
-                Intent(Settings.ACTION_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Vào Hỗ trợ tiếp cận ➔ Bật DuyTV Điều Khiển Giọng Nói"
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
+            for (intent in directAccessibilityCandidates) {
+                if (!canLaunchRealActivity(pm, intent)) continue
+                try {
+                    val appCtx = context.applicationContext
+                    context.startActivity(intent)
+                    Toast.makeText(context, TV_SETUP_GUIDE_TOAST, Toast.LENGTH_LONG).show()
+                    val handler = Handler(Looper.getMainLooper())
+                    var pausedAway = !MainActivity.isActivityInForeground
+                    handler.postDelayed({
+                        if (!MainActivity.isActivityInForeground) pausedAway = true
+                    }, SETUP_BOUNCE_CHECK_EARLY_MS)
+                    handler.postDelayed({
+                        // Nếu sau 850ms MainActivity vẫn đang foreground (OEM stub không mở hoặc bật rồi đóng ngay trả về DuyTV),
+                        // tự động đẩy thẳng vào Cài đặt gốc com.android.tv.settings/.MainSettings!
+                        if (MainActivity.isActivityInForeground) {
+                            launchTvRootSettingsFallback(if (pausedAway) appCtx else context)
+                        }
+                    }, SETUP_BOUNCE_WATCHDOG_MS)
+                    return true
+                } catch (_: Throwable) {}
+            }
+            return launchTvRootSettingsFallback(context)
         }
 
-        for ((intent, toastMsg) in candidates) {
+        // Điện thoại / Tablet: giữ luồng ROLE_ASSISTANT không kèm FLAG_ACTIVITY_NEW_TASK khi có Activity để giữ callingPackage
+        val activity = unwrapActivity(context)
+        if (activity != null) {
+            val roleIntent = AssistantRoleHelper.createSetDefaultAssistantIntent(activity)
+            if (canLaunchRealActivity(pm, roleIntent)) {
+                try {
+                    @Suppress("DEPRECATION")
+                    activity.startActivityForResult(roleIntent, REQUEST_CODE_ROLE_ASSISTANT)
+                    Toast.makeText(context, "👉 Chọn DuyTV làm Trợ lý giọng nói mặc định", Toast.LENGTH_LONG).show()
+                    return true
+                } catch (_: Throwable) {}
+            }
+        }
+        val mobileCandidates = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Chọn DuyTV làm Trợ lý mặc định",
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Bật DuyTV Điều Khiển Giọng Nói",
+            Intent(Settings.ACTION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) to "👉 Vào Hỗ trợ tiếp cận ➔ Bật DuyTV Điều Khiển Giọng Nói"
+        )
+        for ((intent, toastMsg) in mobileCandidates) {
             if (!canLaunchRealActivity(pm, intent)) continue
             try {
                 context.startActivity(intent)
