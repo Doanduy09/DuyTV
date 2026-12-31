@@ -23,12 +23,15 @@ data class VoiceDiagSnapshot(
     val lastError: Int = 0,
     val lastMaxRmsDb: Float = 0f,
     val externalStt: String = "",
-    val sessionCount: Long = 0L
+    val sessionCount: Long = 0L,
+    val lastTranscript: String = "",
+    val lastKeyCode: Int = 0,
+    val lastScanCode: Int = 0
 )
 
 sealed class VoiceState {
     object Idle : VoiceState()
-    data class Listening(val rmsDb: Float = 0f) : VoiceState()
+    data class Listening(val rmsDb: Float = 0f, val partialText: String = "") : VoiceState()
     data class Processing(val partialText: String = "") : VoiceState()
     data class Success(val message: String) : VoiceState()
     data class Error(val message: String) : VoiceState()
@@ -51,10 +54,15 @@ class VoiceAssistantManager(
         internal const val NO_SPEECH_WATCHDOG_MS = 6000L
         internal const val HARD_SESSION_CAP_MS = 12000L
         internal const val TRIGGER_DEBOUNCE_MS = 400L
-        private const val SHORT_SILENCE_WATCHDOG_MS = 800L
-        private const val LONG_SEARCH_SILENCE_WATCHDOG_MS = 1200L
-        private const val STOP_RESULT_WATCHDOG_MS = 1500L
+        private const val SHORT_SILENCE_WATCHDOG_MS = 1150L
+        private const val LONG_SEARCH_SILENCE_WATCHDOG_MS = 1550L
+        private const val STOP_RESULT_WATCHDOG_MS = 750L
         private const val SUCCESS_RESET_MS = 1100L
+        private const val UNSTABLE_TEXT_EXTRA = "android.speech.extra.UNSTABLE_TEXT"
+        private const val SPEECH_ACTIVE_RMS_THRESHOLD_DB = 5.5f
+        private const val MAX_RMS_DEFERRALS = 2
+        private const val RMS_ACTIVE_WINDOW_MS = 220L
+        private const val RMS_DEFER_STEP_MS = 200L
 
         internal fun buildRecognitionIntent(callingPackage: String): Intent {
             return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -74,12 +82,15 @@ class VoiceAssistantManager(
 
         fun getLatestDiagSnapshot(): VoiceDiagSnapshot = latestDiagRef.get()
 
-        internal fun updateDiag(
+        fun updateDiag(
             lastEvent: String? = null,
             lastError: Int? = null,
             lastMaxRmsDb: Float? = null,
             externalStt: String? = null,
-            incrementSession: Boolean = false
+            incrementSession: Boolean = false,
+            lastTranscript: String? = null,
+            lastKeyCode: Int? = null,
+            lastScanCode: Int? = null
         ) {
             while (true) {
                 val cur = latestDiagRef.get()
@@ -88,10 +99,53 @@ class VoiceAssistantManager(
                     lastError = lastError ?: cur.lastError,
                     lastMaxRmsDb = lastMaxRmsDb ?: cur.lastMaxRmsDb,
                     externalStt = externalStt ?: cur.externalStt,
-                    sessionCount = if (incrementSession) cur.sessionCount + 1L else cur.sessionCount
+                    sessionCount = if (incrementSession) cur.sessionCount + 1L else cur.sessionCount,
+                    lastTranscript = lastTranscript ?: cur.lastTranscript,
+                    lastKeyCode = lastKeyCode ?: cur.lastKeyCode,
+                    lastScanCode = lastScanCode ?: cur.lastScanCode
                 )
                 if (latestDiagRef.compareAndSet(cur, next)) return
             }
+        }
+
+        internal fun mergePartialTranscript(
+            stableList: List<String>,
+            unstableRaw: String?
+        ): Pair<String, List<String>> {
+            val cleanedStable = stableList.map { it.trim() }.filter { it.isNotBlank() }
+            val stable = cleanedStable.firstOrNull().orEmpty()
+            val unstable = unstableRaw?.trim().orEmpty()
+            val combined = when {
+                unstable.isEmpty() -> stable
+                stable.isEmpty() -> unstable
+                stable.endsWith(unstable, ignoreCase = true) -> stable
+                unstable.startsWith(stable, ignoreCase = true) -> unstable
+                else -> "$stable $unstable".trim()
+            }
+            val merged = buildList {
+                if (combined.isNotBlank()) add(combined)
+                for (item in cleanedStable) {
+                    if (none { it.equals(item, ignoreCase = true) }) add(item)
+                }
+            }
+            return combined to merged
+        }
+
+        private fun extractPartialFromBundle(bundle: Bundle?): Triple<String, String, List<String>> {
+            if (bundle == null) return Triple("", "", emptyList())
+            val stableList = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: emptyList()
+            val unstableRaw = try {
+                @Suppress("DEPRECATION")
+                when (val raw = bundle.get(UNSTABLE_TEXT_EXTRA)) {
+                    is List<*> -> raw.firstOrNull { it is CharSequence && it.toString().isNotBlank() }?.toString().orEmpty()
+                    is CharSequence -> raw.toString()
+                    else -> ""
+                }
+            } catch (_: Exception) {
+                ""
+            }.trim()
+            val (combined, merged) = mergePartialTranscript(stableList, unstableRaw)
+            return Triple(combined, unstableRaw, merged)
         }
 
         internal fun shouldStopOnKeyUp(
@@ -124,6 +178,9 @@ class VoiceAssistantManager(
     private var sessionTriggerElapsedMs = 0L
     private var lastPartialMatches: List<String> = emptyList()
     private var lastPartialText: String = ""
+    private var lastUnstableText: String = ""
+    private var lastSpeechRmsAtMs: Long = 0L
+    private var rmsDeferCount: Int = 0
     private var resetRunnable: Runnable? = null
     private var quickTriggerConfirmRunnable: Runnable? = null
     private var stopResultWatchdog: Runnable? = null
@@ -296,6 +353,9 @@ class VoiceAssistantManager(
         clearPendingTimers()
         lastPartialMatches = emptyList()
         lastPartialText = ""
+        lastUnstableText = ""
+        lastSpeechRmsAtMs = 0L
+        rmsDeferCount = 0
         hasDispatchedResult = false
         hasBegunSpeechInSession = false
         sessionMaxRmsDb = 0f
@@ -303,7 +363,8 @@ class VoiceAssistantManager(
             lastEvent = if (isAutoRetry) "retry_start" else "starting",
             lastError = 0,
             lastMaxRmsDb = 0f,
-            incrementSession = !isAutoRetry
+            incrementSession = !isAutoRetry,
+            lastTranscript = if (isAutoRetry) null else ""
         )
 
         if (!isAvailable()) {
@@ -438,10 +499,13 @@ class VoiceAssistantManager(
                         val fallback = lastPartialMatches
                         lastPartialMatches = emptyList()
                         lastPartialText = ""
+                        lastUnstableText = ""
                         if (fallback.isNotEmpty()) {
                             hasDispatchedResult = true
+                            val best = fallback.first().trim()
+                            updateDiag(lastEvent = "stop_fallback", lastTranscript = best)
                             try { speechRecognizer?.cancel() } catch (_: Exception) {}
-                            this@VoiceAssistantManager.onResult(fallback.first().trim(), fallback)
+                            this@VoiceAssistantManager.onResult(best, fallback)
                         } else {
                             abandonAudioDucking()
                             _state.value = VoiceState.Idle
@@ -465,6 +529,8 @@ class VoiceAssistantManager(
             isListening = false
             lastPartialMatches = emptyList()
             lastPartialText = ""
+            lastUnstableText = ""
+            rmsDeferCount = 0
             try {
                 DirectMicVoiceFallback.cancelActiveRecording()
                 speechRecognizer?.cancel()
@@ -567,23 +633,35 @@ class VoiceAssistantManager(
         }
     }
 
-    private fun dispatchPartialImmediate(sessionId: Long, partial: String, partialMatches: List<String>) {
-        if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) return
-        silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-        silenceWatchdogRunnable = null
-        quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
-        quickTriggerConfirmRunnable = null
-        stopResultWatchdog?.let { mainHandler.removeCallbacks(it) }
-        stopResultWatchdog = null
-        isListening = false
-        hasDispatchedResult = true
-        lastPartialMatches = emptyList()
-        lastPartialText = ""
-        // Giải phóng micro tức thì 0ms bằng cancel() (an toàn nhờ sessionId + hasDispatchedResult guard)
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {}
-        this@VoiceAssistantManager.onResult(partial, partialMatches)
+    private fun finalizeRecognitionWithStop(sessionId: Long) {
+        if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult || !isListening) return
+        stopListening()
+    }
+
+    private fun scheduleStabilizedStop(sessionId: Long, delayMs: Long, isQuickConfirm: Boolean) {
+        val targetRunnable = object : Runnable {
+            override fun run() {
+                if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult || !isListening) return
+                val sinceSpeechMs = SystemClock.elapsedRealtime() - lastSpeechRmsAtMs
+                if (lastSpeechRmsAtMs > 0L && rmsDeferCount < MAX_RMS_DEFERRALS && sinceSpeechMs < RMS_ACTIVE_WINDOW_MS) {
+                    rmsDeferCount++
+                    mainHandler.postDelayed(this, RMS_DEFER_STEP_MS)
+                    return
+                }
+                Log.d(TAG, "Stabilized stopListening() (quick=$isQuickConfirm, session=$sessionId): '$lastPartialText'")
+                finalizeRecognitionWithStop(sessionId)
+            }
+        }
+        if (isQuickConfirm) {
+            quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
+            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            silenceWatchdogRunnable = null
+            quickTriggerConfirmRunnable = targetRunnable
+        } else {
+            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            silenceWatchdogRunnable = targetRunnable
+        }
+        mainHandler.postDelayed(targetRunnable, delayMs)
     }
 
     private fun createListener(sessionId: Long): RecognitionListener {
@@ -592,7 +670,7 @@ class VoiceAssistantManager(
                 if (isDestroyed || sessionId != activeSessionId) return
                 updateDiag(lastEvent = "ready")
                 Log.d(TAG, "onReadyForSpeech (session=$sessionId)")
-                _state.value = VoiceState.Listening(0f)
+                _state.value = VoiceState.Listening(0f, lastPartialText)
                 noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                 val noSpeech = Runnable {
                     if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult && lastPartialText.isBlank()) {
@@ -607,16 +685,21 @@ class VoiceAssistantManager(
             override fun onBeginningOfSpeech() {
                 if (isDestroyed || sessionId != activeSessionId) return
                 hasBegunSpeechInSession = true
+                lastSpeechRmsAtMs = SystemClock.elapsedRealtime()
                 updateDiag(lastEvent = "speech_begin")
                 Log.d(TAG, "onBeginningOfSpeech (session=$sessionId)")
                 noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                 noSpeechWatchdogRunnable = null
                 silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                 silenceWatchdogRunnable = null
-                _state.value = VoiceState.Listening(5f)
+                _state.value = VoiceState.Listening(5f, lastPartialText)
             }
 
             override fun onRmsChanged(rmsdB: Float) {
+                if (isDestroyed || sessionId != activeSessionId) return
+                if (rmsdB >= SPEECH_ACTIVE_RMS_THRESHOLD_DB) {
+                    lastSpeechRmsAtMs = SystemClock.elapsedRealtime()
+                }
                 if (rmsdB > sessionMaxRmsDb) {
                     sessionMaxRmsDb = rmsdB
                     updateDiag(lastMaxRmsDb = rmsdB)
@@ -644,9 +727,11 @@ class VoiceAssistantManager(
                 isListening = false
                 updateDiag(lastEvent = "error_$error", lastError = error)
                 if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                        error == SpeechRecognizer.ERROR_CLIENT) &&
+                        error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_AUDIO) &&
                     sessionRetryCount < 1 &&
-                    (SystemClock.elapsedRealtime() - sessionTriggerElapsedMs) < 1500L
+                    lastPartialMatches.isEmpty() &&
+                    (SystemClock.elapsedRealtime() - sessionTriggerElapsedMs) < 1600L
                 ) {
                     sessionRetryCount++
                     try { speechRecognizer?.destroy() } catch (_: Exception) {}
@@ -657,18 +742,19 @@ class VoiceAssistantManager(
                         }
                     }
                     errorRetryRunnable = retry
-                    mainHandler.postDelayed(retry, 260L)
+                    mainHandler.postDelayed(retry, 220L)
                     return
                 }
-                if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
-                    !hasDispatchedResult && lastPartialMatches.isNotEmpty()
-                ) {
+                if (!hasDispatchedResult && lastPartialMatches.isNotEmpty()) {
                     val fallback = lastPartialMatches
                     hasDispatchedResult = true
+                    val best = fallback.first().trim()
                     lastPartialMatches = emptyList()
                     lastPartialText = ""
-                    Log.d(TAG, "Fallback to lastPartialMatches onError($error): ${fallback.firstOrNull()}")
-                    this@VoiceAssistantManager.onResult(fallback.first().trim(), fallback)
+                    lastUnstableText = ""
+                    updateDiag(lastEvent = "error_fallback_$error", lastTranscript = best)
+                    Log.d(TAG, "Fallback to lastPartialMatches onError($error): $best")
+                    this@VoiceAssistantManager.onResult(best, fallback)
                     return
                 }
                 if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_SERVER) {
@@ -718,8 +804,10 @@ class VoiceAssistantManager(
                 Log.d(TAG, "onResults (session=$sessionId): bestMatch=$bestMatch, merged=$mergedCandidates")
                 lastPartialMatches = emptyList()
                 lastPartialText = ""
+                lastUnstableText = ""
                 if (!bestMatch.isNullOrBlank()) {
                     hasDispatchedResult = true
+                    updateDiag(lastEvent = "results", lastTranscript = bestMatch)
                     this@VoiceAssistantManager.onResult(bestMatch, mergedCandidates)
                 } else {
                     _state.value = VoiceState.Error("Chưa nghe rõ khẩu lệnh. Hãy thử lại!")
@@ -729,75 +817,62 @@ class VoiceAssistantManager(
 
             override fun onPartialResults(partialResults: Bundle?) {
                 if (isDestroyed || sessionId != activeSessionId || hasDispatchedResult) return
-                val partialMatches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-                val partial = partialMatches.firstOrNull()?.trim()
-                if (!partial.isNullOrBlank()) {
+                val (partial, unstable, partialMatches) = extractPartialFromBundle(partialResults)
+                if (partial.isNotBlank()) {
                     hasBegunSpeechInSession = true
-                    updateDiag(lastEvent = "partial")
                     noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                     noSpeechWatchdogRunnable = null
-                    val isSamePartial = partial.equals(lastPartialText, ignoreCase = true)
+                    val isSameCombined = partial.equals(lastPartialText, ignoreCase = true) &&
+                        unstable.equals(lastUnstableText, ignoreCase = true)
                     lastPartialMatches = partialMatches
                     lastPartialText = partial
-                    _state.value = VoiceState.Processing(partial)
+                    lastUnstableText = unstable
+                    // Giữ VoiceState.Listening để micro xanh tiếp tục nhấp nháy & PTT key-up hoạt động đúng khi người dùng đang nói
+                    _state.value = VoiceState.Listening(sessionMaxRmsDb, partial)
+                    updateDiag(lastEvent = "partial", lastTranscript = partial)
 
-                    // Chống STT gửi lặp chuỗi partial giống hệt nhau trong lúc im lặng làm reset bộ đếm thời gian
-                    if (isSamePartial && (quickTriggerConfirmRunnable != null || silenceWatchdogRunnable != null)) {
+                    // Chỉ bỏ qua reset watchdog khi CẢ phần stable VÀ UNSTABLE_TEXT hoàn toàn không đổi
+                    if (isSameCombined && (quickTriggerConfirmRunnable != null || silenceWatchdogRunnable != null)) {
                         return
                     }
+                    rmsDeferCount = 0
 
                     quickTriggerConfirmRunnable?.let { mainHandler.removeCallbacks(it) }
                     quickTriggerConfirmRunnable = null
 
-                    // ⚡ Real-Time 3-Tier Partial Dispatch Engine:
-                    // - INSTANT (0ms): thực thi ngay lập tức không chờ hết câu.
-                    // - SHORT_CONFIRM (380-520ms): chờ rất ngắn tránh cắt giữa câu nối tiếp rồi thực thi ngay.
-                    // - WAIT_MORE: dùng silence watchdog thích ứng (800ms lệnh ngắn / 1200ms tìm phim-nhạc).
+                    // Ổn định câu rồi gọi stopListening() (KHÔNG cancel() 0ms) để Katniss chốt LM rescoring trả đủ 8 N-best candidates qua onResults!
                     val plan = VoiceCommandParser.evaluatePartialDispatch(partial)
                     when (plan.mode) {
                         PartialDispatchMode.INSTANT -> {
-                            Log.d(TAG, "⚡ INSTANT 0ms partial execute (session=$sessionId): '$partial'")
-                            dispatchPartialImmediate(sessionId, partial, partialMatches)
+                            val settleMs = if (unstable.isBlank()) 300L else 450L
+                            scheduleStabilizedStop(sessionId, settleMs, isQuickConfirm = true)
                             return
                         }
                         PartialDispatchMode.SHORT_CONFIRM -> {
-                            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-                            silenceWatchdogRunnable = null
-                            val confirm = Runnable {
-                                if (!isDestroyed && sessionId == activeSessionId && !hasDispatchedResult && isListening) {
-                                    Log.d(TAG, "⚡ SHORT_CONFIRM ${plan.delayMs}ms execute (session=$sessionId): '$partial'")
-                                    dispatchPartialImmediate(sessionId, partial, partialMatches)
-                                }
-                            }
-                            quickTriggerConfirmRunnable = confirm
-                            mainHandler.postDelayed(confirm, plan.delayMs)
+                            val settleMs = maxOf(plan.delayMs, if (unstable.isBlank()) 480L else 600L)
+                            scheduleStabilizedStop(sessionId, settleMs, isQuickConfirm = true)
                             return
                         }
                         PartialDispatchMode.WAIT_MORE -> {
                             val lowPartial = partial.lowercase()
                             val wordCount = lowPartial.split(' ').count { it.isNotBlank() }
-                            val isLongSearchPrefix = lowPartial.startsWith("mở phim") ||
-                                lowPartial.startsWith("tìm phim") ||
-                                lowPartial.startsWith("xem phim") ||
-                                lowPartial.startsWith("bật phim") ||
-                                lowPartial.startsWith("mở nhạc") ||
+                            val isLongSearchPrefix = lowPartial.startsWith("mở ") ||
+                                lowPartial.startsWith("bật ") ||
+                                lowPartial.startsWith("xem ") ||
+                                lowPartial.startsWith("coi ") ||
+                                lowPartial.startsWith("chuyển ") ||
+                                lowPartial.startsWith("chiếu ") ||
                                 lowPartial.startsWith("tìm ") ||
+                                lowPartial.contains("phim") ||
                                 lowPartial.contains("youtube") ||
-                                lowPartial.contains("karaoke")
+                                lowPartial.contains("karaoke") ||
+                                lowPartial.contains("nhạc")
                             val silenceDelayMs = if (!isLongSearchPrefix && wordCount in 1..4) {
                                 SHORT_SILENCE_WATCHDOG_MS
                             } else {
                                 LONG_SEARCH_SILENCE_WATCHDOG_MS
                             }
-                            silenceWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
-                            val watchdog = Runnable {
-                                if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult) {
-                                    Log.d(TAG, "Silence watchdog (${silenceDelayMs}ms, session=$sessionId) -> stopListening()")
-                                    stopListening()
-                                }
-                            }
-                            silenceWatchdogRunnable = watchdog
-                            mainHandler.postDelayed(watchdog, silenceDelayMs)
+                            scheduleStabilizedStop(sessionId, silenceDelayMs, isQuickConfirm = false)
                         }
                     }
                 }

@@ -13,6 +13,8 @@ import com.duytv.app.VoiceOverlayActivity
 import com.duytv.app.util.HardwareOptimizer
 import com.duytv.app.util.LanCommandReceiver
 import com.duytv.app.util.LanMediaServer
+import com.duytv.app.util.VoiceAssistantManager
+import com.duytv.app.util.VoiceTakeoverManager
 import java.lang.ref.WeakReference
 import java.util.LinkedList
 
@@ -290,47 +292,70 @@ class DuyVoiceAccessibilityService : AccessibilityService() {
         val cls = event.className?.toString().orEmpty()
         if (!com.duytv.app.util.VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay(pkg, cls)) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastKatnissInterceptAt < 2200L) return
+        if (now - lastKatnissInterceptAt < 750L) return
         if (!VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.GOOGLE_OVERLAY_INTERCEPT, now)) return
         lastKatnissInterceptAt = now
         isDismissingExternalOverlay = true
 
-        // Đóng bước 1: ngắt micro / đóng cửa sổ Google Assistant ngay lập tức
+        // T+0ms: hạ âm lượng TV tức thì trước khi gửi BACK để tiếng TV không dội vào micro remote đầu câu
+        MainActivity.notifyIncomingVoicePreDuck(1800L)
+
+        // Đóng bước 1: ngắt micro / đóng cửa sổ Google Assistant ngay lập tức (1 lần BACK duy nhất trước)
         try {
             performGlobalAction(GLOBAL_ACTION_BACK)
         } catch (_: Exception) {}
 
-        // Đóng bước 2 có điều kiện: chỉ gửi BACK thêm khi cửa sổ active vẫn thuộc Katniss/Google (KHÔNG phải com.duytv.app)
+        // Kiểm tra nhanh ở 105ms: đã tắt xong Katniss thì mở DuyTV Voice ngay (giảm ~200ms trễ so với trước)
         mainHandler.postDelayed({
-            if (isExternalVoiceStillActiveWindow()) {
-                try {
-                    performGlobalAction(GLOBAL_ACTION_BACK)
-                } catch (_: Exception) {}
-                mainHandler.postDelayed({ launchDuyVoiceAfterIntercept() }, 120L)
-            } else {
+            if (!isExternalVoiceStillActiveWindow()) {
                 launchDuyVoiceAfterIntercept()
+                return@postDelayed
             }
-        }, 180L)
+            // Animation đóng Katniss còn chạy: kiểm tra lại ở +115ms (220ms tổng); chỉ BACK lần 2 khi Katniss vẫn active thật sự
+            mainHandler.postDelayed({
+                if (isExternalVoiceStillActiveWindow()) {
+                    try {
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                    } catch (_: Exception) {}
+                    mainHandler.postDelayed({ launchDuyVoiceAfterIntercept() }, 80L)
+                } else {
+                    launchDuyVoiceAfterIntercept()
+                }
+            }, 115L)
+        }, 105L)
     }
 
     override fun onInterrupt() {}
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
-        val isVoiceKey = keyCode == KeyEvent.KEYCODE_VOICE_ASSIST ||
-                         keyCode == KeyEvent.KEYCODE_ASSIST ||
-                         keyCode == KeyEvent.KEYCODE_SEARCH
+        val scanCode = event.scanCode
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            keyCode != KeyEvent.KEYCODE_DPAD_UP &&
+            keyCode != KeyEvent.KEYCODE_DPAD_DOWN &&
+            keyCode != KeyEvent.KEYCODE_DPAD_LEFT &&
+            keyCode != KeyEvent.KEYCODE_DPAD_RIGHT &&
+            keyCode != KeyEvent.KEYCODE_DPAD_CENTER &&
+            keyCode != KeyEvent.KEYCODE_ENTER &&
+            keyCode != KeyEvent.KEYCODE_VOLUME_UP &&
+            keyCode != KeyEvent.KEYCODE_VOLUME_DOWN &&
+            keyCode != KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            VoiceAssistantManager.updateDiag(lastKeyCode = keyCode, lastScanCode = scanCode)
+        }
+        val isVoiceKey = VoiceTakeoverManager.isVoiceRemoteKey(keyCode, scanCode)
 
         if (isVoiceKey) {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 if (event.repeatCount == 0 &&
                     VoiceTriggerArbitrator.tryAcquire(VoiceTriggerArbitrator.Source.ACCESSIBILITY_KEY)
                 ) {
+                    MainActivity.notifyIncomingVoicePreDuck(1800L)
                     MainActivity.triggerVoiceFromService(applicationContext, event)
                 }
             } else if (event.action == KeyEvent.ACTION_UP) {
                 if (VoiceOverlayActivity.isOverlayActive) {
-                    return false
+                    return true
                 }
                 MainActivity.triggerVoiceFromService(applicationContext, event)
             }

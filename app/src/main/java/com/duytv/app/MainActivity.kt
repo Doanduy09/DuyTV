@@ -134,6 +134,13 @@ class MainActivity : ComponentActivity() {
         @Volatile
         var activeScreenName: String = "home"
 
+        private val _incomingVoicePreDuckUntilMs = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val incomingVoicePreDuckUntilMs: kotlinx.coroutines.flow.StateFlow<Long> = _incomingVoicePreDuckUntilMs
+
+        fun notifyIncomingVoicePreDuck(durationMs: Long = 1800L) {
+            _incomingVoicePreDuckUntilMs.value = android.os.SystemClock.elapsedRealtime() + durationMs
+        }
+
         fun updatePlaybackSnapshot(
             playing: Boolean,
             title: String = "",

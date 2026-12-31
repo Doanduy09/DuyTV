@@ -116,6 +116,7 @@ object VoiceCommandParser {
     private val REGEX_HAY_TYPO_MID = Regex("\\b(hải|tải|thử)\\s+(mở|bật|tăng|giảm|tìm|xem|chiếu|phát|chuyển|chạy|vào)\\b")
     private val REGEX_HAY_TYPO_START = Regex("^\\s*(hải|tải|thử)\\s+")
     private val REGEX_MERGE_CHANNEL_DIGITS = Regex("(?<!\\p{L})(vtv|htv|vtc|thvl|sctv|ctv|btv|thdt|on|k)\\s+(\\d+)")
+    private val REGEX_CLIPPED_VTV_CHANNEL = Regex("^(?:(?:mở|bật|xem|chuyển|chiếu|coi)\\s+(?:cho\\s+(?:anh|em)\\s+)?)?(?:kênh\\s+|đài\\s+)?(?:tivi|tv|tê\\s*vê)\\s*([1-9])(?!\\d)(?:\\s+(?:cho\\s+(?:anh|em)|đi|nhé|nha|giúp\\s+(?:anh|em)))?$")
     private val REGEX_QUICK_NAMED_CH = Regex("(?:\\b|(?<=\\D))(?:vtv|htv|vtc|thvl|sctv|ctv|btv|thdt|on|k)\\s*\\d+\\b")
     private val REGEX_QUICK_NUM_CH = Regex("\\b(?:kênh|đài|số)\\s*\\d+\\b")
     private val REGEX_RENAME_DEVICE = Regex("^(?:đổi|đặt|gọi|lưu)\\s+tên\\s+(?:tivi|tv|thiết bị|box|tivi box|máy)(?:\\s+này)?\\s+(?:thành|là)\\s+(.+)$")
@@ -474,6 +475,19 @@ object VoiceCommandParser {
         // 4. Gom chữ viết tắt đài với chữ số liền nhau ("htv 9" -> "htv9", "vtv 1" -> "vtv1") — không gom chữ tiếng Việt như "tập 12"
         text = REGEX_MERGE_CHANNEL_DIGITS.replace(text, "$1$2")
 
+        // 4.5 Khôi phục phụ âm đầu "V" bị cắt trên micro BLE/Katniss ("mở tivi 3" / "bật tv 1" / "tivi 7" -> "vtv3" / "vtv1" / "vtv7")
+        val clippedGuard = text.contains("hdmi") || text.contains("av") || text.contains("sctv") ||
+            text.contains("htv") || text.contains("vtv") || text.contains("btv") || text.contains("ctv") ||
+            text.contains("antv") || text.contains("fpt") || text.contains("tv360") || text.contains("smart") ||
+            text.contains("monster") || text.contains("apple") || text.contains("android") || text.contains("google") ||
+            text.contains("box")
+        if (!clippedGuard) {
+            val clippedMatch = REGEX_CLIPPED_VTV_CHANNEL.find(text)
+            if (clippedMatch != null) {
+                text = "vtv${clippedMatch.groupValues[1]}"
+            }
+        }
+
         // 5. Chuẩn hóa tên ứng dụng thông dụng (kể cả lỗi phát âm STT phổ biến trên remote TV)
         text = text.replace("you tube", "youtube")
             .replace("du tu be", "youtube")
@@ -542,9 +556,11 @@ object VoiceCommandParser {
             }
         }
 
-        // 2. Kênh độc lập không cần số
-        if (t.contains("đồng tháp") || t.contains("thdt") || t.contains("quốc phòng") || t.contains("qpvn") ||
-            t.contains("an ninh") || t.contains("antv") || t.contains("today")
+        // 2. Kênh độc lập không cần số (không bắt nhầm tên phim như "bộ phim an ninh")
+        if (!t.contains("phim") && (
+                t.contains("đồng tháp") || t.contains("thdt") || t.contains("quốc phòng") || t.contains("qpvn") ||
+                t.contains("an ninh") || t.contains("antv") || t.contains("today")
+            )
         ) {
             return PartialDispatchPlan(PartialDispatchMode.INSTANT, 0L)
         }
@@ -936,7 +952,7 @@ object VoiceCommandParser {
         if (core == "cuộn lên" || core == "kéo lên" || core == "lướt lên" || core == "lên trên") {
             return VoiceCommand.UiScroll(forward = false)
         }
-        if (core.contains("mở tivi") || core.contains("bật tivi") || core.contains("xem tivi") || core.contains("bật tv") || core.contains("mở tv")) {
+        if (core == "mở tivi" || core == "bật tivi" || core == "xem tivi" || core == "bật tv" || core == "mở tv") {
             return VoiceCommand.Resume
         }
 

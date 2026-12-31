@@ -2061,7 +2061,7 @@ private fun PlayerScreenContent(
                 )
             }
 
-            val executeVoiceCommand: (VoiceCommand) -> Unit = { cmd ->
+            fun executeVoiceCommand(cmd: VoiceCommand) {
                 when (cmd) {
                     is VoiceCommand.SwitchChannel -> {
                         speakAndReport("Đang mở: ${cmd.channel.name}", "Dạ, đang mở kênh ${cmd.channel.name}")
@@ -2534,6 +2534,10 @@ private fun PlayerScreenContent(
                     }
                     is VoiceCommand.Unknown -> {
                         val rawLower = cmd.rawText.lowercase().trim()
+                        val isExplicitYt = rawLower.contains("youtube") || rawLower.contains("karaoke") ||
+                            rawLower.contains("nhạc") || rawLower.contains("ca sĩ") || rawLower.contains("bài hát") ||
+                            rawLower.contains("bolero") || rawLower.contains("remix") || rawLower.contains("cover") ||
+                            rawLower.contains("mv ")
                         if (com.duytv.app.util.VoiceIntentHelper.isTvIntentQuery(rawLower)) {
                             val channels = if (currentAvailableChannels.isNotEmpty()) currentAvailableChannels else MovieRepository.getVerifiedOfficialChannels()
                             val matched = VoiceCommandParser.matchTvChannel(rawLower, channels)
@@ -2544,9 +2548,15 @@ private fun PlayerScreenContent(
                                 speakAndReport("Đang mở: ${channels[0].name}", "Dạ, đang mở truyền hình cho anh")
                                 switchToChannel(0)
                             }
-                        } else if (cmd.rawText.isNotBlank()) {
+                        } else if (isExplicitYt) {
                             com.duytv.app.util.VoiceIntentHelper.launchYouTubeSearch(context, cmd.rawText)
                             speakAndReport("YouTube: ${cmd.rawText.uppercase()}", "Dạ, em mở nội dung này trên YouTube cho anh")
+                        } else if (rawLower.length >= 2) {
+                            val movieQuery = cmd.rawText.replace(
+                                Regex("^(?:tìm phim|xem phim|mở phim|bật phim|coi phim|mở|xem|bật)\\s+", RegexOption.IGNORE_CASE),
+                                ""
+                            ).trim()
+                            executeVoiceCommand(VoiceCommand.OpenMovie(movieQuery.ifBlank { cmd.rawText }))
                         } else {
                             speakAndReport("Chưa rõ lệnh", "Dạ, em chưa hiểu câu lệnh này")
                         }
@@ -2567,8 +2577,14 @@ private fun PlayerScreenContent(
             if (localCmd !is VoiceCommand.Unknown) {
                 executeVoiceCommand(localCmd)
             } else {
+                // 2.5 Trả lời tức thì các câu hỏi nhanh offline (giờ, ngày...) thay vì đá sang YouTube
+                val instantAnswer = com.duytv.app.util.QuickAiAnswerResolver.tryLocalAnswer(rawQuery)
+                if (instantAnswer != null) {
+                    speakAndReport(instantAnswer, instantAnswer)
+                    return@VoiceAssistantManager
+                }
                 // 3. CHỈ KHI hoàn toàn không khớp bất kỳ lệnh nào (câu hỏi tự do, trò chuyện, tìm kiếm nâng cao...)
-                // MỚI GỬI LÊN TRỢ LÝ GEMINI BRAIN (qua LAN 192.168.1.189:8100 hoặc Direct Gemini Cloud)
+                // MỚI GỬI LÊN TRỢ LÝ GEMINI BRAIN (qua LAN hoặc Direct Gemini Cloud)
                 reportProcessing("🤖 Đang hỏi Trợ lý AI DuyTV...")
                 val currentMovie = movieTitle
                 val currentEp = episodeName
@@ -2604,6 +2620,57 @@ private fun PlayerScreenContent(
                                 speakAndReport("Đang tìm: $q", tts)
                                 executeVoiceCommand(VoiceCommand.OpenMovie(q))
                             }
+                            "set_volume_percent" -> {
+                                val pct = aiAction.target?.filter { it.isDigit() }?.toIntOrNull()?.coerceIn(0, 100)
+                                if (pct != null) {
+                                    executeVoiceCommand(VoiceCommand.SetVolumePercent(pct))
+                                } else {
+                                    executeVoiceCommand(localCmd)
+                                }
+                            }
+                            "adjust_volume" -> {
+                                val tgt = aiAction.target?.lowercase()?.trim().orEmpty()
+                                val signedDelta = Regex("^([+-])(\\d{1,3})$").find(tgt)
+                                val volCmd = when {
+                                    tgt.contains("mute") -> VoiceCommand.ToggleMute
+                                    tgt.contains("half") -> VoiceCommand.AdjustVolume(isIncrease = false, deltaPercent = 50, scaleFactor = 0.5f)
+                                    tgt.contains("double") -> VoiceCommand.AdjustVolume(isIncrease = true, deltaPercent = 100, scaleFactor = 2.0f)
+                                    signedDelta != null -> VoiceCommand.AdjustVolume(
+                                        isIncrease = signedDelta.groupValues[1] == "+",
+                                        deltaPercent = signedDelta.groupValues[2].toInt().coerceIn(1, 100)
+                                    )
+                                    tgt.contains("down") -> VoiceCommand.AdjustVolume(false)
+                                    else -> VoiceCommand.AdjustVolume(true)
+                                }
+                                executeVoiceCommand(volCmd)
+                            }
+                            "open_app" -> {
+                                val tgt = aiAction.target?.trim().orEmpty().ifBlank { aiAction.query?.trim().orEmpty() }
+                                if (tgt.isNotBlank()) executeVoiceCommand(VoiceCommand.OpenApp(tgt)) else executeVoiceCommand(localCmd)
+                            }
+                            "open_setting" -> {
+                                val tgt = aiAction.target?.lowercase()?.trim().orEmpty()
+                                val st = when {
+                                    tgt.contains("wifi") -> VoiceCommand.SettingType.WIFI
+                                    tgt.contains("bluetooth") -> VoiceCommand.SettingType.BLUETOOTH
+                                    tgt.contains("sound") || tgt.contains("âm") -> VoiceCommand.SettingType.SOUND
+                                    tgt.contains("display") || tgt.contains("màn") -> VoiceCommand.SettingType.DISPLAY
+                                    tgt.contains("app") || tgt.contains("ứng dụng") -> VoiceCommand.SettingType.APPS
+                                    tgt.contains("date") || tgt.contains("giờ") -> VoiceCommand.SettingType.DATE
+                                    tgt.contains("access") || tgt.contains("trợ năng") -> VoiceCommand.SettingType.ACCESSIBILITY
+                                    else -> VoiceCommand.SettingType.SYSTEM
+                                }
+                                executeVoiceCommand(VoiceCommand.OpenSetting(st))
+                            }
+                            "switch_hdmi" -> {
+                                val tgt = aiAction.target?.trim().orEmpty().ifBlank { aiAction.query?.trim().orEmpty() }.ifBlank { "hdmi" }
+                                executeVoiceCommand(VoiceCommand.SwitchHdmiInput(tgt))
+                            }
+                            "sleep_timer" -> {
+                                val mins = aiAction.target?.filter { it.isDigit() }?.toIntOrNull() ?: 30
+                                executeVoiceCommand(VoiceCommand.SetSleepTimer(mins, "$mins phút"))
+                            }
+                            "night_mode" -> executeVoiceCommand(VoiceCommand.ToggleNightMode)
                             "chat" -> {
                                 val reply = aiAction.ttsReply ?: "Dạ, em nghe đây anh Duy"
                                 speakAndReport(reply, reply)
@@ -4537,6 +4604,18 @@ private fun PlayerScreenContent(
         }
 
         val voiceState by voiceManager.state.collectAsState()
+        val preDuckUntilMs by com.duytv.app.MainActivity.incomingVoicePreDuckUntilMs.collectAsState()
+        var isPreDuckActive by remember { mutableStateOf(false) }
+        LaunchedEffect(preDuckUntilMs) {
+            val remaining = preDuckUntilMs - android.os.SystemClock.elapsedRealtime()
+            if (remaining > 0L) {
+                isPreDuckActive = true
+                kotlinx.coroutines.delay(remaining)
+                isPreDuckActive = false
+            } else {
+                isPreDuckActive = false
+            }
+        }
         LaunchedEffect(voiceState) {
             if (voiceState !is VoiceState.Idle) {
                 showControls = false
@@ -4544,12 +4623,14 @@ private fun PlayerScreenContent(
                 showEpisodeRibbon = false
                 showQuickActionSheet = false
                 showQualityMenu = false
+            } else if (isPreDuckActive) {
+                isPreDuckActive = false
             }
         }
-        // Hợp nhất điều khiển âm lượng (Voice Ducking + Hẹn giờ ngủ Fade-out) tránh ghi đè lẫn nhau
-        LaunchedEffect(voiceState, isVoiceAudioDucking, sleepTimerMinutes, exoPlayer) {
+        // Hợp nhất điều khiển âm lượng (T+0ms Pre-Ducking + Voice Ducking + Hẹn giờ ngủ Fade-out) tránh ghi đè lẫn nhau
+        LaunchedEffect(voiceState, isVoiceAudioDucking, isPreDuckActive, sleepTimerMinutes, exoPlayer) {
             val targetVol = when {
-                isVoiceAudioDucking || voiceState !is VoiceState.Idle -> 0.05f
+                isPreDuckActive || isVoiceAudioDucking || voiceState !is VoiceState.Idle -> 0.03f
                 sleepTimerMinutes == 1 -> 0.3f
                 sleepTimerMinutes == 2 -> 0.6f
                 else -> 1.0f

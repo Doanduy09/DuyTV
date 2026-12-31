@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.duytv.app.MainActivity
@@ -35,6 +36,18 @@ object VoiceTakeoverManager {
 
     private fun getPrefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    internal fun isVoiceRemoteKey(keyCode: Int, scanCode: Int): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOICE_ASSIST ||
+            keyCode == KeyEvent.KEYCODE_ASSIST ||
+            keyCode == KeyEvent.KEYCODE_SEARCH
+        ) {
+            return true
+        }
+        // Linux evdev voice scancodes (KEY_VOICECOMMAND=582, KEY_ASSISTANT=583, KEY_SEARCH=217)
+        // when vendor .kl leaves them unmapped as KEYCODE_UNKNOWN
+        return keyCode == KeyEvent.KEYCODE_UNKNOWN && (scanCode == 582 || scanCode == 583 || scanCode == 217)
+    }
 
     internal fun isStubSettingsComponent(pkg: String?, cls: String?): Boolean {
         if (pkg.isNullOrBlank() || cls.isNullOrBlank()) return true

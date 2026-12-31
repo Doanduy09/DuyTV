@@ -1,6 +1,11 @@
 package com.duytv.app
 
+import android.view.KeyEvent
+import com.duytv.app.data.MovieRepository
+import com.duytv.app.util.PartialDispatchMode
 import com.duytv.app.util.VoiceAssistantManager
+import com.duytv.app.util.VoiceCommand
+import com.duytv.app.util.VoiceCommandParser
 import com.duytv.app.util.VoiceTakeoverManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -130,5 +135,75 @@ class VoiceTakeoverV21661Test {
         assertTrue(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 1_000L, upAtMs = 3_200L, isCurrentlyListening = true, hasCapturedSpeech = true))
         // Not listening -> false
         assertFalse(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 1_000L, upAtMs = 3_200L, isCurrentlyListening = false, hasCapturedSpeech = true))
+    }
+
+    @Test
+    fun mergePartialTranscript_combinesUnstableTextAndDeduplicatesOverlaps() {
+        val (c1, l1) = VoiceAssistantManager.mergePartialTranscript(listOf("mở"), "đài vĩnh long 1")
+        assertEquals("mở đài vĩnh long 1", c1)
+        assertEquals(listOf("mở đài vĩnh long 1", "mở"), l1)
+
+        // When unstable already contains full prefix
+        val (c2, _) = VoiceAssistantManager.mergePartialTranscript(listOf("mở"), "mở vtv3")
+        assertEquals("mở vtv3", c2)
+
+        // When stable already ends with unstable
+        val (c3, _) = VoiceAssistantManager.mergePartialTranscript(listOf("mở htv7"), "htv7")
+        assertEquals("mở htv7", c3)
+
+        // Empty unstable leaves stable untouched
+        val (c4, l4) = VoiceAssistantManager.mergePartialTranscript(listOf("tăng âm lượng", "tăng âm"), "")
+        assertEquals("tăng âm lượng", c4)
+        assertEquals(listOf("tăng âm lượng", "tăng âm"), l4)
+
+        // Empty stable uses unstable
+        val (c5, _) = VoiceAssistantManager.mergePartialTranscript(emptyList(), "vtv1")
+        assertEquals("vtv1", c5)
+    }
+
+    @Test
+    fun clippedVtvChannelAndMovieGuardrail_workAccurately() {
+        val channels = MovieRepository.getVerifiedOfficialChannels()
+
+        val vtv3 = VoiceCommandParser.parse("mở tivi 3", channels)
+        assertTrue("Expected SwitchChannel VTV3, got $vtv3", vtv3 is VoiceCommand.SwitchChannel && vtv3.channel.name.startsWith("VTV3", ignoreCase = true))
+
+        val vtv1 = VoiceCommandParser.parse("bật tv 1", channels)
+        assertTrue("Expected SwitchChannel VTV1, got $vtv1", vtv1 is VoiceCommand.SwitchChannel && vtv1.channel.name.startsWith("VTV1", ignoreCase = true))
+
+        val vtv7 = VoiceCommandParser.parse("tivi 7", channels)
+        assertTrue("Expected SwitchChannel VTV7, got $vtv7", vtv7 is VoiceCommand.SwitchChannel && vtv7.channel.name.startsWith("VTV7", ignoreCase = true))
+
+        // Generic TV commands and TV360 must stay intact
+        assertTrue(VoiceCommandParser.parse("mở tivi", channels) is VoiceCommand.SwitchChannel)
+        assertTrue(VoiceCommandParser.parse("bật tivi", channels) is VoiceCommand.SwitchChannel)
+        assertEquals(VoiceCommand.OpenApp("tv360"), VoiceCommandParser.parse("mở tv360", channels))
+
+        // Movie phrases containing "an ninh" must not hijack to ANTV during partial streaming
+        assertEquals(
+            PartialDispatchMode.WAIT_MORE,
+            VoiceCommandParser.evaluatePartialDispatch("xem bộ phim an ninh").mode
+        )
+        // Standalone ANTV remains instant
+        assertEquals(
+            PartialDispatchMode.INSTANT,
+            VoiceCommandParser.evaluatePartialDispatch("mở an ninh tivi").mode
+        )
+    }
+
+    @Test
+    fun isVoiceRemoteKey_matchesStandardAndUnmappedOemScancodesOnly() {
+        assertTrue(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_VOICE_ASSIST, 0))
+        assertTrue(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_ASSIST, 0))
+        assertTrue(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_SEARCH, 0))
+        assertTrue(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_UNKNOWN, 582))
+        assertTrue(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_UNKNOWN, 583))
+        assertTrue(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_UNKNOWN, 217))
+
+        assertFalse(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_DPAD_CENTER, 582))
+        assertFalse(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_DPAD_UP, 0))
+        assertFalse(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_BACK, 0))
+        assertFalse(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_HOME, 0))
+        assertFalse(VoiceTakeoverManager.isVoiceRemoteKey(KeyEvent.KEYCODE_VOLUME_UP, 0))
     }
 }

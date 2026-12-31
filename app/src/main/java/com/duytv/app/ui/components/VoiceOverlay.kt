@@ -169,7 +169,7 @@ fun VoiceOverlay(
                     }
 
                     val desc = when (state) {
-                        is VoiceState.Listening -> VOICE_LISTENING_HINTS[hintIndex]
+                        is VoiceState.Listening -> if (state.partialText.isNotBlank()) "Đang nghe: \"${state.partialText}\"" else VOICE_LISTENING_HINTS[hintIndex]
                         is VoiceState.Processing -> if (state.partialText.isNotBlank()) "Đang nghe: \"${state.partialText}\"" else "Đang nhận diện giọng nói..."
                         is VoiceState.Success -> state.message
                         is VoiceState.Error -> state.message
