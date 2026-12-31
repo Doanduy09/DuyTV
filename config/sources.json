@@ -8,7 +8,10 @@
       "name": "KKPhim",
       "api_base": "https://phimapi.com",
       "image_cdn": "https://phimimg.com",
-      "enabled": true
+      "enabled": true,
+      "mirrors": [
+        "https://phimapi.com"
+      ]
     },
     "vsmov": {
       "name": "VSMov",
@@ -27,11 +30,14 @@
     "nguonc": {
       "name": "NguonC",
       "api_base": "https://phim.nguonc.com/api/film",
-      "enabled": true
+      "enabled": true,
+      "mirrors": [
+        "https://phim.nguonc.com/api/film"
+      ]
     },
     "cobephim": {
       "name": "CoBePhim",
-      "api_base": "https://cobephim.help",
+      "api_base": "https://cobephim.tv",
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
       "enabled": true
     },
@@ -40,9 +46,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.lt",
+        "https://yts.gg",
         "https://yts.bz",
-        "https://yts.gg"
+        "https://yts.lt"
       ],
       "enabled": true
     },
@@ -96,8 +102,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 11,
-  "updated_at_epoch": 1798698646,
-  "playlist_sha256": "36185824c4c25536ce93ff9f2f2651bb6ea89414b25a032de5afc5511a33ed33",
+  "generation": 12,
+  "updated_at_epoch": 1798730480,
+  "playlist_sha256": "97c880b600990b1d2c4138c569e68330e4927aab8a9c46d3594235879a84dd83",
   "dead_streams": []
 }
