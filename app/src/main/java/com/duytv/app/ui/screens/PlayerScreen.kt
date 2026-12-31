@@ -2773,10 +2773,10 @@ private fun PlayerScreenContent(
                         }
                     }
                 } else if (action == KeyEvent.ACTION_UP) {
-                    val pressDurationMs = now - voiceKeyDownTimeMs
-                    // Nếu bấm giữ nói (> 350ms, Push-To-Talk) thì khi nhả nút chốt lệnh ngay lập tức (phản hồi 0ms!)
-                    // Nếu bấm nhả nhanh (Tap thông thường) thì để SpeechRecognizer tự lắng nghe tự nhiên!
-                    if (pressDurationMs > 350L && voiceManager.state.value is VoiceState.Listening) {
+                    val downTs = voiceKeyDownTimeMs
+                    voiceKeyDownTimeMs = 0L
+                    // Chỉ chốt lệnh khi thực sự giữ nói Push-To-Talk (>= 1.6s và đã thu được tiếng nói)
+                    if (voiceManager.shouldStopOnPushToTalkRelease(downTs, now)) {
                         voiceManager.stopListening()
                     }
                 }
@@ -3258,16 +3258,18 @@ private fun PlayerScreenContent(
                             }
                         }
                         KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_SEARCH -> {
-                            showControls = false
-                            showChannelRibbon = false
-                            showEpisodeRibbon = false
-                            showQuickActionSheet = false
-                            showQualityMenu = false
-                            val vs = voiceManager.state.value
-                            if (voiceManager.canAcceptNewTrigger()) {
-                                voiceManager.startListening()
-                            } else if (vs is VoiceState.Listening) {
-                                voiceManager.stopListening()
+                            if (event.nativeKeyEvent.action == KeyEvent.ACTION_DOWN && event.nativeKeyEvent.repeatCount == 0) {
+                                showControls = false
+                                showChannelRibbon = false
+                                showEpisodeRibbon = false
+                                showQuickActionSheet = false
+                                showQualityMenu = false
+                                val vs = voiceManager.state.value
+                                if (voiceManager.canAcceptNewTrigger()) {
+                                    voiceManager.startListening()
+                                } else if (vs is VoiceState.Listening) {
+                                    voiceManager.stopListening()
+                                }
                             }
                             return@onKeyEvent true
                         }

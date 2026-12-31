@@ -58,6 +58,7 @@ class VoiceOverlayActivity : ComponentActivity() {
 
     override fun onPause() {
         isOverlayActive = false
+        downAtMs = 0L
         super.onPause()
     }
 
@@ -96,7 +97,9 @@ class VoiceOverlayActivity : ComponentActivity() {
                 }
                 return true
             } else if (event.action == KeyEvent.ACTION_UP) {
-                if (now - downAtMs > 350L && voiceManagerRef?.state?.value is VoiceState.Listening) {
+                val downTs = downAtMs
+                downAtMs = 0L
+                if (voiceManagerRef?.shouldStopOnPushToTalkRelease(downTs, now) == true) {
                     voiceManagerRef?.stopListening()
                 }
                 return true

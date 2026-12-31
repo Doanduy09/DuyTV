@@ -675,6 +675,20 @@ class MainActivity : ComponentActivity() {
             launchActivityBypassingBal(context, intent)
         }
 
+        fun requestRecordAudioPermissionFromForeground() {
+            val act = activeInstance?.get() ?: return
+            if (!isActivityInForeground || act.isFinishing || act.isDestroyed) return
+            act.runOnUiThread {
+                try {
+                    if (act.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        act.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 101)
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+
         fun dispatchVoiceKeyFromOverlay() {
             val activity = activeInstance?.get() ?: return
             activity.runOnUiThread {
@@ -1124,7 +1138,9 @@ class MainActivity : ComponentActivity() {
                             }
                             return@listener true
                         } else if (event.action == android.view.KeyEvent.ACTION_UP) {
-                            if (now - globalDownAtMs > 350L && globalVoiceManager.state.value is VoiceState.Listening) {
+                            val downTs = globalDownAtMs
+                            globalDownAtMs = 0L
+                            if (globalVoiceManager.shouldStopOnPushToTalkRelease(downTs, now)) {
                                 globalVoiceManager.stopListening()
                             }
                             return@listener true

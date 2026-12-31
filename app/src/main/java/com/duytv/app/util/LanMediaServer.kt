@@ -257,6 +257,22 @@ object LanMediaServer {
                 method == "GET" && rawPath == "/api/status" -> {
                     val srvArr = org.json.JSONArray()
                     MainActivity.activePlaybackServers.forEach { srvArr.put(it) }
+                    val vd = VoiceAssistantManager.getLatestDiagSnapshot()
+                    val voiceDiagJson = JSONObject()
+                        .put(
+                            "record_audio_granted",
+                            androidx.core.content.ContextCompat.checkSelfPermission(
+                                context,
+                                android.Manifest.permission.RECORD_AUDIO
+                            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        )
+                        .put("accessibility_connected", com.duytv.app.service.DuyVoiceAccessibilityService.isServiceConnected())
+                        .put("external_stt", vd.externalStt)
+                        .put("last_event", vd.lastEvent)
+                        .put("last_error", vd.lastError)
+                        .put("last_max_rms_db", vd.lastMaxRmsDb.toDouble())
+                        .put("session_count", vd.sessionCount)
+                        .put("last_trigger_source", com.duytv.app.service.VoiceTriggerArbitrator.lastTriggerSource?.name ?: "NONE")
                     val resp = JSONObject()
                         .put("status", "ok")
                         .put("app", "DuyTV")
@@ -272,6 +288,7 @@ object LanMediaServer {
                         .put("position_ms", MainActivity.activePlaybackPositionMs)
                         .put("duration_ms", MainActivity.activePlaybackDurationMs)
                         .put("esp32_radar", Esp32HardwareBridge.latestRadarJson() ?: JSONObject.NULL)
+                        .put("voice_diag", voiceDiagJson)
                         .toString()
                     sendHttpResponse(output, 200, "application/json; charset=utf-8", resp.toByteArray(Charsets.UTF_8))
                 }

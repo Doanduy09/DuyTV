@@ -1,5 +1,6 @@
 package com.duytv.app
 
+import com.duytv.app.util.VoiceAssistantManager
 import com.duytv.app.util.VoiceTakeoverManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -114,5 +115,20 @@ class VoiceTakeoverV21661Test {
         assertFalse(VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay("com.fptplay.activity", "com.fptplay.activity.PlayerActivity"))
         assertFalse(VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay("com.fptplay.activity", "com.fptplay.activity.MainActivity"))
         assertFalse(VoiceTakeoverManager.shouldInterceptExternalVoiceOverlay("com.fptplay.box", "com.fptplay.box.VoiceVideoPlayerActivity"))
+    }
+
+    @Test
+    fun shouldStopOnKeyUp_protectsOverlayAndNormalTapBeforeSpeaking() {
+        // Missed ACTION_DOWN (downAtMs == 0L, common when Accessibility launches VoiceOverlayActivity)
+        assertFalse(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 0L, upAtMs = 5_000L, isCurrentlyListening = true, hasCapturedSpeech = false))
+        assertFalse(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 0L, upAtMs = 5_000L, isCurrentlyListening = true, hasCapturedSpeech = true))
+        // Normal 0.6s press-and-release before speaking
+        assertFalse(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 1_000L, upAtMs = 1_600L, isCurrentlyListening = true, hasCapturedSpeech = false))
+        // Long hold while waiting for overlay/beep with no speech detected yet
+        assertFalse(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 1_000L, upAtMs = 3_000L, isCurrentlyListening = true, hasCapturedSpeech = false))
+        // True Push-To-Talk hold while speaking (>= 1.6s and speech detected)
+        assertTrue(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 1_000L, upAtMs = 3_200L, isCurrentlyListening = true, hasCapturedSpeech = true))
+        // Not listening -> false
+        assertFalse(VoiceAssistantManager.shouldStopOnKeyUp(downAtMs = 1_000L, upAtMs = 3_200L, isCurrentlyListening = false, hasCapturedSpeech = true))
     }
 }

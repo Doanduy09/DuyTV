@@ -12,9 +12,19 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+data class VoiceDiagSnapshot(
+    val lastEvent: String = "idle",
+    val lastError: Int = 0,
+    val lastMaxRmsDb: Float = 0f,
+    val externalStt: String = "",
+    val sessionCount: Long = 0L
+)
 
 sealed class VoiceState {
     object Idle : VoiceState()
@@ -60,6 +70,40 @@ class VoiceAssistantManager(
             }
         }
         // [/VERIFIED-GOLDEN]
+        private val latestDiagRef = AtomicReference(VoiceDiagSnapshot())
+
+        fun getLatestDiagSnapshot(): VoiceDiagSnapshot = latestDiagRef.get()
+
+        internal fun updateDiag(
+            lastEvent: String? = null,
+            lastError: Int? = null,
+            lastMaxRmsDb: Float? = null,
+            externalStt: String? = null,
+            incrementSession: Boolean = false
+        ) {
+            while (true) {
+                val cur = latestDiagRef.get()
+                val next = cur.copy(
+                    lastEvent = lastEvent ?: cur.lastEvent,
+                    lastError = lastError ?: cur.lastError,
+                    lastMaxRmsDb = lastMaxRmsDb ?: cur.lastMaxRmsDb,
+                    externalStt = externalStt ?: cur.externalStt,
+                    sessionCount = if (incrementSession) cur.sessionCount + 1L else cur.sessionCount
+                )
+                if (latestDiagRef.compareAndSet(cur, next)) return
+            }
+        }
+
+        internal fun shouldStopOnKeyUp(
+            downAtMs: Long,
+            upAtMs: Long,
+            isCurrentlyListening: Boolean,
+            hasCapturedSpeech: Boolean
+        ): Boolean {
+            if (!isCurrentlyListening || downAtMs <= 0L || upAtMs < downAtMs) return false
+            val heldMs = upAtMs - downAtMs
+            return heldMs >= 1600L && hasCapturedSpeech
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -73,6 +117,11 @@ class VoiceAssistantManager(
     private var isListening = false
     private var activeSessionId = 0L
     private var hasDispatchedResult = false
+    private var hasUsedCurrentRecognizer = false
+    private var hasBegunSpeechInSession = false
+    private var sessionMaxRmsDb = 0f
+    private var sessionRetryCount = 0
+    private var sessionTriggerElapsedMs = 0L
     private var lastPartialMatches: List<String> = emptyList()
     private var lastPartialText: String = ""
     private var resetRunnable: Runnable? = null
@@ -80,6 +129,8 @@ class VoiceAssistantManager(
     private var stopResultWatchdog: Runnable? = null
     private var silenceWatchdogRunnable: Runnable? = null
     private var noSpeechWatchdogRunnable: Runnable? = null
+    private var readyWatchdogRunnable: Runnable? = null
+    private var errorRetryRunnable: Runnable? = null
     private var hardSessionCapRunnable: Runnable? = null
     private var lastStartTriggerAtMs: Long = 0L
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
@@ -127,6 +178,10 @@ class VoiceAssistantManager(
         silenceWatchdogRunnable = null
         noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
         noSpeechWatchdogRunnable = null
+        readyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        readyWatchdogRunnable = null
+        errorRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        errorRetryRunnable = null
         hardSessionCapRunnable?.let { mainHandler.removeCallbacks(it) }
         hardSessionCapRunnable = null
     }
@@ -147,6 +202,8 @@ class VoiceAssistantManager(
         // Ưu tiên chọn RecognitionService nền khác DuyTV (Google/Katniss STT) để tránh tự đệ quy
         // khi DuyTV đã thay thế Google Voice làm VoiceInteractionService (ROLE_ASSISTANT) mặc định!
         val externalStt = com.duytv.app.service.AssistantRoleHelper.resolveExternalRecognitionComponent(context)
+        updateDiag(externalStt = externalStt?.flattenToShortString() ?: "none")
+        hasUsedCurrentRecognizer = false
         return (if (externalStt != null) {
             SpeechRecognizer.createSpeechRecognizer(context, externalStt)
         } else {
@@ -156,13 +213,29 @@ class VoiceAssistantManager(
         }
     }
 
+    private fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.RECORD_AUDIO
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    fun shouldStopOnPushToTalkRelease(downAtMs: Long, upAtMs: Long): Boolean {
+        return shouldStopOnKeyUp(
+            downAtMs = downAtMs,
+            upAtMs = upAtMs,
+            isCurrentlyListening = isListening && _state.value is VoiceState.Listening,
+            hasCapturedSpeech = hasBegunSpeechInSession || lastPartialText.isNotBlank()
+        )
+    }
+
     /**
-     * Khởi tạo ấm SpeechRecognizer ở nền (Main Thread) giúp bấm nút Micro lần đầu phản hồi tức thì (giảm 200-500ms cold-bind).
+     * Khởi tạo ấm SpeechRecognizer ở nền (Main Thread) khi đã có quyền RECORD_AUDIO giúp bấm nút Micro lần đầu phản hồi tức thì.
      */
     fun warmUp() {
         if (isDestroyed) return
         mainHandler.post {
-            if (isDestroyed || speechRecognizer != null || !isAvailable()) return@post
+            if (isDestroyed || speechRecognizer != null || !hasRecordAudioPermission() || !isAvailable()) return@post
             try {
                 speechRecognizer = createFreshSpeechRecognizer(activeSessionId)
                 Log.d(TAG, "SpeechRecognizer pre-warmed successfully")
@@ -188,7 +261,6 @@ class VoiceAssistantManager(
         if (isDestroyed) return
         mainHandler.post {
             if (isDestroyed) return@post
-            Log.d(TAG, "startListening invoked. isListening=$isListening, available=${isAvailable()}")
             if (isListening) {
                 Log.d(TAG, "startListening: already listening, skipping redundant invocation.")
                 return@post
@@ -199,113 +271,161 @@ class VoiceAssistantManager(
                 return@post
             }
             lastStartTriggerAtMs = nowMs
+            sessionRetryCount = 0
+            sessionTriggerElapsedMs = nowMs
+            startListeningInternal(isAutoRetry = false)
+        }
+    }
 
-            // Ngắt TTS đang đọc (nếu có) trước khi mở micro để tránh âm TV lọt ngược vào micro
-            try {
-                onBeforeStartListening?.invoke()
-            } catch (_: Exception) {}
+    private fun startListeningInternal(isAutoRetry: Boolean) {
+        if (isDestroyed) return
+        Log.d(TAG, "startListeningInternal invoked. isAutoRetry=$isAutoRetry, available=${isAvailable()}")
+        if (!hasRecordAudioPermission()) {
+            updateDiag(lastEvent = "missing_record_audio_perm", lastError = SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, incrementSession = !isAutoRetry)
+            com.duytv.app.MainActivity.requestRecordAudioPermissionFromForeground()
+            _state.value = VoiceState.Error("Chưa cấp quyền Micro cho DuyTV — Hãy bấm Cho phép (Allow) trên màn hình!")
+            scheduleReset(3200)
+            return
+        }
 
-            // Tăng sessionId đơn điệu để vô hiệu hóa mọi callback/onError trễ của phiên trước (Red-Team Race Guard)
-            activeSessionId++
-            val sessionId = activeSessionId
-            clearPendingTimers()
-            lastPartialMatches = emptyList()
-            lastPartialText = ""
-            hasDispatchedResult = false
+        // Ngắt TTS đang đọc (nếu có) trước khi mở micro để tránh âm TV lọt ngược vào micro
+        try {
+            onBeforeStartListening?.invoke()
+        } catch (_: Exception) {}
 
-            if (!isAvailable()) {
-                if (DirectMicVoiceFallback.canUseDirectMicFallback(context)) {
-                    isListening = true
-                    _state.value = VoiceState.Listening(0f)
-                    requestAudioDucking()
-                    DirectMicVoiceFallback.recordAndTranscribeAsync(
-                        context = context,
-                        onRmsDb = { db ->
-                            mainHandler.post {
-                                if (!isDestroyed && sessionId == activeSessionId && isListening) {
-                                    _state.value = VoiceState.Listening(db)
-                                }
-                            }
-                        },
-                        onProcessing = {
-                            mainHandler.post {
-                                if (!isDestroyed && sessionId == activeSessionId) {
-                                    isListening = false
-                                    _state.value = VoiceState.Processing("Đang dịch giọng nói không GMS...")
-                                }
-                            }
-                        },
-                        onTranscript = { text ->
-                            mainHandler.post {
-                                if (!isDestroyed && sessionId == activeSessionId && !hasDispatchedResult) {
-                                    hasDispatchedResult = true
-                                    isListening = false
-                                    abandonAudioDucking()
-                                    this@VoiceAssistantManager.onResult(text, listOf(text))
-                                }
-                            }
-                        },
-                        onError = { msg ->
-                            mainHandler.post {
-                                if (!isDestroyed && sessionId == activeSessionId) {
-                                    isListening = false
-                                    abandonAudioDucking()
-                                    _state.value = VoiceState.Error(msg)
-                                    scheduleReset(2800)
-                                }
-                            }
-                        }
-                    )
-                    return@post
-                }
-                _state.value = VoiceState.Error("Hệ thống nhận diện giọng nói chưa sẵn sàng trên thiết bị")
-                scheduleReset(2500)
-                return@post
-            }
+        // Tăng sessionId đơn điệu để vô hiệu hóa mọi callback/onError trễ của phiên trước (Red-Team Race Guard)
+        activeSessionId++
+        val sessionId = activeSessionId
+        clearPendingTimers()
+        lastPartialMatches = emptyList()
+        lastPartialText = ""
+        hasDispatchedResult = false
+        hasBegunSpeechInSession = false
+        sessionMaxRmsDb = 0f
+        updateDiag(
+            lastEvent = if (isAutoRetry) "retry_start" else "starting",
+            lastError = 0,
+            lastMaxRmsDb = 0f,
+            incrementSession = !isAutoRetry
+        )
 
-            try {
-                if (speechRecognizer == null) {
-                    speechRecognizer = createFreshSpeechRecognizer(sessionId)
-                } else {
-                    try {
-                        speechRecognizer?.cancel()
-                        speechRecognizer?.setRecognitionListener(createListener(sessionId))
-                    } catch (_: Exception) {
-                        // Tự động hồi sinh Binder nếu SpeechRecognizer nền bị LMK/Google App tái khởi động
-                        try { speechRecognizer?.destroy() } catch (_: Exception) {}
-                        speechRecognizer = createFreshSpeechRecognizer(sessionId)
-                    }
-                }
-
-                val intent = buildRecognitionIntent(context.packageName)
-
-                requestAudioDucking()
-                try {
-                    speechRecognizer?.startListening(intent)
-                } catch (_: Exception) {
-                    // Tự phục hồi 1 lần nếu Binder warmUp đã hết hạn
-                    try { speechRecognizer?.destroy() } catch (_: Exception) {}
-                    speechRecognizer = createFreshSpeechRecognizer(sessionId)
-                    speechRecognizer?.startListening(intent)
-                }
+        if (!isAvailable()) {
+            if (DirectMicVoiceFallback.canUseDirectMicFallback(context)) {
                 isListening = true
                 _state.value = VoiceState.Listening(0f)
-                val cap = Runnable {
-                    if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult) {
-                        Log.w(TAG, "Hard session cap (${HARD_SESSION_CAP_MS}ms, session=$sessionId) -> stopListening()")
-                        stopListening()
+                requestAudioDucking()
+                updateDiag(lastEvent = "direct_mic_fallback", externalStt = "direct_mic")
+                DirectMicVoiceFallback.recordAndTranscribeAsync(
+                    context = context,
+                    onRmsDb = { db ->
+                        if (db > sessionMaxRmsDb) {
+                            sessionMaxRmsDb = db
+                            updateDiag(lastMaxRmsDb = db)
+                        }
+                        mainHandler.post {
+                            if (!isDestroyed && sessionId == activeSessionId && isListening) {
+                                _state.value = VoiceState.Listening(db)
+                            }
+                        }
+                    },
+                    onProcessing = {
+                        mainHandler.post {
+                            if (!isDestroyed && sessionId == activeSessionId) {
+                                isListening = false
+                                updateDiag(lastEvent = "direct_mic_processing")
+                                _state.value = VoiceState.Processing("Đang dịch giọng nói không GMS...")
+                            }
+                        }
+                    },
+                    onTranscript = { text ->
+                        mainHandler.post {
+                            if (!isDestroyed && sessionId == activeSessionId && !hasDispatchedResult) {
+                                hasDispatchedResult = true
+                                isListening = false
+                                abandonAudioDucking()
+                                updateDiag(lastEvent = "direct_mic_result")
+                                this@VoiceAssistantManager.onResult(text, listOf(text))
+                            }
+                        }
+                    },
+                    onError = { msg ->
+                        mainHandler.post {
+                            if (!isDestroyed && sessionId == activeSessionId) {
+                                isListening = false
+                                abandonAudioDucking()
+                                updateDiag(lastEvent = "direct_mic_error")
+                                _state.value = VoiceState.Error(msg)
+                                scheduleReset(2800)
+                            }
+                        }
                     }
-                }
-                hardSessionCapRunnable = cap
-                mainHandler.postDelayed(cap, HARD_SESSION_CAP_MS)
-                Log.d(TAG, "speechRecognizer.startListening started successfully (session=$sessionId)")
-            } catch (e: Exception) {
-                abandonAudioDucking()
-                Log.e(TAG, "Lỗi khi bắt đầu nhận diện giọng nói", e)
-                _state.value = VoiceState.Error("Không thể kích hoạt micro: ${e.message}")
-                isListening = false
-                scheduleReset(2500)
+                )
+                return
             }
+            updateDiag(lastEvent = "no_stt_available")
+            _state.value = VoiceState.Error("Hệ thống nhận diện giọng nói chưa sẵn sàng trên thiết bị")
+            scheduleReset(2500)
+            return
+        }
+
+        try {
+            if (speechRecognizer == null) {
+                speechRecognizer = createFreshSpeechRecognizer(sessionId)
+            } else if (hasUsedCurrentRecognizer) {
+                // Hủy sạch instance cũ thay vì gọi cancel() 0.1ms trước startListening() (tránh race binder với Katniss!)
+                try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                speechRecognizer = createFreshSpeechRecognizer(sessionId)
+            } else {
+                // Instance warmUp sạch chưa từng startListening() -> chỉ gắn listener mới, KHÔNG gọi cancel()
+                speechRecognizer?.setRecognitionListener(createListener(sessionId))
+            }
+
+            val intent = buildRecognitionIntent(context.packageName)
+            hasUsedCurrentRecognizer = true
+
+            // Không gọi requestAudioDucking() trước startListening(intent) để tránh giành AudioFocus
+            // khi KatnissRecognitionService + AudioBridgeX đang mở AudioPolicy thu âm từ remote BLE.
+            try {
+                speechRecognizer?.startListening(intent)
+            } catch (_: Exception) {
+                try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                speechRecognizer = createFreshSpeechRecognizer(sessionId)
+                hasUsedCurrentRecognizer = true
+                speechRecognizer?.startListening(intent)
+            }
+            isListening = true
+            _state.value = VoiceState.Listening(0f)
+
+            val readyWatchdog = Runnable {
+                if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult && sessionRetryCount < 1) {
+                    sessionRetryCount++
+                    Log.w(TAG, "onReadyForSpeech watchdog (2400ms, session=$sessionId) -> recreate & retry once")
+                    updateDiag(lastEvent = "ready_watchdog_retry")
+                    try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                    speechRecognizer = null
+                    isListening = false
+                    startListeningInternal(isAutoRetry = true)
+                }
+            }
+            readyWatchdogRunnable = readyWatchdog
+            mainHandler.postDelayed(readyWatchdog, 2400L)
+
+            val cap = Runnable {
+                if (!isDestroyed && sessionId == activeSessionId && isListening && !hasDispatchedResult) {
+                    Log.w(TAG, "Hard session cap (${HARD_SESSION_CAP_MS}ms, session=$sessionId) -> stopListening()")
+                    stopListening()
+                }
+            }
+            hardSessionCapRunnable = cap
+            mainHandler.postDelayed(cap, HARD_SESSION_CAP_MS)
+            Log.d(TAG, "speechRecognizer.startListening started successfully (session=$sessionId)")
+        } catch (e: Exception) {
+            abandonAudioDucking()
+            updateDiag(lastEvent = "start_exception")
+            Log.e(TAG, "Lỗi khi bắt đầu nhận diện giọng nói", e)
+            _state.value = VoiceState.Error("Không thể kích hoạt micro: ${e.message}")
+            isListening = false
+            scheduleReset(2500)
         }
     }
 
@@ -482,6 +602,10 @@ class VoiceAssistantManager(
         return object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 if (isDestroyed || sessionId != activeSessionId) return
+                readyWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+                readyWatchdogRunnable = null
+                requestAudioDucking()
+                updateDiag(lastEvent = "ready")
                 Log.d(TAG, "onReadyForSpeech (session=$sessionId)")
                 _state.value = VoiceState.Listening(0f)
                 noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -497,6 +621,8 @@ class VoiceAssistantManager(
 
             override fun onBeginningOfSpeech() {
                 if (isDestroyed || sessionId != activeSessionId) return
+                hasBegunSpeechInSession = true
+                updateDiag(lastEvent = "speech_begin")
                 Log.d(TAG, "onBeginningOfSpeech (session=$sessionId)")
                 noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                 noSpeechWatchdogRunnable = null
@@ -506,7 +632,10 @@ class VoiceAssistantManager(
             }
 
             override fun onRmsChanged(rmsdB: Float) {
-                // Giữ trạng thái ổn định, không re-emit làm rung giật giao diện (Anti-Jitter)
+                if (rmsdB > sessionMaxRmsDb) {
+                    sessionMaxRmsDb = rmsdB
+                    updateDiag(lastMaxRmsDb = rmsdB)
+                }
             }
 
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -528,6 +657,25 @@ class VoiceAssistantManager(
                 Log.w(TAG, "RecognitionListener onError: $error (session=$sessionId), lastPartial=$lastPartialMatches")
                 clearPendingTimers()
                 isListening = false
+                updateDiag(lastEvent = "error_$error", lastError = error)
+                if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                        error == SpeechRecognizer.ERROR_CLIENT ||
+                        error == SpeechRecognizer.ERROR_AUDIO) &&
+                    sessionRetryCount < 1 &&
+                    (SystemClock.elapsedRealtime() - sessionTriggerElapsedMs) < 1800L
+                ) {
+                    sessionRetryCount++
+                    try { speechRecognizer?.destroy() } catch (_: Exception) {}
+                    speechRecognizer = null
+                    val retry = Runnable {
+                        if (!isDestroyed && sessionId == activeSessionId && !hasDispatchedResult) {
+                            startListeningInternal(isAutoRetry = true)
+                        }
+                    }
+                    errorRetryRunnable = retry
+                    mainHandler.postDelayed(retry, 260L)
+                    return
+                }
                 if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
                     !hasDispatchedResult && lastPartialMatches.isNotEmpty()
                 ) {
@@ -545,6 +693,7 @@ class VoiceAssistantManager(
                     } catch (_: Exception) {}
                     speechRecognizer = null
                 }
+                abandonAudioDucking()
                 val msg = when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH -> "Chưa nghe rõ khẩu lệnh. Bấm mic và nói lại nhé!"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Hết thời gian chờ giọng nói."
@@ -598,6 +747,8 @@ class VoiceAssistantManager(
                 val partialMatches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
                 val partial = partialMatches.firstOrNull()?.trim()
                 if (!partial.isNullOrBlank()) {
+                    hasBegunSpeechInSession = true
+                    updateDiag(lastEvent = "partial")
                     noSpeechWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
                     noSpeechWatchdogRunnable = null
                     val isSamePartial = partial.equals(lastPartialText, ignoreCase = true)
