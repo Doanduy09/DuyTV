@@ -50,9 +50,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.gg",
+        "https://yts.bz",
         "https://yts.lt",
-        "https://yts.bz"
+        "https://yts.gg"
       ],
       "enabled": true
     },
@@ -106,16 +106,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 17,
-  "updated_at_epoch": 1798829673,
-  "playlist_sha256": "4acc1978a19863e4af9d4dce064a365c88defbaa1ad79f0031cbee951378fdb9",
-  "dead_streams": [
-    {
-      "channel_id": "bắc_ninh_tv",
-      "url": "https://live.mediatech.vn/live/285acd5e43b501e4c21b0af4e55810625c8/chunklist.m3u8",
-      "confirmed_at": 1798829673,
-      "expires_at": 1798836873,
-      "reason": "confirmed_404"
-    }
-  ]
+  "generation": 18,
+  "updated_at_epoch": 1798842724,
+  "playlist_sha256": "e586cd44d743a6d8372a2890c30ba2ff0a1cefd97684a5976cc749a0ad3564ce",
+  "dead_streams": []
 }
