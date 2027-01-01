@@ -1,7 +1,7 @@
 {
   "app_name": "DuyTV Full Edition",
   "version": "2.7.1",
-  "last_updated": "2026-12-31",
+  "last_updated": "2027-01-01",
   "huong_dan_nhanh": "Khi một nguồn bị đổi domain hoặc sập, anh chỉ cần sửa lại link ở dòng 'api_base' tương ứng, sau đó bấm 'Commit changes' trên GitHub là app sẽ tự động đồng bộ ngay!",
   "sources": {
     "kkphim": {
@@ -49,9 +49,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.bz",
         "https://yts.gg",
-        "https://yts.lt"
+        "https://yts.lt",
+        "https://yts.bz"
       ],
       "enabled": true
     },
@@ -105,16 +105,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 14,
-  "updated_at_epoch": 1798756327,
-  "playlist_sha256": "268f8e20162c77d8558e80e8ed607b0a7b916021c03ea82d15f6a19af55d5bc6",
-  "dead_streams": [
-    {
-      "channel_id": "qpvn_hd",
-      "url": "https://qpvn.vn/live/qpvn/master.m3u8",
-      "confirmed_at": 1798754074,
-      "expires_at": 1798761274,
-      "reason": "confirmed_404"
-    }
-  ]
+  "generation": 15,
+  "updated_at_epoch": 1798771607,
+  "playlist_sha256": "088a296f97a7f9621da7f7be2573912877a17d20d3688f5fc2d9e62733066acf",
+  "dead_streams": []
 }
