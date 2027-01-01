@@ -41,7 +41,8 @@
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
       "enabled": true,
       "mirrors": [
-        "https://cobephim.tv"
+        "https://cobephim.tv",
+        "https://cobephim.help"
       ]
     },
     "torrent4k": {
@@ -49,9 +50,9 @@
       "description": "Phim chiếu rạp chất lượng 4K Ultra HD bản quyền quốc tế kèm phụ đề tiếng Việt tự động",
       "mirrors": [
         "https://movies-api.accel.li",
-        "https://yts.gg",
+        "https://yts.bz",
         "https://yts.lt",
-        "https://yts.bz"
+        "https://yts.gg"
       ],
       "enabled": true
     },
@@ -105,8 +106,8 @@
     }
   ],
   "schema_version": 2,
-  "generation": 15,
-  "updated_at_epoch": 1798771607,
-  "playlist_sha256": "088a296f97a7f9621da7f7be2573912877a17d20d3688f5fc2d9e62733066acf",
+  "generation": 16,
+  "updated_at_epoch": 1798801933,
+  "playlist_sha256": "a951b2a030c6cd50d8f8eca9303ba60ec35518cf21d3a43c163882c5d892697a",
   "dead_streams": []
 }

@@ -157,10 +157,10 @@ https://vtvgolive-sctvdrm.vtvdigital.vn/manifest/sctvpth/master.m3u8
 https://vtvgoliveapp1-aws-plus-tn.vtvdigital.vn/aws-dp/antv/playlist.m3u8
 
 #EXTINF:-1 tvg-id="antv_hd_bk" tvg-name="ANTV HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png" group-title="VTV Quốc Gia",ANTV HD (Dự Phòng)
-https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8
+https://luuchieu.truyenhinhso.vn/media/live/74CE8EB8C9F813053E704DE6/index.m3u8
 
 #EXTINF:-1 tvg-id="antv_hd_bk" tvg-name="ANTV HD (Dự Phòng)" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/antv.png" group-title="VTV Quốc Gia",ANTV HD (Dự Phòng)
-https://luuchieu.truyenhinhso.vn/media/live/74CE8EB8C9F813053E704DE6/index.m3u8
+https://liveh12.vtvprime.vn/hls/ANNINHTV/index.m3u8
 
 #EXTINF:-1 tvg-id="qpvn_hd" tvg-name="QPVN HD" tvg-logo="https://raw.githubusercontent.com/Doanduy09/DuyTV/main/config/logos/qpvn.png" group-title="VTV Quốc Gia",QPVN HD
 https://liveh12.vtvprime.vn/hls/QPTV/index.m3u8
