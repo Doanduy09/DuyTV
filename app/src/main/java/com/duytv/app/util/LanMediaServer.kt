@@ -88,7 +88,7 @@ object LanMediaServer {
     }
 
     internal fun isValidLanHostHeader(hostHeader: String?): Boolean {
-        if (hostHeader.isNullOrBlank()) return false
+        if (hostHeader.isNullOrBlank()) return true
         val trimmed = hostHeader.trim()
         if (trimmed.contains("@") || trimmed.contains("\\") || trimmed.contains(",") || trimmed.contains(" ")) return false
         val hostOnly = if (trimmed.startsWith("[")) {
