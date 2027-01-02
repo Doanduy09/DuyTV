@@ -1,4 +1,4 @@
-# 🎬 DuyTV Full Edition (`v2.16.65-build-207`) & DuyLauncher (`v2.3.8`)
+# 🎬 DuyTV Full Edition (`v2.16.66-build-208`) & DuyLauncher (`v2.3.8`)
 
 [![Auto-Pilot 24/7](https://github.com/Doanduy09/DuyTV/actions/workflows/auto-pilot.yml/badge.svg)](https://github.com/Doanduy09/DuyTV/actions/workflows/auto-pilot.yml)
 [![Kiểm Tra Nguồn Phim](https://github.com/Doanduy09/DuyTV/actions/workflows/health-check.yml/badge.svg)](https://github.com/Doanduy09/DuyTV/actions/workflows/health-check.yml)
@@ -18,7 +18,7 @@ Hệ sinh thái giải trí Android **siêu nhẹ (~3.5 MB APK · ~45 MB RAM th�
 
 ---
 
-## ⚡ Điểm Nổi Bật Công Nghệ (`v2.16.65-build-207` + `DuyLauncher v2.3.8`)
+## ⚡ Điểm Nổi Bật Công Nghệ (`v2.16.66-build-208` + `DuyLauncher v2.3.8`)
 
 1. **📡 Tự Hành 24/7 Trên GitHub (`Auto-Pilot` & `Health-Check`):**
    - Quét 97 kênh truyền hình Việt Nam chuẩn hóa (VTV1–9, THVL1–4, HTV1–9, 15 kênh SCTV HD, ANTV, QPVN & đài tỉnh thành), soi sâu 2 tầng tận 1KB phân đoạn `.ts`/`.m4s`, tự tìm link dự phòng từ 9 kho M3U cộng đồng và tự xóa link chết cứng.

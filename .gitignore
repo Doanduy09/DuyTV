@@ -36,3 +36,6 @@ server/devices_config.json
 *.pem
 *.key
 hardware/voice_puck_esp32/secrets.h
+hardware/voice_puck_esp32/bin/*.bin
+hardware/voice_puck_esp32/bin/*.elf
+release/*.apk
