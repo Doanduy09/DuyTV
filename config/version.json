@@ -1,7 +1,7 @@
 {
-  "versionCode": 207,
-  "versionName": "2.16.65",
-  "sha256": "63C8EFB5F80BC4A211946E03490F69932ACD6D1B54CFE2FACE645613A131039E",
-  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.65-build-207/DuyTV-Full-Latest.apk",
-  "releaseNotes": "Nâng cấp độ nhạy & độ chính xác giọng nói trên FPT Play 650 và Android TV: đọc UNSTABLE_TEXT, chốt LM lattice 8 kết quả, hạ tiếng TV tức thì 0ms khi bấm mic, khôi phục lệnh tivi 1..9"
+  "versionCode": 208,
+  "versionName": "2.16.66",
+  "sha256": "FCC9C6AD9696917B9F4AC7EF4ED54781D81A2B3FAFF7F5E186F776DA41F07C7B",
+  "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.66-build-208/DuyTV-Full-Latest.apk",
+  "releaseNotes": "DuyTV v2.16.66-build-208: Clean security release after removing legacy APKs (release/) and pre-compiled ESP32 binary (firmware.bin) from git history."
 }
