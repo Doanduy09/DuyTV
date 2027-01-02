@@ -18,9 +18,13 @@
 #include <math.h>
 
 // 1. CẤU HÌNH MẠNG WI-FI & MÁY CHỦ DUYTV VOICE HUB
-const char* WIFI_SSID_1     = "REDACTED_WIFI_SECRET";
-const char* WIFI_SSID_2     = "REDACTED_WIFI_SECRET";
-const char* WIFI_PASSWORD   = "REDACTED_WIFI_SECRET";
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+const char* WIFI_SSID_1 = "CHANGE_ME_WIFI_SSID_1";
+const char* WIFI_SSID_2 = "CHANGE_ME_WIFI_SSID_2";
+const char* WIFI_PASSWORD = "CHANGE_ME_WIFI_PASSWORD";
+#endif
 const char* SERVER_IP       = "192.168.1.189";
 const uint16_t SERVER_PORT  = 8995;
 

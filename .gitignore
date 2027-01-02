@@ -28,4 +28,11 @@ keystore/
 __pycache__/
 *.pyc
 .pio/
-
+server/certs/
+server/security_config.json
+server/voiceprints.json
+server/devices_config.json
+*.wav
+*.pem
+*.key
+hardware/voice_puck_esp32/secrets.h

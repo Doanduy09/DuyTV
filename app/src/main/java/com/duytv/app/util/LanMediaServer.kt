@@ -88,14 +88,28 @@ object LanMediaServer {
     }
 
     internal fun isValidLanHostHeader(hostHeader: String?): Boolean {
-        if (hostHeader.isNullOrBlank()) return true
+        if (hostHeader.isNullOrBlank()) return false
         val trimmed = hostHeader.trim()
+        if (trimmed.contains("@") || trimmed.contains("\\") || trimmed.contains(",") || trimmed.contains(" ")) return false
         val hostOnly = if (trimmed.startsWith("[")) {
-            trimmed.substringAfter("[").substringBefore("]")
+            val end = trimmed.indexOf(']')
+            if (end <= 1) return false
+            val rest = trimmed.substring(end + 1)
+            if (rest.isNotEmpty() && !(rest.startsWith(":") && rest.substring(1).all { it.isDigit() } && rest.length > 1)) return false
+            trimmed.substring(1, end)
         } else {
-            trimmed.substringBefore(":")
-        }.lowercase()
-        return hostOnly == "localhost" || isPrivateOrLoopbackIp(hostOnly)
+            val colon = trimmed.indexOf(':')
+            if (colon >= 0) {
+                if (trimmed.indexOf(':', colon + 1) >= 0) return false
+                val portStr = trimmed.substring(colon + 1)
+                if (portStr.isEmpty() || !portStr.all { it.isDigit() }) return false
+                trimmed.substring(0, colon)
+            } else {
+                trimmed
+            }
+        }.lowercase().removeSuffix(".")
+        if (hostOnly.isEmpty()) return false
+        return hostOnly == "localhost" || hostOnly.endsWith(".local") || isPrivateOrLoopbackIp(hostOnly)
     }
 
     internal fun parseBoundedJsonBodyLength(contentLength: Long): Int? {
@@ -543,8 +557,8 @@ object LanMediaServer {
 
                 // Điều hướng con trỏ D-Pad thực thụ (Lên/Xuống/Trái/Phải/OK/Back/Home) cho giao diện Android TV
                 method == "POST" && rawPath.startsWith("/api/dpad") -> {
-                    if (!isAllowedLanOrigin(originHeader)) {
-                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    if (!isAllowedLanOrigin(originHeader) || !isValidLanHostHeader(headers["host"])) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin/Host"))
                     } else if (!contentType.contains("application/json", ignoreCase = true)) {
                         sendJsonResponse(output, 415, JSONObject().put("error", "Unsupported Media Type: JSON required"))
                     } else {
@@ -562,8 +576,8 @@ object LanMediaServer {
 
                 // Điều khiển nhanh / lệnh giọng nói từ Web (POST JSON - chống CSRF bằng Origin + JSON Content-Type)
                 method == "POST" && rawPath.startsWith("/api/command") -> {
-                    if (!isAllowedLanOrigin(originHeader)) {
-                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin"))
+                    if (!isAllowedLanOrigin(originHeader) || !isValidLanHostHeader(headers["host"])) {
+                        sendJsonResponse(output, 403, JSONObject().put("error", "Forbidden Origin/Host"))
                     } else if (!contentType.contains("application/json", ignoreCase = true)) {
                         sendJsonResponse(output, 415, JSONObject().put("error", "Unsupported Media Type: JSON required"))
                     } else {
