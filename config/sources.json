@@ -8,10 +8,7 @@
       "name": "KKPhim",
       "api_base": "https://phimapi.com",
       "image_cdn": "https://phimimg.com",
-      "enabled": true,
-      "mirrors": [
-        "https://phimapi.com"
-      ]
+      "enabled": true
     },
     "vsmov": {
       "name": "VSMov",
@@ -30,20 +27,13 @@
     "nguonc": {
       "name": "NguonC",
       "api_base": "https://phim.nguonc.com/api/film",
-      "enabled": true,
-      "mirrors": [
-        "https://phim.nguonc.com/api/film"
-      ]
+      "enabled": true
     },
     "cobephim": {
       "name": "CoBePhim",
       "api_base": "https://cobephim.tv",
       "api_backend": "https://egluy2hhb21vaw5ndw9pbmhl.darkbytes.xyz",
-      "enabled": true,
-      "mirrors": [
-        "https://cobephim.tv",
-        "https://cobephim.help"
-      ]
+      "enabled": true
     },
     "torrent4k": {
       "name": "YTS 4K Ultra HD Cinema",
