@@ -1,7 +1,7 @@
 {
   "versionCode": 207,
   "versionName": "2.16.65",
-  "sha256": "474C40116F73EED3523392C0A046BA5ED0691D67D360A81A3F74EF9F451AD78C",
+  "sha256": "63C8EFB5F80BC4A211946E03490F69932ACD6D1B54CFE2FACE645613A131039E",
   "apkUrlCloud": "https://github.com/Doanduy09/DuyTV/releases/download/v2.16.65-build-207/DuyTV-Full-Latest.apk",
   "releaseNotes": "Nâng cấp độ nhạy & độ chính xác giọng nói trên FPT Play 650 và Android TV: đọc UNSTABLE_TEXT, chốt LM lattice 8 kết quả, hạ tiếng TV tức thì 0ms khi bấm mic, khôi phục lệnh tivi 1..9"
 }
